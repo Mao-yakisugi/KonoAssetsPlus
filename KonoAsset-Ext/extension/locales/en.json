@@ -329,7 +329,7 @@
   "plugin.rescanDone": "Rescan complete ({total} found / {enabled} enabled)",
   "plugin.openFolderFailed": "Failed to open folder: {error}",
   "plugin.loadFailed": "Load failed: {error}",
-  "dash.plugins.title": "Plugins (LiteLoaderQQNT-style Phase 1)",
+  "dash.plugins.title": "Plugins (Sandboxed)",
   "dash.plugins.desc": "Manage plugins from the Plugins menu in KonoAsset+Plus. Newly discovered plugins default to disabled for safety.",
   "dash.plugins.refresh": "Refresh Plugins",
   "dash.plugins.empty": "No plugins detected.",

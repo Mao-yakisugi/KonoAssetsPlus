@@ -329,7 +329,7 @@
   "plugin.rescanDone": "扫描完成（发现: {total} / 启用: {enabled}）",
   "plugin.openFolderFailed": "无法打开文件夹: {error}",
   "plugin.loadFailed": "加载失败: {error}",
-  "dash.plugins.title": "插件（LiteLoaderQQNT 风格 Phase 1）",
+  "dash.plugins.title": "插件（沙箱）",
   "dash.plugins.desc": "可在 KonoAsset+Plus 的“插件”菜单中管理。新检测的插件默认禁用以确保安全。",
   "dash.plugins.refresh": "刷新插件列表",
   "dash.plugins.empty": "未检测到插件。",

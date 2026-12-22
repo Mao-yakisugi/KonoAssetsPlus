@@ -1,4 +1,4 @@
-"""Unit and HTTP integration tests for LiteLoaderQQNT-style Plugin Foundation (Phase 1)."""
+"""Unit and HTTP integration tests for Sandboxed Plugin Foundation."""
 
 from __future__ import annotations
 

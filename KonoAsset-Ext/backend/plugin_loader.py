@@ -1,4 +1,4 @@
-"""LiteLoaderQQNT-style Plugin Foundation (Phase 1-3) for KonoAsset-Ext / KonoAsset+Plus.
+"""Sandboxed Plugin Foundation (Phase 1-3) for KonoAsset-Ext / KonoAsset+Plus.
 
 Safety guarantees:
 - Sandbox plugins (default) only serve static frontend assets (.js, .css, images, .json).

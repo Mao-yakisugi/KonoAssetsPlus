@@ -84,7 +84,7 @@ Manage BOOTH/VTYLE auto-import, browser download history import, duplicate scann
 - **Full Migration Bundle**: Export Boxes, outfits, licenses, tag rules, and plugin settings into a single portable bundle and restore on another PC with preview.
 
 ### 5. Plugin System & 5-Language Support
-- LiteLoaderQQNT-style sandboxed plugins (ZIP/folder install, bundled theme pack, permission badges, and keep/remove data on uninstall).
+- Sandboxed plugin system (ZIP/folder install, bundled theme pack, permission badges, and keep/remove data on uninstall).
 - Full 5-language UI (**Japanese / English / Korean / Simplified Chinese / Traditional Chinese**). Plus translations work offline even when the local bridge is stopped.
 
 ---

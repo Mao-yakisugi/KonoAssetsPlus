@@ -329,7 +329,7 @@
   "plugin.rescanDone": "再スキャン完了（検出: {total} 件 / 有効: {enabled} 件）",
   "plugin.openFolderFailed": "フォルダを開けませんでした: {error}",
   "plugin.loadFailed": "読み込み失敗: {error}",
-  "dash.plugins.title": "プラグイン（LiteLoaderQQNT 風 Phase 1）",
+  "dash.plugins.title": "プラグイン（サンドボックス）",
   "dash.plugins.desc": "KonoAsset+Plus 本体の「プラグイン」メニューから管理できます。新規プラグインは安全のため既定でオフです。",
   "dash.plugins.refresh": "プラグイン一覧を更新",
   "dash.plugins.empty": "検出されたプラグインはありません。",

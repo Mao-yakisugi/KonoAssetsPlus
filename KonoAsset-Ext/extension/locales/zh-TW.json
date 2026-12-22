@@ -329,7 +329,7 @@
   "plugin.rescanDone": "掃描完成（偵測: {total} / 啟用: {enabled}）",
   "plugin.openFolderFailed": "無法開啟資料夾: {error}",
   "plugin.loadFailed": "載入失敗: {error}",
-  "dash.plugins.title": "外掛（LiteLoaderQQNT 風格 Phase 1）",
+  "dash.plugins.title": "外掛（沙盒）",
   "dash.plugins.desc": "可在 KonoAsset+Plus 的「外掛」選單中管理。新偵測的外掛預設停用以確保安全。",
   "dash.plugins.refresh": "重新整理外掛清單",
   "dash.plugins.empty": "未偵測到外掛。",

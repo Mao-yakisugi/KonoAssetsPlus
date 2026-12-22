@@ -1,6 +1,6 @@
 # KonoAsset+Plus プラグイン作成ガイド（Phase 2 / AI フレンドリー）
 
-KonoAsset+Plus のプラグインは **静的ファイルのみ**（`manifest.json`, `renderer.js`, `style.css`, アイコン画像）で構成される安全な LiteLoaderQQNT 風プラグインです。
+KonoAsset+Plus のプラグインは **静的ファイルのみ**（`manifest.json`, `renderer.js`, `style.css`, アイコン画像）で構成される安全なサンドボックス型プラグインです。
 ZIP ファイルまたはフォルダとして「プラグイン」タブからそのまま導入でき、導入後は元ファイル・元フォルダを削除しても問題なく動作します。
 
 ## 1. ディレクトリ構成
@@ -58,7 +58,7 @@ my-plugin/
 ## 4. AI コーディング用プロンプトテンプレート
 そのまま ChatGPT / Gemini / Claude 等に貼り付けて使えます：
 
-> KonoAsset+Plus（LiteLoaderQQNT 風プラグイン基盤 Phase 2）向けのプラグインを作成してください。
+> KonoAsset+Plus（サンドボックス型プラグイン基盤）向けのプラグインを作成してください。
 > - 出力ファイル：`manifest.json`, `renderer.js`, `style.css` のみ（Python/シェル/外部CDN不要）
 > - `id` は `^[a-z0-9][a-z0-9_-]{1,48}$` に一致させる
 > - `renderer.js` は `(function (api) { ... })(api);` 形式で、必要な `permissions` だけを使う

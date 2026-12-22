@@ -329,7 +329,7 @@
   "plugin.rescanDone": "스캔 완료 (감지: {total}개 / 활성: {enabled}개)",
   "plugin.openFolderFailed": "폴더를 열 수 없습니다: {error}",
   "plugin.loadFailed": "로드 실패: {error}",
-  "dash.plugins.title": "플러그인 (LiteLoaderQQNT 스타일 Phase 1)",
+  "dash.plugins.title": "플러그인 (샌드박스)",
   "dash.plugins.desc": "KonoAsset+Plus 본체의 플러그인 메뉴에서 관리할 수 있습니다. 새 플러그인은 보안을 위해 기본 비활성화됩니다.",
   "dash.plugins.refresh": "플러그인 목록 새로고침",
   "dash.plugins.empty": "감지된 플러그인이 없습니다.",
