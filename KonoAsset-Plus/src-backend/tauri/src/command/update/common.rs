@@ -6,7 +6,7 @@ use tauri::State;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::updater::update_handler::{UpdateHandler, enabled_channel};
+use crate::updater::update_handler::{UpdateHandler, enabled_channel, ensure_download_allowed};
 
 #[tauri::command]
 #[specta::specta]
@@ -35,8 +35,18 @@ pub async fn check_for_update(
 #[specta::specta]
 pub async fn download_update(
     update_handler: State<'_, Arc<Mutex<UpdateHandler>>>,
+    preference: State<'_, Arc<Mutex<PreferenceStore>>>,
     task_container: State<'_, Arc<Mutex<TaskContainer>>>,
 ) -> Result<Uuid, String> {
+    // 設定のロックを解放してから更新処理のロックを取る。
+    {
+        let preference = preference.lock().await;
+        if let Err(err) = ensure_download_allowed(&preference) {
+            log::info!("{}", err);
+            return Err(err);
+        }
+    }
+
     {
         let handler = update_handler.lock().await;
 
@@ -48,8 +58,13 @@ pub async fn download_update(
     }
 
     let cloned_update_handler = (*update_handler).clone();
+    let cloned_preference = (*preference).clone();
 
     task_container.lock().await.run(async move {
+        {
+            let preference = cloned_preference.lock().await;
+            ensure_download_allowed(&preference)?;
+        }
         let mut handler = cloned_update_handler.lock().await;
 
         handler

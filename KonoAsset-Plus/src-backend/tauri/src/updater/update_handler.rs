@@ -36,6 +36,13 @@ pub fn enabled_channel(preference: &PreferenceStore) -> Option<UpdateChannel> {
     (preference.auto_update && !cfg!(feature = "e2e")).then_some(preference.update_channel)
 }
 
+pub fn ensure_download_allowed(preference: &PreferenceStore) -> Result<(), String> {
+    if enabled_channel(preference).is_none() {
+        return Err("Auto-update is disabled.".to_string());
+    }
+    Ok(())
+}
+
 fn resolve_endpoints(endpoints: Option<Vec<Url>>, channel: UpdateChannel) -> Option<Vec<Url>> {
     endpoints?
         .into_iter()
@@ -259,6 +266,20 @@ mod tests {
         );
         preference.auto_update = false;
         assert_eq!(enabled_channel(&preference), None);
+        assert!(ensure_download_allowed(&preference).is_err());
+    }
+
+    #[test]
+    fn rechecks_auto_update_before_downloading() {
+        let mut preference = PreferenceStore::default("preferences.json", ".");
+        preference.auto_update = true;
+        if cfg!(feature = "e2e") {
+            assert!(ensure_download_allowed(&preference).is_err());
+        } else {
+            assert!(ensure_download_allowed(&preference).is_ok());
+        }
+        preference.auto_update = false;
+        assert!(ensure_download_allowed(&preference).is_err());
     }
 
     #[test]

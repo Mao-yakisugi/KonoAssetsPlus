@@ -370,6 +370,12 @@
   let _lastSyncedTheme = "";
   let _lastSyncedAccent = "";
   let _lastSyncedLang = "";
+  let _langSyncRetryKey = "";
+  let _langSyncUnsynced = false;
+  let _langSyncNotified = false;
+  let _bridgeStatusBaseText = "";
+  let _pendingMigrationBundle = null;
+  let _pendingMigrationPreview = null;
   let _bridgeOnline = false;
   let bridgeEpoch = 0;
   let bridgeRequest = 0;
@@ -471,6 +477,59 @@
     return el;
   }
 
+  function renderMigrationPreview(lang = getActiveUiLang()) {
+    const txt = document.getElementById("kp-migration-preview-text");
+    if (!txt || !_pendingMigrationPreview) return;
+    const d = _pendingMigrationPreview;
+    const c = d.counts || {};
+    const fmtCount = (n) => extensionText("migrationPreviewCount", lang, { count: n || 0 });
+    const appendLabeledCount = (parent, labelKey, count, suffix = "") => {
+      parent.append(document.createTextNode(`${extensionText(labelKey, lang)}: `));
+      const b = document.createElement("b");
+      b.textContent = fmtCount(count);
+      parent.append(b);
+      if (suffix) parent.append(document.createTextNode(suffix));
+    };
+    txt.textContent = "";
+    const title = document.createElement("strong");
+    title.textContent = extensionText("migrationPreviewTitle", lang);
+    txt.append(
+      title,
+      document.createTextNode(` (${extensionText("migrationPreviewExportedAt", lang)}: ${String(d.exportedAt || "").slice(0, 19)})`),
+      document.createElement("br")
+    );
+    appendLabeledCount(txt, "migrationPreviewBoxes", c.boxes, " / ");
+    appendLabeledCount(
+      txt,
+      "migrationPreviewMatched",
+      c.assetBoxLinksMatched,
+      ` (${extensionText("migrationPreviewUnmatched", lang)}: ${fmtCount(c.assetBoxLinksUnmatched)}) / `
+    );
+    appendLabeledCount(txt, "migrationPreviewShared", c.sharedBoxItems, " / ");
+    appendLabeledCount(txt, "migrationPreviewOutfits", c.outfits, " / ");
+    appendLabeledCount(txt, "migrationPreviewPlugins", c.plugins);
+    if (d.securityNote) {
+      txt.append(document.createElement("br"));
+      const note = document.createElement("span");
+      note.style.opacity = "0.8";
+      note.textContent = `※ ${d.securityNote}`;
+      txt.append(note);
+    }
+  }
+
+  function renderBridgeStatusMessage(lang = getActiveUiLang()) {
+    const msg = document.getElementById("kp-status-msg");
+    if (!msg || !_bridgeOnline) return;
+    if (_langSyncUnsynced) {
+      const note = extensionText("languageUnsynced", lang);
+      msg.textContent = _bridgeStatusBaseText ? `${_bridgeStatusBaseText} / ${note}` : note;
+      msg.dataset.kpLangUnsynced = "1";
+    } else {
+      if (_bridgeStatusBaseText) msg.textContent = _bridgeStatusBaseText;
+      delete msg.dataset.kpLangUnsynced;
+    }
+  }
+
   function syncThemeToBridge(s) {
     const theme = getEffectiveThemeName(s);
     const accent = s.themeEnabled && s.accentMode === "skyblue" ? "skyblue" : "pink";
@@ -503,11 +562,46 @@
         body: JSON.stringify(patch),
       })).then(response => {
         if (!response.ok) throw new Error(String(response.status));
-      }).catch(() => {
         if (patch.ui_lang && languageKey === _lastSyncedLang) {
-          _lastSyncedLang = "";
+          _langSyncRetryKey = "";
+          _langSyncUnsynced = false;
+          _langSyncNotified = false;
+          renderBridgeStatusMessage(lang);
         }
+      }).catch(async () => {
         if (patch.ui_theme === _lastSyncedTheme) _lastSyncedTheme = "";
+        if (!patch.ui_lang || languageKey !== _lastSyncedLang) return;
+        _lastSyncedLang = "";
+        if (!_bridgeOnline) return;
+        const retryPatch = { ui_lang_auto: patch.ui_lang_auto, ui_lang: patch.ui_lang };
+        if (_langSyncRetryKey !== languageKey) {
+          _langSyncRetryKey = languageKey;
+          try {
+            const retryRes = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(retryPatch),
+            });
+            if (!retryRes.ok) throw new Error(String(retryRes.status));
+            const latest = loadSettings();
+            if (JSON.stringify([latest.uiLang, resolveUiLang(latest)]) === languageKey) {
+              _lastSyncedLang = languageKey;
+              _langSyncRetryKey = "";
+              _langSyncUnsynced = false;
+              _langSyncNotified = false;
+              renderBridgeStatusMessage(resolveUiLang(latest));
+            }
+            return;
+          } catch {}
+        }
+        if (!_bridgeOnline) return;
+        const latest = loadSettings();
+        if (JSON.stringify([latest.uiLang, resolveUiLang(latest)]) !== languageKey) return;
+        _langSyncUnsynced = true;
+        if (!_langSyncNotified) {
+          _langSyncNotified = true;
+          renderBridgeStatusMessage(resolveUiLang(latest));
+        }
       });
     }
   }
@@ -973,6 +1067,19 @@
     shortcutLocalSaved: ["ショートカット設定をアプリ内に保存しました。再接続時に同期します","Shortcuts saved locally. They will sync on reconnect.","단축키 설정을 앱에 저장했습니다. 다시 연결되면 동기화됩니다.","快捷键设置已保存在本地，重新连接后将同步","快速鍵設定已儲存在本機，重新連線後將同步"],
     shortcutSaved: ["ショートカット設定を保存しました","Shortcuts saved","단축키 설정을 저장했습니다","快捷键设置已保存","快速鍵設定已儲存"],
     languageError: ["言語設定を保存できませんでした","Could not save language settings","언어 설정을 저장하지 못했습니다","无法保存语言设置","無法儲存語言設定"],
+    languageUnsynced: ["表示言語をローカルブリッジへ同期できませんでした（ダッシュボードと言語が異なる場合があります）","Could not sync display language to the local bridge (dashboard language may differ)","표시 언어를 로컬 브리지와 동기화하지 못했습니다(대시보드와 언어가 다를 수 있습니다)","无法将显示语言同步到本地桥接服务（控制面板语言可能不一致）","無法將顯示語言同步至本機橋接服務（儀表板語言可能不一致）"],
+    migrationPreviewTitle: ["復元プレビュー","Restore preview","복원 미리보기","恢复预览","還原預覽"],
+    migrationPreviewExportedAt: ["書き出し日時","Exported at","내보낸 일시","导出时间","匯出時間"],
+    migrationPreviewBoxes: ["ボックス","Boxes","박스","盒子","盒子"],
+    migrationPreviewMatched: ["ボックス紐付け一致","Matched box links","박스 연결 일치","盒子关联匹配","盒子連結相符"],
+    migrationPreviewUnmatched: ["未一致","Unmatched","미일치","未匹配","未相符"],
+    migrationPreviewShared: ["未所持共有リスト","Unowned shared items","미보유 공유 목록","未拥有共享列表","未擁有共享清單"],
+    migrationPreviewOutfits: ["コーデ","Outfits","코디","穿搭","穿搭"],
+    migrationPreviewPlugins: ["プラグイン設定","Plugin settings","플러그인 설정","插件设置","外掛設定"],
+    migrationPreviewCount: ["{count}件","{count}","{count}개","{count}项","{count}項"],
+    migrationCancel: ["キャンセル","Cancel","취소","取消","取消"],
+    migrationMerge: ["マージ復元（おすすめ・既存保持）","Merge restore (recommended, keep existing)","병합 복원(권장 · 기존 유지)","合并恢复（推荐·保留现有数据）","合併還原（推薦・保留現有資料）"],
+    migrationReplace: ["上書き復元（事前バックアップ付）","Overwrite restore (with auto backup)","덮어쓰기 복원(사전 백업 포함)","覆盖恢复（含自动备份）","覆寫還原（含自動備份）"],
     title: ["KonoAsset+Plus 拡張機能","KonoAsset+Plus Extensions","KonoAsset+Plus 확장 기능","KonoAsset+Plus 扩展功能","KonoAsset+Plus 擴充功能"],
     settings: ["拡張設定・オン/オフ","Extension settings","확장 기능 설정","扩展设置","擴充功能設定"],
     theme: ["テーマ・カスタムCSS","Themes & custom CSS","테마 및 사용자 지정 CSS","主题与自定义 CSS","主題與自訂 CSS"],
@@ -1141,6 +1248,8 @@
       refreshBundledPackPanel();
     }
     renderExtensionSetupCard(_latestExtensionSetup, lang);
+    renderMigrationPreview(lang);
+    if (_bridgeOnline && _langSyncUnsynced) renderBridgeStatusMessage(lang);
     updateThemeBadge(s);
   }
 
@@ -4519,7 +4628,7 @@
       const hasData = Boolean(c.konoasset_data_dir && c.targetMatch);
       badgeData.className = hasData ? "kp-pill ok" : "kp-pill warn";
       badgeData.textContent = extensionText(hasData ? "configured" : "unset");
-      msg.textContent = hasData
+      _bridgeStatusBaseText = hasData
         ? `${extensionText("linked")}: ${c.konoasset_data_dir}`
         : extensionText("setFolder");
       if (!_bridgeOnline) {
@@ -4527,11 +4636,14 @@
         if (frame?.dataset.loaded) frame.src = frame.src;
         setPluginBridgeControlsState(true);
         updateDashboardOfflineGuide(true);
+        renderBridgeStatusMessage();
         syncThemeToBridge(loadSettings());
         for (const id of frames.keys()) unloadPlugin(id);
         if (_activePlusView?.type === "plugins") refreshPluginsTab(false);
         else loadEnabledPlugins().catch(() => { /* Retry when the plugin view opens. */ });
         window.dispatchEvent(new CustomEvent("kap:bridge-online"));
+      } else {
+        renderBridgeStatusMessage();
       }
       refreshShortcutStatus();
       if (modalEl?.classList?.contains("open")) refreshExtensionSetupInfo();
@@ -4552,6 +4664,11 @@
       tgAuto.disabled = true;
       tgAutoReg.disabled = true;
       if (tgUnp) tgUnp.disabled = true;
+      _bridgeStatusBaseText = "";
+      _langSyncRetryKey = "";
+      _langSyncUnsynced = false;
+      _langSyncNotified = false;
+      delete msg.dataset.kpLangUnsynced;
       msg.textContent = extensionText("offlineHelp");
       if (wasOnline) window.dispatchEvent(new CustomEvent("kap:bridge-offline"));
     } finally {
@@ -5373,9 +5490,9 @@
               <div id="kp-migration-preview-box" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--muted,rgba(0,0,0,0.03));font-size:12px;">
                 <div id="kp-migration-preview-text" style="line-height:1.5;"></div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-                  <button type="button" class="kp-btn sm" id="kp-migration-cancel-btn">キャンセル</button>
-                  <button type="button" class="kp-btn sm primary" id="kp-migration-import-merge-btn">マージ復元（おすすめ・既存保持）</button>
-                  <button type="button" class="kp-btn sm secondary" id="kp-migration-import-replace-btn">上書き復元（事前バックアップ付）</button>
+                  <button type="button" class="kp-btn sm" id="kp-migration-cancel-btn"><span data-kp-label="migrationCancel"></span></button>
+                  <button type="button" class="kp-btn sm primary" id="kp-migration-import-merge-btn"><span data-kp-label="migrationMerge"></span></button>
+                  <button type="button" class="kp-btn sm secondary" id="kp-migration-import-replace-btn"><span data-kp-label="migrationReplace"></span></button>
                 </div>
               </div>
             </div>
@@ -6027,7 +6144,6 @@
     });
 
     // お引っ越し丸ごとバックアップ（設定・ボックス・コーデ・プラグイン設定）
-    let _pendingMigrationBundle = null;
     document.getElementById("kp-migration-export-btn")?.addEventListener("click", async () => {
       try {
         const cprefs = loadSettings();
@@ -6069,24 +6185,19 @@
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
         _pendingMigrationBundle = parsed;
+        _pendingMigrationPreview = d;
         const box = document.getElementById("kp-migration-preview-box");
-        const txt = document.getElementById("kp-migration-preview-text");
-        const c = d.counts || {};
-        if (txt) {
-          txt.innerHTML =
-            `<strong>復元プレビュー</strong>（書き出し日時: ${String(d.exportedAt || "").slice(0, 19)}）<br/>` +
-            `ボックス: <b>${c.boxes || 0}</b>件 / ボックス紐付け一致: <b>${c.assetBoxLinksMatched || 0}</b>件（未一致: ${c.assetBoxLinksUnmatched || 0}件） / ` +
-            `未所持共有リスト: <b>${c.sharedBoxItems || 0}</b>件 / コーデ: <b>${c.outfits || 0}</b>件 / プラグイン設定: <b>${c.plugins || 0}</b>件<br/>` +
-            `<span style="opacity:0.8;">※ ${d.securityNote || ""}</span>`;
-        }
+        renderMigrationPreview();
         if (box) box.style.display = "flex";
       } catch (err) {
         _pendingMigrationBundle = null;
+        _pendingMigrationPreview = null;
         showKpToast(`バックアップ読込エラー: ${String(err)}`, "error");
       }
     });
     document.getElementById("kp-migration-cancel-btn")?.addEventListener("click", () => {
       _pendingMigrationBundle = null;
+      _pendingMigrationPreview = null;
       const box = document.getElementById("kp-migration-preview-box");
       if (box) box.style.display = "none";
     });
@@ -6111,6 +6222,7 @@
           if (saveSettings(mergedPrefs)) applyTheme(mergedPrefs);
         }
         _pendingMigrationBundle = null;
+        _pendingMigrationPreview = null;
         const box = document.getElementById("kp-migration-preview-box");
         if (box) box.style.display = "none";
         const r = d.restored || {};
