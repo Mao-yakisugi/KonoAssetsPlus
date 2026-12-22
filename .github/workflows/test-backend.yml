@@ -9,7 +9,7 @@ on:
 jobs:
   backend-python:
     name: Python Backend & i18n
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,13 +20,14 @@ jobs:
           node-version: "22"
       - name: Run Python unit tests
         working-directory: KonoAsset-Ext
-        run: python3 -B -m unittest discover -s tests -v
+        run: python -B -m unittest discover -s tests -v
       - name: Verify 5-language dictionaries
         working-directory: KonoAsset-Ext
         run: node tests/languages.cjs
       - name: Test desktop settings and reconnect behavior
         run: node --test KonoAsset-Ext/tests/frontend_settings.cjs
       - name: Syntax-check all JavaScript files
+        shell: bash
         run: |
           find KonoAsset-Ext/extension KonoAsset-Ext/sample_plugins KonoAsset-Ext/bundled_plugins KonoAsset-Ext/tests KonoAsset-Plus/public -type f \( -name "*.js" -o -name "*.cjs" \) -print0 | xargs -0 -n1 node -c
 
@@ -78,7 +79,7 @@ jobs:
 
   rust-crates:
     name: Rust Pure Crates Test & Clippy
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     defaults:
       run:
         working-directory: KonoAsset-Plus/src-backend
@@ -103,7 +104,7 @@ jobs:
           -p state
           -p storage
           -p task
-          -p zip
+          -p zip@0.0.0
       - name: Clippy pure-Rust crates
         run: >
           cargo clippy --locked --no-deps
@@ -117,5 +118,5 @@ jobs:
           -p state
           -p storage
           -p task
-          -p zip
+          -p zip@0.0.0
           -- -D warnings
