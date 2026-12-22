@@ -13,8 +13,9 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 ## Beta Notice (`v0.1.0-beta.1`)
 
 - This is a beta release. Always **create a separate backup** of your upstream KonoAsset folder before sharing or testing with real data.
-- Running `KonoAsset-Ext` from source requires **Python 3 (standard library only — no pip packages required)**.
-- When sharing a library folder with upstream KonoAsset, **never run or edit upstream KonoAsset and KonoAsset+Plus at the same time**.
+- **Recommended for daily use**: **Upstream KonoAsset + docked `KonoAsset-Ext` (Addon ZIP)**. The bundled modified desktop app builds (**Portable ZIP / NSIS installer** for `KonoAsset+Plus`) are positioned for **testing and evaluation environments**.
+- Running the current `KonoAsset-Ext` local bridge requires **Python 3 (standard library only — no pip packages required)**. *(A staged migration to a zero-dependency Rust single binary, `KonoAsset-Bridge.exe`, is in progress.)*
+- If you share a library folder with upstream KonoAsset during testing, **never run or edit upstream KonoAsset and KonoAsset+Plus at the same time**.
 - This is an unofficial fork/extension unaffiliated with the upstream KonoAsset developer. Code is licensed under the MIT License ([`LICENSE`](../LICENSE), [`KonoAsset-Plus/LICENSE`](../KonoAsset-Plus/LICENSE)), and the app icon is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ([`LICENSE (icon)`](../LICENSE%20(icon))).
 
 ---
@@ -24,10 +25,10 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 | Requirement | Status | Details |
 |---|---|---|
 | **OS** | **Required** | Windows 10 / 11 (64-bit) |
-| **WebView2 Runtime** | **Required** (App) | Microsoft Edge WebView2 Runtime (pre-installed on Windows 11; install only if missing on Windows 10) |
-| **Python 3 (3.9+ recommended)** | **Required for Ext** | Needed for `KonoAsset-Ext` (local bridge, dashboard, browser extension, plugins, MCP). **Uses Python standard library only (`sqlite3`, etc.) — no `pip` packages required.** Not needed when running the app alone with `--no-ext` |
+| **Upstream KonoAsset** | **Required (Standard Mode)** | The recommended **docked mode (Addon ZIP / `KonoAsset-Ext`)** attaches alongside official upstream KonoAsset. Only the test-oriented **Portable ZIP / NSIS builds** bundle the modified app executable for standalone testing |
+| **Python 3 (3.9+ recommended)** | **Required for Current Bridge** | Needed for `KonoAsset-Ext` (local bridge, dashboard, browser extension, plugins, MCP). **Uses Python standard library only (`sqlite3`, etc.) — no `pip` packages required.** *(Being phased out in favor of a standalone Rust binary, `KonoAsset-Bridge.exe`)* |
 | **Chrome / Edge** | Optional | Required only if you use the browser extension for BOOTH / VTYLE auto-import |
-| **Upstream KonoAsset** | Optional (Required for Addon) | **Portable ZIP & NSIS installer include the forked app executable** and work standalone. **Addon ZIP** requires an existing upstream KonoAsset installation |
+| **WebView2 Runtime** | Required for Test App Only | Microsoft Edge WebView2 Runtime (needed only for the test `KonoAsset+Plus` desktop app; pre-installed on Windows 11) |
 | **Backup** | **Strongly Recommended** | Always back up your upstream KonoAsset folder to another location before sharing data |
 
 > **Notes**
@@ -89,22 +90,21 @@ Manage BOOTH/VTYLE auto-import, browser download history import, duplicate scann
 
 ---
 
-## Two Ways to Use with Upstream KonoAsset
+## Deployment Modes & Choosing a Package
 
-| Mode | Best For | Overview |
+| Mode / Package | Role | Overview |
 |---|---|---|
-| **A. Extension Only** (`KonoAsset-Ext` only) | Keeping upstream KonoAsset untouched while adding automation | Run `KonoAsset-Ext/Start_Windows.bat` and install the Chrome/Edge extension |
-| **B. All-in-One Coexistence** (`KonoAsset+Plus` + `KonoAsset-Ext`) | Using Boxes, R-18 controls, MCP, themes, and plugins together | Runs under a separate App ID (`dev.konoassets.plus.app`). On first launch, choose **Copy for Plus** or **Share with Upstream** |
+| **A. Docked with Upstream** (`KonoAsset-Ext` / **Addon ZIP**) | **Recommended (Daily Use)** | Keeps official upstream KonoAsset and its data untouched while docking `KonoAsset-Ext` (local bridge, Web Dashboard, Chrome/Edge extension, MCP, plugins) alongside it. Tracks upstream updates safely without modifying the app |
+| **B. Bundled Modified App** (`KonoAsset+Plus` / **Portable ZIP & NSIS**) | **Testing / Evaluation Only** | Test-environment builds for trying UI-level features (Top-view Box bar, one-click R-18 filter, themes, etc.). Runs under a separate App ID (`dev.konoassets.plus.app`); use **Copy for Plus** or an isolated test folder to protect live data |
 
 ---
 
 ## Quick Start (Windows)
 
-### 1. Launch
-- Normal launch: `Start_KonoAsset_Plus.bat` (use `Start_KonoAsset_Plus.bat --no-ext` to disable the extension/bridge)
-- Dev launch from source: `Start_KonoAsset_Dev.bat`
-- Local bridge only: `KonoAsset-Ext/Start_Windows.bat` (port `18321`)
-- Isolated test sandbox: `KonoAsset-Ext/Start_Windows_Test.bat` (port `18322`, never touches live data)
+### 1. Launch Standard Mode (Upstream KonoAsset + Docked Extension)
+- Keep using official upstream KonoAsset as usual and launch only the companion bridge:
+  - Normal bridge (live library): `KonoAsset-Ext/Start_Windows.bat` (port `18321`, Dashboard `http://127.0.0.1:18321`)
+  - Isolated test sandbox (never touches live data): `KonoAsset-Ext/Start_Windows_Test.bat` (port `18322`)
 
 ### 2. Connect the Chrome / Edge Extension
 1. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
@@ -112,7 +112,11 @@ Manage BOOTH/VTYLE auto-import, browser download history import, duplicate scann
 3. Open the Dashboard (`http://127.0.0.1:18321`), copy the **API Token** in Settings, and paste it into the extension's API Token field.
 4. Illustrated offline guide: [`docs/extension-setup-guide.html`](extension-setup-guide.html) (5 languages).
 
-### 3. Build & Run Tests (Developers)
+### 3. Launch Test / Evaluation Builds (Portable ZIP / NSIS `KonoAsset+Plus`)
+- Bundled test app + bridge: `Start_KonoAsset_Plus.bat` (use `Start_KonoAsset_Plus.bat --no-ext` to disable the bridge)
+- Dev launch from source: `Start_KonoAsset_Dev.bat`
+
+### 4. Build & Run Tests (Developers)
 ```powershell
 # Desktop app dev / production build
 cd KonoAsset-Plus
@@ -120,9 +124,13 @@ pnpm install
 pnpm tauri dev
 # pnpm tauri build
 
-# Backend unit tests
+# Backend unit tests (Python)
 cd ..\KonoAsset-Ext
 python -m unittest discover -s tests -v
+
+# Rust bridge unit & compatibility tests (staged migration)
+cd rust-bridge
+cargo test --locked
 ```
 
 ---

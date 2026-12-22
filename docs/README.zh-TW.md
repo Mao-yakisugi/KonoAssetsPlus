@@ -13,8 +13,9 @@
 ## Beta 測試版（`v0.1.0-beta.1`）注意事項
 
 - 本版本為公開測試中的 Beta 版。與原版共用資料或測試前，請務必先將原版資料夾**備份至其他位置**。
-- 從原始碼啟動 `KonoAsset-Ext`（本機橋接）需安裝 **Python 3（僅用標準函式庫，無須額外安裝套件）**。
-- 與原版共用儲存目錄時，**請勿同時啟動或編輯原版 KonoAsset 與 KonoAsset+Plus**。
+- **預設推薦（日常正式使用）為「原版 KonoAsset + 外掛對接擴充（`KonoAsset-Ext` / Addon ZIP）」**。內含改編主程式的 **Portable ZIP / NSIS 安裝程式（`KonoAsset+Plus`）定位為測試與驗證環境專用**。
+- 目前啟動 `KonoAsset-Ext`（本機橋接）需安裝 **Python 3（僅用標準函式庫，無須額外安裝套件）**。（*正分階段遷移至免 Python 的 Rust 單一執行檔 `KonoAsset-Bridge.exe`。*）
+- 測試期間若與原版共用儲存目錄，**請勿同時啟動或編輯原版 KonoAsset 與 KonoAsset+Plus**。
 - 本專案與原版 KonoAsset 開發者無關，為非官方分支與擴充工具。程式碼授權條款請見 [`LICENSE`](../LICENSE) 及 [`KonoAsset-Plus/LICENSE`](../KonoAsset-Plus/LICENSE)（MIT License），應用程式圖示授權條款請見 [`LICENSE (icon)`](../LICENSE%20(icon))（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。
 
 ---
@@ -24,10 +25,10 @@
 | 項目 | 必需 / 選用 | 說明 |
 |---|---|---|
 | **作業系統** | **必需** | Windows 10 / 11（64 位元） |
-| **WebView2 Runtime** | **必需**（主程式） | Microsoft Edge WebView2 Runtime（Windows 11 內建；Windows 10 無法啟動時安裝） |
-| **Python 3（建議 3.9+）** | **使用擴充時必需** | 啟動 `KonoAsset-Ext`（本機橋接、Web 儀表板、瀏覽器擴充、外掛、MCP）所需。**僅使用標準函式庫（`sqlite3` 等），免 `pip` 安裝套件**（以 `--no-ext` 單獨執行主程式時免安裝） |
+| **原版 KonoAsset** | **標準模式必需** | 推薦的 **原版對接模式（Addon ZIP / `KonoAsset-Ext`）** 需搭配官方原版 KonoAsset 使用；僅測試用 **Portable ZIP / NSIS 版** 內含改編主程式可獨立執行 |
+| **Python 3（建議 3.9+）** | **目前橋接必需** | 啟動 `KonoAsset-Ext`（本機橋接、Web 儀表板、瀏覽器擴充、外掛、MCP）所需。**僅使用標準函式庫（`sqlite3` 等），免 `pip` 安裝套件**（*正分階段遷移至免 Python 的 Rust 單一執行檔 `KonoAsset-Bridge.exe`*） |
 | **Chrome / Edge** | 選用 | 使用 BOOTH / VTYLE 自動匯入及下載紀錄批次匯入瀏覽器擴充時需要 |
-| **原版 KonoAsset** | 選用（Addon 版必需） | **Portable ZIP / NSIS 安裝程式已內含主程式**可獨立運作；僅 **Addon ZIP** 需要原版 KonoAsset |
+| **WebView2 Runtime** | 僅測試版主程式必需 | Microsoft Edge WebView2 Runtime（僅啟動測試用 `KonoAsset+Plus` 主程式時需要，Windows 11 內建） |
 | **事前備份** | **強烈建議** | 與原版共用資料前，請務必先將原版資料夾完整備份至其他位置 |
 
 > **補充**：`KonoAsset-Ext` 僅於本機監聽 `127.0.0.1:18321`（不對外公開）。Beta 版未簽署程式碼簽章，首次啟動若出現 Windows SmartScreen 警告，請核對 `SHA256SUMS.txt` 後點選 **詳細資訊 → 仍要執行**。
@@ -76,22 +77,21 @@
 
 ---
 
-## 與原版 KonoAsset 搭配的 2 種方式
+## 部署方式與套件選擇
 
-| 方式 | 適合對象 | 說明 |
+| 方式 / 套件 | 定位 | 說明 |
 |---|---|---|
-| **A. 僅新增擴充功能**（僅用 `KonoAsset-Ext`） | 維持原版 KonoAsset，只補充自動化整理功能 | 執行 `KonoAsset-Ext/Start_Windows.bat` 並載入 Chrome / Edge 擴充功能 |
-| **B. 整合共存**（`KonoAsset+Plus` + `KonoAsset-Ext`） | 完整使用盒子、R-18、MCP、主題與外掛 | 使用獨立應用程式 ID（`dev.konoassets.plus.app`）共存；首次啟動可選 **「複製為 Plus 專用」** 或 **「與原版共用」** |
+| **A. 原版對接模式**（`KonoAsset-Ext` / **Addon ZIP**） | **預設推薦（日常使用）** | 維持官方原版 KonoAsset 與資料夾完全不變，橫向掛載 `KonoAsset-Ext`（本機橋接、Web 儀表板、Chrome / Edge 擴充、MCP 與外掛），可安全跟隨原版更新 |
+| **B. 內含改編主程式**（`KonoAsset+Plus` / **Portable ZIP・NSIS**） | **測試與驗證專用** | 用於體驗需要改動主程式介面的功能（主畫面盒子列、R-18 一鍵篩選、主題等）之測試環境套件。使用獨立應用程式 ID（`dev.konoassets.plus.app`），建議首次啟動選擇 **「複製為 Plus 專用」** 或於隔離測試資料夾中使用 |
 
 ---
 
 ## 快速開始（Windows）
 
-### 1. 啟動
-- 一般啟動：`Start_KonoAsset_Plus.bat`（停用擴充：`Start_KonoAsset_Plus.bat --no-ext`）
-- 原始碼開發啟動：`Start_KonoAsset_Dev.bat`
-- 僅啟動本機橋接：`KonoAsset-Ext/Start_Windows.bat`（連接埠 `18321`）
-- 隔離測試沙盒：`KonoAsset-Ext/Start_Windows_Test.bat`（連接埠 `18322`，不影響正式資料）
+### 1. 啟動標準模式（原版 KonoAsset + 對接擴充）
+- 繼續使用官方原版 KonoAsset，僅啟動本機橋接：
+  - 一般啟動（對接原版資料）：`KonoAsset-Ext/Start_Windows.bat`（連接埠 `18321`，儀表板 `http://127.0.0.1:18321`）
+  - 隔離測試沙盒（不接觸正式資料）：`KonoAsset-Ext/Start_Windows_Test.bat`（連接埠 `18322`）
 
 ### 2. 連接 Chrome / Edge 瀏覽器擴充功能
 1. 開啟 `chrome://extensions`（Edge 為 `edge://extensions`）並開啟 **開發人員模式**。
@@ -99,7 +99,11 @@
 3. 開啟儀表板（`http://127.0.0.1:18321`），於設定頁複製 **API Token** 並貼至擴充功能的 API Token 欄位。
 4. 圖解離線安裝指南：[`docs/extension-setup-guide.html`](extension-setup-guide.html)（5 國語言 · 支援離線）。
 
-### 3. 開發建置與測試（開發者）
+### 3. 啟動測試與驗證版（Portable ZIP / NSIS `KonoAsset+Plus`）
+- 測試版主程式 + 擴充：`Start_KonoAsset_Plus.bat`（停用擴充：`Start_KonoAsset_Plus.bat --no-ext`）
+- 原始碼開發啟動：`Start_KonoAsset_Dev.bat`
+
+### 4. 開發建置與測試（開發者）
 ```powershell
 # 桌面版開發啟動 / 正式建置
 cd KonoAsset-Plus
@@ -107,9 +111,13 @@ pnpm install
 pnpm tauri dev
 # pnpm tauri build
 
-# 後端單元測試
+# 後端單元測試（Python）
 cd ..\KonoAsset-Ext
 python -m unittest discover -s tests -v
+
+# Rust 橋接單元與相容測試（分階段遷移中）
+cd rust-bridge
+cargo test --locked
 ```
 
 ---

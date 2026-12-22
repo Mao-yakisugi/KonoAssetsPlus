@@ -13,8 +13,9 @@
 ## βテスト版（`v0.1.0-beta.1`）のご注意
 
 - 本バージョンはテスト公開中の β 版です。本家データと併用・共有する前に、必ず本家フォルダの**バックアップを別の場所へ作成**してください。
-- `KonoAsset-Ext`（ローカルブリッジ）のソース起動には **Python 3（標準ライブラリのみ・追加パッケージ不要）** が必要です。
-- 本家と保存先を共有する場合は、**本家 KonoAsset と KonoAsset+Plus を同時に起動・編集しないでください**。
+- **標準推奨（本番利用）は「本家 KonoAsset ＋ ドッキング拡張（`KonoAsset-Ext`）」**です。改変済み本体を同梱する **Portable ZIP / NSIS 版（`KonoAsset+Plus`）はテスト・検証環境向け**の位置づけとなります。
+- 現在の `KonoAsset-Ext`（ローカルブリッジ）の実行には **Python 3（標準ライブラリのみ・追加パッケージ不要）** が必要です（※ Python 不要の Rust 単一バイナリ `KonoAsset-Bridge.exe` への段階移行を進行中です）。
+- テスト用に本家と保存先を共有する場合は、**本家 KonoAsset と KonoAsset+Plus を同時に起動・編集しないでください**。
 - 本リポジトリは本家 KonoAsset 開発者様とは無関係の非公式フォークおよび追加拡張ツールです。コードのライセンスは [`LICENSE`](LICENSE) および [`KonoAsset-Plus/LICENSE`](KonoAsset-Plus/LICENSE)（MIT License）、アプリアイコンのライセンスは [`LICENSE (icon)`](LICENSE%20(icon))（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）を参照してください。
 
 ---
@@ -24,10 +25,10 @@
 | 項目 | 必須 / 任意 | 内容 |
 |---|---|---|
 | **OS** | **必須** | Windows 10 / 11（64-bit） |
-| **WebView2 Runtime** | **必須**（本体） | Microsoft Edge WebView2 Runtime（Windows 11 は標準搭載。Windows 10 で起動しない場合のみ導入） |
-| **Python 3（3.9 以上推奨）** | **拡張利用時は必須** | `KonoAsset-Ext`（ローカルブリッジ・Web ダッシュボード・ブラウザ拡張・プラグイン・MCP 等）の起動に必要。**標準ライブラリ（`sqlite3` 等）のみで動作し、`pip` 追加導入は不要**です（`--no-ext` で本体のみ起動する場合は不要） |
+| **本家 KonoAsset** | **標準構成では必須** | 標準推奨の **ドッキング構成（Addon ZIP / `KonoAsset-Ext`）** は本家公式アプリと組み合わせて使います。テスト・検証用の **Portable ZIP / NSIS 版** のみ改変済み本体を同梱しており単独動作します |
+| **Python 3（3.9 以上推奨）** | **現行ブリッジで必須** | `KonoAsset-Ext`（ローカルブリッジ・Web ダッシュボード・ブラウザ拡張・プラグイン・MCP 等）の起動に必要。**標準ライブラリ（`sqlite3` 等）のみで動作し、`pip` 追加導入は不要**です（Python 不要の Rust 単一バイナリ `KonoAsset-Bridge.exe` へ段階移行中） |
 | **Google Chrome / Microsoft Edge** | 任意 | BOOTH / VTYLE 自動取り込み・DL 履歴取り込み用ブラウザ拡張を使う場合に必要 |
-| **本家 KonoAsset** | 任意（Addon は必須） | **Portable ZIP / NSIS 版は改変済み本体を同梱**しているため単独で動作します。**Addon ZIP** のみ本家 KonoAsset が必要です |
+| **WebView2 Runtime** | テスト用本体のみ必須 | Microsoft Edge WebView2 Runtime（テスト用の `KonoAsset+Plus` 本体起動時に必要。Windows 11 は標準搭載） |
 | **事前バックアップ** | **強く推奨** | 本家 KonoAsset の既存データと併用・共有する前に、本家フォルダを別場所へ丸ごとバックアップしてください |
 
 > **補足**
@@ -89,26 +90,21 @@
 
 ---
 
-## 本家 KonoAsset への 2 つの導入スタイル
+## 導入スタイルと配布パッケージの選び方
 
-| スタイル | 向いている使い方 | 概要 |
+| スタイル / 配布形式 | 位置づけ | 概要 |
 |---|---|---|
-| **A. 拡張機能だけ追加**（`KonoAsset-Ext` のみ） | 本家 KonoAsset のまま機能だけ足したい | `KonoAsset-Ext/Start_Windows.bat` と Chrome / Edge 拡張のみ導入 |
-| **B. 統合併用**（`KonoAsset+Plus` ＋ `KonoAsset-Ext`） | ボックス・R-18・MCP・プラグインも全部使いたい | 別アプリ ID（`dev.konoassets.plus.app`）で共存。初回起動時に **「Plus専用にコピー」** または **「本家と共有」** を選択 |
+| **A. 本家ドッキング構成**（`KonoAsset-Ext` / **Addon ZIP**） | **標準推奨（本番利用）** | 本家 KonoAsset 本体と保存先を無改造のまま維持し、`KonoAsset-Ext`（ローカルブリッジ・Web ダッシュボード・Chrome / Edge 拡張・MCP・プラグイン）を横付けします。本家のアップデートへ安全に追従できます |
+| **B. 改変済み本体同梱版**（`KonoAsset+Plus` / **Portable ZIP・NSIS**） | **テスト・検証用（限定用途）** | 本体 UI 改造を伴う機能（トップ画面ボックスバー・R-18 ワンクリックフィルター・テーマ等）を検証するためのテスト環境向けパッケージです。別アプリ ID（`dev.konoassets.plus.app`）で動作するため、本番データ保護のため初回起動時は **「Plus専用にコピー」** または隔離データフォルダでの検証を推奨します |
 
 ---
 
 ## クイックスタート（Windows）
 
-### 1. 統合パッケージを起動する
-- 通常起動: `Start_KonoAsset_Plus.bat`（拡張なしで起動する場合は `Start_KonoAsset_Plus.bat --no-ext`）
-- ソースから開発起動: `Start_KonoAsset_Dev.bat`
-- ローカルブリッジのみ起動: `KonoAsset-Ext/Start_Windows.bat`（ポート `18321`）
-- テスト隔離環境で起動: `KonoAsset-Ext/Start_Windows_Test.bat`（ポート `18322`・本番データに非接触）
-
-通常起動では本体が同梱ブリッジを起動し、本体の終了に合わせて停止します。先に手動で起動したブリッジは本体終了後も動作します。NSIS 版のブリッジには Python 3.9 以上と標準の `sqlite3` が必要です。
-
-開発画面の `http://localhost:1420` は開発起動時だけ許可します。開発用にブリッジを別途起動する場合は、開発専用の端末で `$env:KAP_DEV_SERVER = '1'` を設定してから `KonoAsset-Ext/Start_Bridge.bat` を実行します。配布版のブリッジを先に起動している場合は、この開発用設定は反映されません。
+### 1. 標準構成（本家 KonoAsset ＋ ドッキング拡張）を起動する
+- 本家 KonoAsset はそのまま維持し、拡張ブリッジのみ起動します：
+  - 通常起動（本家データ連携）: `KonoAsset-Ext/Start_Windows.bat`（ポート `18321` / ダッシュボード `http://127.0.0.1:18321`）
+  - テスト隔離環境（本番データ非接触）: `KonoAsset-Ext/Start_Windows_Test.bat`（ポート `18322`）
 
 ### 2. Chrome / Edge 拡張機能を接続する
 1. ブラウザで `chrome://extensions`（Edge は `edge://extensions`）を開き、**デベロッパーモード**を ON。
@@ -116,7 +112,15 @@
 3. ダッシュボード（`http://127.0.0.1:18321`）の設定から **API Token** をコピーし、ブラウザ拡張の API Token 欄へ貼り付けます。
 4. 図解つき手順: [`docs/extension-setup-guide.html`](docs/extension-setup-guide.html)（5 言語・オフライン対応）
 
-### 3. 開発ビルド・テスト実行（開発者向け）
+### 3. テスト・検証用（Portable ZIP / NSIS の `KonoAsset+Plus`）を起動する
+- テスト用本体＋拡張起動: `Start_KonoAsset_Plus.bat`（拡張なしで起動する場合は `Start_KonoAsset_Plus.bat --no-ext`）
+- ソースから開発起動: `Start_KonoAsset_Dev.bat`
+
+通常起動では本体が同梱ブリッジを起動し、本体の終了に合わせて停止します。先に手動で起動したブリッジは本体終了後も動作します。現行 NSIS 版のブリッジには Python 3.9 以上と標準の `sqlite3` が必要です（Rust 単一バイナリへ段階移行中）。
+
+開発画面の `http://localhost:1420` は開発起動時だけ許可します。開発用にブリッジを別途起動する場合は、開発専用の端末で `$env:KAP_DEV_SERVER = '1'` を設定してから `KonoAsset-Ext/Start_Bridge.bat` を実行します。配布版のブリッジを先に起動している場合は、この開発用設定は反映されません。
+
+### 4. 開発ビルド・テスト実行（開発者向け）
 ```powershell
 # デスクトップアプリ開発起動 / 本番ビルド
 cd KonoAsset-Plus
@@ -124,9 +128,13 @@ pnpm install
 pnpm tauri dev
 # pnpm tauri build
 
-# バックエンド単体テスト
+# バックエンド単体テスト（Python 版）
 cd ..\KonoAsset-Ext
 python -m unittest discover -s tests -v
+
+# Rust ブリッジ単体・互換テスト（段階移行中）
+cd rust-bridge
+cargo test --locked
 ```
 
 ---
