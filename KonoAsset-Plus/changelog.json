@@ -1,0 +1,859 @@
+[
+  {
+    "version": "1.2.7-rc.1",
+    "preRelease": true,
+    "features": [],
+    "fixes": [
+      {
+        "text": "Fixed an issue where rapidly clicking the Add Asset button could register the same asset twice",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセット追加ボタンを高速で連打したときに二重登録される問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed incorrect classification of BOOTH's 3D hairstyle category",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "BOOTHの3D髪型カテゴリが適切に分類されない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed exact shop name matches being excluded when names contain hyphens",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ショップ名にハイフンが含まれている場合に完全一致でも誤って除外検索される問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed slow BOOTH lookups when data is stored on a NAS",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "データの保存先がNASのときにBOOTH情報の取得で長時間待たされることがある問題を修正"
+          }
+        ]
+      }
+    ],
+    "others": [
+      {
+        "text": "Removed support for migrating to Avatar Explorer",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "Avatar Explorer への移行サポートを廃止"
+          }
+        ]
+      },
+      {
+        "text": "Assets with unknown categories are now suggested as Other by default",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "不明なカテゴリが指定されたアセットをデフォルトでその他にサジェストするように変更"
+          }
+        ]
+      },
+      {
+        "text": "Updated dependencies",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "依存関係のアップデート"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.2.6",
+    "features": [
+      {
+        "text": "Full file names can now be viewed by hovering on the text in the data management dialog",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "データ管理ダイアログでファイル名にホバーすることで全文が確認できるように"
+          }
+        ]
+      },
+      {
+        "text": "WebP and other formats can now be selected when manually adding thumbnails",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "サムネイルの手動追加でWebPなどを選択できるように"
+          }
+        ]
+      },
+      {
+        "text": "Added a setting to toggle whether to use the OS trash bin",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "OSのゴミ箱を利用するかどうかを設定で変更できるように"
+          }
+        ]
+      },
+      {
+        "text": "Files can now be imported into an existing asset directly from the duplicate confirmation dialog",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "重複確認のダイアログからスムーズに既存アセットへファイルをインポートできるように"
+          }
+        ]
+      },
+      {
+        "text": "Assets with no category, supported avatar, or tag specified can now be filtered",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "カテゴリ、対応アバター、タグについて、未指定のアセットを絞り込めるように"
+          }
+        ]
+      }
+    ],
+    "fixes": [
+      {
+        "text": "Fixed startup failure due to unexpected filenames in logs folder",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "logsフォルダに9文字以下のファイルやフォルダがあると起動できない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed an issue where BOOTH URLs containing query parameters were not accepted",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "クエリパラメータを含むBOOTH URLを受け入れられない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed an issue where thumbnails could not be manually selected in certain environments",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "特定の環境でサムネイルを手動選択できない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed an issue where 'Other' assets were not included in the statistics pie chart",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "統計タブの円グラフの合計値にその他のアセットが含まれていない問題を修正"
+          }
+        ]
+      }
+    ],
+    "others": [
+      {
+        "text": "Improved the initial setup page",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "初期設定ページを改善"
+          }
+        ]
+      },
+      {
+        "text": "Thumbnails are now resized and converted to JPEG upon import to improve performance",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "サムネイルのインポート時にリサイズとJPEG化を行い、容量とレンダリング処理を軽量化"
+          }
+        ]
+      },
+      {
+        "text": "Updated dependencies",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "依存関係のアップデート"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.2.5",
+    "features": [
+      {
+        "text": "Pasting multiline text into supported avatar and tag inputs now auto-confirms the input",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "対応アバターとタグ入力欄で改行を含むテキストを貼り付けたときに自動で入力が確定されるように"
+          }
+        ]
+      }
+    ],
+    "fixes": [
+      {
+        "text": "Fixed shop name not saving correctly in certain cases",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "情報入力でショップ名が正しく保存されないことがある問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed memo input field overflowing its container",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "メモ入力欄が枠からはみ出て表示されることがある問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed 'Other' type not appearing in category filter candidates",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "カテゴリフィルタの候補にその他タイプのカテゴリが表示されない問題を修正"
+          }
+        ]
+      }
+    ],
+    "others": [
+      {
+        "text": "Limited asset names to 2 lines and shop names to 1 line",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセット名の表示行数を2行、ショップ名の表示行数を1行に制限するように変更"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.2.4",
+    "features": [
+      {
+        "text": "Window size, display size, and sort order are now persisted across restarts",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ウィンドウサイズや表示サイズ、表示順を再起動しても維持するように"
+          }
+        ]
+      },
+      {
+        "text": "Files and folders are now moved to trash when deleted",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ファイルやフォルダ削除時にそれらをゴミ箱へ移動するように"
+          }
+        ]
+      }
+    ],
+    "fixes": [
+      {
+        "text": "Fixed flickering issue when switching in asset grid view",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "Grid表示において切り替え時に画面がちらつくことがある問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed layer confusion when update display overlaps with dialogs",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アップデート表示とダイアログが被るとレイヤーが混同する問題を修正"
+          }
+        ]
+      }
+    ],
+    "others": [
+      {
+        "text": "Improved delete button behavior in data management dialog",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "データ管理ダイアログにおける削除ボタンの挙動を改善"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.2.3",
+    "others": [
+      {
+        "text": "Improved asset rendering performance",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセット一覧の表示パフォーマンスを改善"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.2.2",
+    "fixes": [
+      {
+        "text": "Fixed tag input field not displaying correctly when adding assets or updating information",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセット追加時や情報変更時にタグ入力欄が正常に表示されないことがある問題を修正"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.2.1",
+    "others": [
+      {
+        "text": "Updated Simplified Chinese localization by Fallen-ice",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "簡体字の翻訳ファイルを更新 ( by Fallen-ice )"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.2.0",
+    "features": [
+      {
+        "text": "Added a statistics page",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "統計ページを実装"
+          }
+        ]
+      },
+      {
+        "text": "Added a new \"other\" asset type",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "新しいアセットタイプ「その他」を追加"
+          }
+        ]
+      },
+      {
+        "text": "You can now change asset types via the 'Edit Information' button",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "「情報を編集」からアセットタイプを変更できるように"
+          }
+        ]
+      },
+      {
+        "text": "Added a NOT search for categories and text filtering",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "テキスト検索やカテゴリ等のフィルタにNOT検索を実装"
+          }
+        ]
+      },
+      {
+        "text": "Text search now supports lookup by BOOTH URLs",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "テキスト検索でBOOTHの商品URLを指定して検索できるように"
+          }
+        ]
+      },
+      {
+        "text": "Added suggestions for shop names",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ショップ名のサジェストを表示するように"
+          }
+        ]
+      },
+      {
+        "text": "Improved suggestion order for category, avatar support, and tag filters",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "フィルタのカテゴリ、対応アバター、タグのサジェストの並びを改善"
+          }
+        ]
+      },
+      {
+        "text": "Added a setting to disable automatic extraction of ZIP files",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ZIPファイルを自動で展開しない設定を追加"
+          }
+        ]
+      }
+    ],
+    "fixes": [
+      {
+        "text": "Fixed an issue where prerequisite assets overflowed outside the dialog",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "前提アセット選択欄がダイアログからはみ出ることがある問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed an issue where files were unable to be added by D&D",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ドラッグアンドドロップでファイルを追加できなくなることがある問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed an issue where the update dialog was unable to be opened from the settings page",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "設定画面でアップデートダイアログが開けないバグを修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed an issue where updates were unnecessarily downloaded multiple times",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アップデートを無駄に重複ダウンロードしてしまうことがある問題を修正"
+          }
+        ]
+      }
+    ],
+    "others": [
+      {
+        "text": "Improved UI layout",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "UIの見た目を改善"
+          }
+        ]
+      },
+      {
+        "text": "Improved the progress bar for ZIP files",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ZIP展開時のプログレスバーの挙動を改善"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.4",
+    "features": [
+      {
+        "text": "Added Simplified Chinese language setting (Thanks to Fallen-ice)",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "言語設定に簡体字を追加 ( Thanks to Fallen-ice )"
+          }
+        ]
+      }
+    ],
+    "fixes": [
+      {
+        "text": "Fixed issue where unicode brackets were overlapping",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "全角括弧が重なって表示される問題を修正"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.3",
+    "features": [
+      {
+        "text": "Added button to open file management dialog in duplicate registration warning",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "重複登録の警告にファイル管理ダイアログを開くボタンを追加"
+          }
+        ]
+      },
+      {
+        "text": "Added warning when trying to register an asset with a non-existent path",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "存在しないパスでアセットを登録しようとしたときに警告を出す機能を追加"
+          }
+        ]
+      },
+      {
+        "text": "Added ability to specify and apply language files",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "言語ファイルを指定して適用する機能を追加"
+          }
+        ]
+      },
+      {
+        "text": "Suggestions for supported avatars and tags now display in order of most registered",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "対応アバターやタグのサジェストが登録個数の多い順に表示されるように"
+          }
+        ]
+      }
+    ],
+    "fixes": [
+      {
+        "text": "Horizontal scrollbar in logs was cut off",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ログの横スクロールバーが見切れる問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Improved behavior when deleting characters in tag and supported avatar input fields",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "タグや対応アバターの入力欄の文字の削除における挙動を改善"
+          }
+        ]
+      },
+      {
+        "text": "Improved visibility of input text in tag and supported avatar input fields",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "タグや対応アバターの入力欄の入力テキストが見えやすいように改善"
+          }
+        ]
+      },
+      {
+        "text": "Changelog couldn't be read to the end when it was too long",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "変更履歴が長すぎると最後まで読めない問題を修正"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.2",
+    "features": [
+      {
+        "text": "Support multiple files in add asset DeepLink",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセット追加用DeepLinkで複数のファイルを指定できるように"
+          }
+        ]
+      }
+    ],
+    "fixes": [
+      {
+        "text": "Temp images included in exported zip",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "エクスポート時に一時画像ファイルが含まれてしまう問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Dialog overflow when adding multiple supported avatars or tags",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "対応アバターやタグが増えすぎるとダイアログが見切れる問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Unitypackages with uppercase extension names not showing",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "拡張子に大文字が含まれる unitypackage が表示されない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Minimized window not focusing on DeepLink click",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ウィンドウを最小化した状態でDeepLinkを踏んだ時に手前に表示されない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Japanese BOOTH pages opening even when app language is set to English",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "言語設定が英語の場合でも日本語のBOOTHページを開いてしまう問題を修正"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.1",
+    "fixes": [
+      {
+        "text": "Choosing image when adding assets caused error",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセット追加時に画像を選ぶとエラーになることがある問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Exported zip was corrupted",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "KonoAsset形式でエクスポートしたzipが破損する問題を修正"
+          }
+        ]
+      }
+    ],
+    "others": [
+      {
+        "text": "Changed GitHub link in change history to CHANGELOG.md",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "変更履歴のGitHubリンクを CHANGELOG.md に変更"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.0",
+    "features": [
+      {
+        "text": "Import/export function for asset data",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセットデータのインポート/エクスポート機能を追加"
+          }
+        ]
+      },
+      {
+        "text": "Deep Link to open the asset add dialog",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセット追加ダイアログを開くための Deep Link をサポート"
+          }
+        ]
+      },
+      {
+        "text": "Display progress bar and change history when updating",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アップデート時にプログレスバーと変更履歴を表示する機能を実装"
+          }
+        ]
+      },
+      {
+        "text": "Change the display size of assets and display in list format",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセットの表示サイズの変更機能とリスト形式での表示を実装"
+          }
+        ]
+      }
+    ],
+    "fixes": [
+      {
+        "text": "Association of prerequisite assets was not removed when an asset was deleted",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセット削除時に前提アセットの紐づけが解除されない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Asset type display was sometimes wrapped",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アセットタイプの表示が改行されることがある問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "World categories were not displayed as candidates when displaying all asset types",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "全てのアセットタイプを表示しているときにワールドカテゴリが候補として表示されない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Candidates for categories etc. were not updated until the screen was reloaded",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "画面をリロードするまでカテゴリ等の候補が更新されない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Incorrect translation in en-US",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "en-US の翻訳の一部を修正"
+          }
+        ]
+      },
+      {
+        "text": "Errors were not recorded in the log file",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "エラーがログファイルに記録されないことがある問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Some toast text was not translated on the initial settings page",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "初期設定ページで一部トーストの文字が翻訳されていなかった問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Improved consistency of toast titles",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "トーストのタイトルの一貫性を向上"
+          }
+        ]
+      },
+      {
+        "text": "Issue where the filter candidates were difficult to see and select",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "フィルタの候補が見づらく選択しづらい問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Language file was not loaded when the setting file failed to load",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "設定ファイルのロードに失敗した時、言語ファイルが読み込まれない問題を修正"
+          }
+        ]
+      },
+      {
+        "text": "Changed \"Booth\" notation to \"BOOTH\" notation",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "\"Booth\" 表記を \"BOOTH\" 表記に修正"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.0.2",
+    "others": [
+      {
+        "text": "Default setting of the delete function after import to OFF",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "インポート後の削除機能をデフォルトでOFFに変更"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.0.1",
+    "fixes": [
+      {
+        "text": "BOOTH images could not be saved in some cases",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "場合によってBOOTHの画像が保存できないバグを修正"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.0.0",
+    "features": [
+      {
+        "text": "Initial release",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "初回リリース"
+          }
+        ]
+      }
+    ]
+  }
+]

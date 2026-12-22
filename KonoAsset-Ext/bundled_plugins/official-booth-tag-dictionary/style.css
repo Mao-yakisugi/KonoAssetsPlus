@@ -1,0 +1,210 @@
+.btd-wrap {
+  display: grid;
+  gap: 12px;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--foreground, #111827);
+}
+.btd-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+.btd-stat {
+  background: var(--card, #ffffff);
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.btd-stat-num {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.btd-stat-lbl {
+  font-size: 11px;
+  color: var(--muted-foreground, #6b7280);
+  margin-top: 2px;
+}
+.btd-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+  padding-bottom: 8px;
+}
+.btd-tab {
+  border: 1px solid var(--border, #d1d5db);
+  background: var(--secondary, #f3f4f6);
+  color: var(--secondary-foreground, #111827);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btd-tab.active {
+  background: var(--primary, #0284c7);
+  color: var(--primary-foreground, #ffffff);
+  border-color: transparent;
+}
+.btd-card {
+  background: var(--card, #ffffff);
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 10px;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+}
+.btd-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.btd-between {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.btd-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+.btd-field {
+  display: grid;
+  gap: 4px;
+}
+.btd-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground, #6b7280);
+}
+.btd-input,
+.btd-select,
+.btd-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border, #d1d5db);
+  background: var(--background, #ffffff);
+  color: var(--foreground, #111827);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+.btd-textarea {
+  min-height: 64px;
+  resize: vertical;
+}
+.btd-btn {
+  border: 1px solid var(--border, #d1d5db);
+  background: var(--secondary, #f3f4f6);
+  color: var(--secondary-foreground, #111827);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btd-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btd-btn.primary {
+  background: var(--primary, #0284c7);
+  color: var(--primary-foreground, #ffffff);
+  border-color: transparent;
+}
+.btd-btn.sm {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+.btd-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--secondary, #f3f4f6);
+  color: var(--secondary-foreground, #111827);
+  border: 1px solid var(--border, #e5e7eb);
+}
+.btd-badge.accent {
+  background: color-mix(in srgb, var(--primary, #0284c7) 14%, transparent);
+  color: var(--primary, #0284c7);
+  border-color: color-mix(in srgb, var(--primary, #0284c7) 35%, transparent);
+}
+.btd-badge.add {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.btd-badge.remove {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+  border-color: rgba(239, 68, 68, 0.3);
+}
+.btd-badge.warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+.btd-item {
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+  padding: 10px;
+  display: grid;
+  gap: 6px;
+  background: var(--background, #ffffff);
+}
+.btd-muted {
+  color: var(--muted-foreground, #6b7280);
+  font-size: 12px;
+}
+.btd-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.btd-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--secondary, #f3f4f6);
+  color: var(--foreground, #111827);
+  border: 1px solid var(--border, #d1d5db);
+}
+.btd-tag-chip.new-tag {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.1);
+}
+.btd-chip-act {
+  border: 0;
+  background: transparent;
+  color: var(--primary, #0284c7);
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 11px;
+}
+.btd-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.btd-scroll {
+  max-height: 320px;
+  overflow-y: auto;
+  display: grid;
+  gap: 6px;
+}

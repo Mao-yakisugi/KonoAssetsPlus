@@ -1,0 +1,134 @@
+// This script runs only in an opaque-origin sandbox.
+(() => {
+  const nonce = document.currentScript.nonce;
+  window.addEventListener("message", async event => {
+    if (event.source !== parent || !event.ports[0]) return;
+    const port = event.ports[0];
+    const {id, version, permissions, renderer, css} = event.data;
+    let lang = event.data.lang;
+    const pending = new Map(), listeners = new Set(), cleanup = new Set();
+    let serial = 0;
+    function requirePermission(permission) {
+      if (!permissions.includes(permission)) throw new Error("Permission denied: " + permission);
+    }
+    function request(op, ...args) {
+      requirePermission({
+        toast:"toast",
+        list:"assets:read",
+        fetchBoothTags:"assets:read",
+        bulkUpdate:"assets:write",
+        get:"storage",
+        set:"storage",
+        theme:"theme",
+        themeUploadMedia:"theme",
+        themeListMedia:"theme",
+        themeDeleteMedia:"theme",
+        panel:"ui:settings",
+      }[op]);
+      return new Promise((resolve, reject) => {
+        const seq = ++serial;
+        pending.set(seq, {resolve, reject});
+        port.postMessage({op, args, seq});
+      });
+    }
+    function applyHostThemeVars(themeVars) {
+      if (!themeVars || typeof themeVars !== "object") return;
+      const root = document.documentElement;
+      for (const [k, v] of Object.entries(themeVars)) {
+        if (k.startsWith("--") && typeof v === "string") {
+          root.style.setProperty(k, v);
+        }
+      }
+      if (themeVars["--kap-color-scheme"]) {
+        root.style.colorScheme = themeVars["--kap-color-scheme"];
+      }
+    }
+    port.onmessage = ({data}) => {
+      if (data.op === "dispose") {
+        for (const cb of cleanup) { try { cb(); } catch {} }
+        port.postMessage({op:"disposed"});
+        port.close();
+      } else if (data.op === "language") {
+        lang = data.lang;
+        for (const cb of listeners) { try { cb(lang); } catch {} }
+      } else if (data.op === "theme") {
+        applyHostThemeVars(data.hostTheme);
+      } else {
+        const task = pending.get(data.seq);
+        pending.delete(data.seq);
+        if (data.error) task?.reject(new Error(data.error));
+        else task?.resolve(data.value);
+      }
+    };
+    const panels = [];
+    window.api = Object.freeze({
+      id, version, permissions:Object.freeze(permissions),
+      dispose(cb) { if (typeof cb === "function") cleanup.add(cb); },
+      toast(message,tone) { return request("toast",String(message),tone); },
+      i18n:{
+        getLang(){ requirePermission("i18n"); return lang; },
+        onLangChange(cb){ requirePermission("i18n"); listeners.add(cb); return () => listeners.delete(cb); },
+      },
+      storage:{ get:key=>request("get",key), set:(key,value)=>request("set",key,value) },
+      theme:Object.freeze({
+        set:values=>request("theme",values),
+        uploadMedia:(slot,filename,data)=>{
+          const bytes = data instanceof Uint8Array
+            ? data
+            : (data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+          return request("themeUploadMedia",String(slot),String(filename),bytes);
+        },
+        listMedia:()=>request("themeListMedia"),
+        deleteMedia:slot=>request("themeDeleteMedia",String(slot)),
+      }),
+      assets:{
+        list:()=>request("list"),
+        fetchBoothTags:boothItemIds=>request("fetchBoothTags",boothItemIds),
+        bulkUpdate:payload=>request("bulkUpdate",payload),
+      },
+      ui:{registerSettingsPanel(panel){
+        requirePermission("ui:settings");
+        const box = document.createElement("section");
+        document.body.append(box);
+        const ready = Promise.resolve(panel.render(box)).then(() => request("panel"));
+        panels.push(ready);
+        return ready;
+      }},
+    });
+    const baseStyle = document.createElement("style");
+    const themeVars = event.data.hostTheme || {};
+    applyHostThemeVars(themeVars);
+    baseStyle.textContent =
+      ":root{--radius:0.5rem;}" +
+      "html,body{margin:0;padding:0;background:transparent;color:var(--foreground,hsl(240 10% 3.9%));font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:1.5;}" +
+      "body{padding:20px;box-sizing:border-box;}" +
+      ".kp-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 16px;background:var(--background,#fff);color:var(--foreground,hsl(240 10% 3.9%));border:1px solid var(--border,hsl(240 5.9% 90%));border-radius:calc(var(--radius) - 2px);font-size:14px;font-weight:500;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.04);transition:background-color 0.15s,opacity 0.15s;}" +
+      ".kp-btn.secondary{background:var(--secondary,hsl(240 4.8% 95.9%));color:var(--secondary-foreground,hsl(240 5.9% 10%));border-color:transparent;}" +
+      ".kp-btn.primary{background:var(--kap-plugin-accent,var(--primary,hsl(346.8 71% 60%)));border-color:transparent;color:var(--kap-plugin-text,var(--primary-foreground,hsl(355.7 100% 97.3%)));}" +
+      ".kp-btn:hover{opacity:0.9;}";
+    document.head.append(baseStyle);
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+    if (css && permissions.includes("theme")) {
+      const style = getComputedStyle(document.documentElement);
+      const values = {};
+      for (const key of ["--kap-plugin-accent", "--kap-plugin-border", "--kap-plugin-text"]) {
+        const value = style.getPropertyValue(key).trim();
+        if (value) values[key] = value;
+      }
+      panels.push(window.api.theme.set(values));
+    }
+    const script = document.createElement("script");
+    script.nonce = nonce;
+    script.textContent = renderer;
+    window.addEventListener("error", e=>port.postMessage({op:"error", message:e.message}));
+    document.body.append(script);
+    try {
+      await Promise.all(panels);
+      port.postMessage({op:"ready"});
+    } catch (err) {
+      port.postMessage({op:"error",message:String(err)});
+    }
+  }, {once:true});
+})();

@@ -1,0 +1,61 @@
+name: "Release"
+on:
+  push:
+    branches:
+      - main
+      - pre-release
+
+jobs:
+  build-and-release-for-stable:
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: "windows-latest"
+    runs-on: ${{ matrix.platform }}
+    environment:
+      name: release
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/workflows/composite/release
+        with:
+          releaseChannel: "stable"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_PRIVATE_KEY_PASSWORD }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+
+  build-and-release-for-pre-release:
+    if: github.ref == 'refs/heads/pre-release'
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: "windows-latest"
+    runs-on: ${{ matrix.platform }}
+    environment:
+      name: release
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/workflows/composite/release
+        with:
+          releaseChannel: "pre-release"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_PRIVATE_KEY_PASSWORD }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}

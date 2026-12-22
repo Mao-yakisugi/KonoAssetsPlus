@@ -1,0 +1,13 @@
+{
+  "id": "official-booth-tag-dictionary",
+  "name": "BOOTHタグ連動辞書",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "登録アセットやBOOTH商品ページのタグを自動集計して用語辞書・表記ゆれ統一ルールを管理し、プレビュー確認付きでタグ一括反映ができます（本体削除時も辞書データ保持に対応）。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "storage", "toast", "assets:read", "assets:write", "i18n"]
+}

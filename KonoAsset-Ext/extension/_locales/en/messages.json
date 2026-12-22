@@ -1,0 +1,8 @@
+{
+  "extName": {
+    "message": "KonoAsset-Ext Bridge"
+  },
+  "extDesc": {
+    "message": "Non-destructive KonoAsset companion: BOOTH auto-capture, VTYLE Shop, download history import, Unity handoff, i18n"
+  }
+}

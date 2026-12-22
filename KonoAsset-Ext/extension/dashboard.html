@@ -1,0 +1,995 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title data-i18n="dash.title">KonoAsset-Ext ダッシュボード</title>
+  <style>
+    :root, :root[data-theme="light"] {
+      --bg: #ffffff;
+      --panel: #f8f8fa;
+      --subpanel: #f1f2f6;
+      --input-bg: #ffffff;
+      --badge-bg: #eef0f4;
+      --sec-btn-bg: #e4e4e7;
+      --sec-btn-text: #18181b;
+      --border: #e4e4e7;
+      --text: #18181b;
+      --heading: #27272a;
+      --muted: #71717a;
+      --accent: #e11d48;
+      --pink: #db2777;
+      --ok: #059669;
+      --warn: #d97706;
+      --danger: #dc2626;
+      --link: #2563eb;
+    }
+    :root[data-theme="dark"] {
+      --bg: #111318; --panel: #1a1e26; --subpanel: #131720; --input-bg: #0f1217;
+      --badge-bg: #252b37; --sec-btn-bg: #334155; --sec-btn-text: #ffffff;
+      --border: #2a303c; --text: #eef1f6; --heading: #cbd5e1; --muted: #94a3b8;
+      --accent: #3b82f6; --pink: #ec4899; --ok: #34d399; --warn: #fbbf24; --danger: #f87171; --link: #60a5fa;
+    }
+    :root[data-theme="discord"] {
+      --bg: #313338; --panel: #2b2d31; --subpanel: #232428; --input-bg: #1e1f22;
+      --badge-bg: #383a40; --sec-btn-bg: #404249; --sec-btn-text: #f2f3f5;
+      --border: #3f4147; --text: #f2f3f5; --heading: #dbdee1; --muted: #949ba4;
+      --accent: #5865f2; --pink: #eb459e; --ok: #23a559; --warn: #f0b232; --danger: #f23f42; --link: #00a8fc;
+    }
+    :root[data-theme="amoled"] {
+      --bg: #050608; --panel: #0d1117; --subpanel: #0a0d12; --input-bg: #050608;
+      --badge-bg: #161b22; --sec-btn-bg: #1c2430; --sec-btn-text: #e6edf3;
+      --border: #21262d; --text: #e6edf3; --heading: #c9d1d9; --muted: #8b949e;
+      --accent: #06b6d4; --pink: #ec4899; --ok: #34d399; --warn: #fbbf24; --danger: #f87171; --link: #38bdf8;
+    }
+    :root[data-theme="sakura_dark"] {
+      --bg: #1a141b; --panel: #241b26; --subpanel: #1f1721; --input-bg: #161018;
+      --badge-bg: #322436; --sec-btn-bg: #3d2a42; --sec-btn-text: #fdf2f8;
+      --border: #46304c; --text: #fdf2f8; --heading: #fbcfe8; --muted: #c9a7ba;
+      --accent: #f472b6; --pink: #ec4899; --ok: #6ee7b7; --warn: #fcd34d; --danger: #fda4af; --link: #f9a8d4;
+    }
+    :root[data-theme="sakura_light"] {
+      --bg: #fff7fb; --panel: #ffffff; --subpanel: #fdf2f8; --input-bg: #ffffff;
+      --badge-bg: #fce7f3; --sec-btn-bg: #fce7f3; --sec-btn-text: #831843;
+      --border: #f5d0e6; --text: #3b1d2e; --heading: #831843; --muted: #9d5c79;
+      --accent: #ec4899; --pink: #db2777; --ok: #059669; --warn: #d97706; --danger: #dc2626; --link: #db2777;
+    }
+    :root[data-theme="cyber"] {
+      --bg: #0b1020; --panel: #121a30; --subpanel: #0e1428; --input-bg: #090d1a;
+      --badge-bg: #1e2946; --sec-btn-bg: #1e2946; --sec-btn-text: #e2e8f0;
+      --border: rgba(168, 85, 247, 0.35); --text: #e2e8f0; --heading: #e9d5ff; --muted: #94a3b8;
+      --accent: #a855f7; --pink: #ec4899; --ok: #34d399; --warn: #fbbf24; --danger: #f87171; --link: #c084fc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1180px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 18px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    h1 { font-size: 20px; margin: 0; }
+    h2 { font-size: 16px; margin: 0 0 12px; }
+    h3 { font-size: 14px; margin: 14px 0 8px; color: var(--heading); }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--badge-bg);
+      color: var(--text);
+      margin: 1px 2px;
+    }
+    .badge.ok { color: var(--ok); }
+    .badge.warn { color: var(--warn); }
+    .badge.danger { color: var(--danger); }
+    .badge.pink { color: var(--pink); }
+    .group-tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .group-tab {
+      padding: 8px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--subpanel);
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .group-tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .tabs.hidden { display: none; }
+    .tab {
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12px;
+    }
+    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .tab.group-hidden { display: none; }
+    .toast-container {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 10050;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: min(420px, calc(100vw - 36px));
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+      font-size: 13px;
+      line-height: 1.4;
+      opacity: 1;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+    .toast.fade-out { opacity: 0; transform: translateY(6px); }
+    .toast.ok { border-left: 4px solid var(--ok); }
+    .toast.warn { border-left: 4px solid var(--warn); }
+    .toast.error { border-left: 4px solid var(--danger); }
+    .toast.info { border-left: 4px solid var(--accent); }
+    .toast-close {
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      padding: 0 4px;
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .toast-close:hover { color: var(--text); opacity: 1; }
+    @media (max-width: 960px) {
+      body { padding: 12px; }
+      header { margin-bottom: 12px; gap: 8px; }
+      h1 { font-size: 17px; }
+      .panel { padding: 12px; }
+      .group-tab { padding: 6px 12px; font-size: 12px; }
+      table { display: block; overflow-x: auto; }
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .subpanel {
+      background: var(--subpanel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 14px;
+    }
+    .hidden { display: none; }
+    .controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+      align-items: center;
+    }
+    input[type="text"], input[type="date"], select, textarea {
+      background: var(--input-bg) !important;
+      border: 1px solid var(--border) !important;
+      color: var(--text) !important;
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+    button {
+      padding: 7px 12px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button.pink { background: var(--pink); color: #fff; }
+    button.secondary { background: var(--sec-btn-bg); color: var(--sec-btn-text); }
+    button.danger { background: #dc2626; color: #fff; }
+    button:hover { opacity: 0.9; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .muted { color: var(--muted); font-size: 12px; }
+    pre {
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      padding: 10px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 12px;
+      color: var(--text);
+    }
+    a { color: var(--link); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    label.inline { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text); }
+    .badge.blue { color: var(--link); }
+    .badge.purple { color: #9333ea; }
+    .clickable-title { cursor: pointer; color: var(--text); }
+    .clickable-title:hover { color: var(--link); text-decoration: underline; }
+    .tile-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 12px;
+      margin-top: 8px;
+    }
+    .tile-card {
+      background: var(--subpanel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.15s;
+    }
+    .tile-card:hover { border-color: var(--accent); }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+      padding: 20px;
+    }
+    .modal-backdrop.hidden { display: none; }
+    .modal-card {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      max-width: 780px;
+      width: 100%;
+      max-height: 90vh;
+      overflow-y: auto;
+      padding: 20px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }
+    .modal-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin: 10px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1 data-i18n="dash.title">KonoAsset-Ext ダッシュボード</h1>
+        <div class="muted" id="header-path" data-i18n="dash.connecting">接続確認中...</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <select id="dash-lang-select" data-i18n-aria-label="lang.label" aria-label="Language" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-size:12px;">
+          <option value="ja">日本語</option>
+          <option value="en">English</option>
+          <option value="ko">한국어</option>
+          <option value="zh-CN">简体中文</option>
+          <option value="zh-TW">繁體中文</option>
+        </select>
+        <div id="header-status"></div>
+      </div>
+    </header>
+
+    <nav class="group-tabs" aria-label="Dashboard sections">
+      <button class="group-tab active" data-group="assets" data-i18n="dash.group.assets">アセット整理</button>
+      <button class="group-tab" data-group="import" data-i18n="dash.group.import">取り込み</button>
+      <button class="group-tab" data-group="outfit_unity" data-i18n="dash.group.outfitUnity">コーデ・Unity</button>
+      <button class="group-tab" data-group="maintenance" data-i18n="dash.group.maintenance">保守・監視</button>
+      <button class="group-tab" data-group="settings" data-i18n="dash.group.settings">設定</button>
+    </nav>
+    <div class="tabs" id="subtabs-bar">
+      <button class="tab active" data-tab="organize" data-group="assets" data-i18n="dash.tab.organize">アセット一覧＆一括整理</button>
+      <button class="tab" data-tab="autocat" data-group="assets" data-i18n="dash.tab.autocat">カテゴリ自動分別</button>
+      <button class="tab group-hidden" data-tab="booth" data-group="import" data-i18n="dash.tab.booth">BOOTH / VTYLE 取り込み</button>
+      <button class="tab group-hidden" data-tab="downloads" data-group="import" data-i18n="dash.tab.downloads">DL履歴インポート＆zip移動</button>
+      <button class="tab group-hidden" data-tab="outfits" data-group="outfit_unity" data-i18n="dash.tab.outfits">コーデ管理</button>
+      <button class="tab group-hidden" data-tab="unity" data-group="outfit_unity" data-i18n="dash.tab.unity">Unity 受け渡し</button>
+      <button class="tab group-hidden" data-tab="insights" data-group="maintenance" data-i18n="dash.tab.insights">更新チェック＆容量</button>
+      <button class="tab group-hidden" data-tab="watcher" data-group="maintenance" data-i18n="dash.tab.watcher">フォルダ監視＆重複検出</button>
+      <button class="tab group-hidden" data-tab="backups" data-group="maintenance" data-i18n="dash.tab.backups">バックアップ＆復元</button>
+      <button class="tab group-hidden" data-tab="settings" data-group="settings" data-i18n="dash.tab.settings">設定</button>
+    </div>
+
+    <!-- タブ1: 全アセット一覧 + 一括整理 + ライセンス設定 -->
+    <section id="tab-organize" class="panel">
+      <h2 data-i18n="dash.organize.heading">全アセット一覧 ＆ 一括整理 / ライセンス管理</h2>
+
+      <div class="controls">
+        <select id="filter-mode">
+          <option value="all" data-i18n="dash.filter.all">すべて表示</option>
+          <option value="unclassified" data-i18n="dash.filter.unclassified">未分類のみ表示</option>
+          <option value="unlicensed" data-i18n="dash.filter.unlicensed">ライセンス未設定のみ</option>
+          <option value="manual_fit" data-i18n="dash.filter.manualFit">手動フィットのみ</option>
+        </select>
+        <select id="filter-type">
+          <option value="" data-i18n="dash.filter.allTypes">全種別</option>
+          <option value="Avatar">Avatar</option>
+          <option value="AvatarWearable">AvatarWearable</option>
+          <option value="WorldObject">WorldObject</option>
+          <option value="OtherAsset">OtherAsset</option>
+        </select>
+        <select id="filter-avatar-compat">
+          <option value="" data-i18n="dash.filter.compatAll">アバター互換: すべて</option>
+        </select>
+        <label class="inline" title="オフでも、選択アバターとの明示的な互換性があるアイテムは優先して表示されます">
+          <input type="checkbox" id="filter-include-manual-fit" checked />
+          <span data-i18n="dash.filter.includeManualFit">手動フィットを表示</span>
+        </label>
+        <input type="text" id="filter-query" data-i18n-placeholder="dash.filter.queryPh" placeholder="名前・作者・カテゴリ・タグ・BOOTH ID" style="min-width:220px;" />
+        <select id="sort-mode" data-i18n-aria-label="dash.sort.label" aria-label="Sort">
+          <option value="relevance" data-i18n="dash.sort.relevance">関連順</option>
+          <option value="recent" data-i18n="dash.sort.recent">新しい順</option>
+          <option value="name" data-i18n="dash.sort.name">名前順</option>
+        </select>
+        <select id="sort-ref-avatar" data-i18n-aria-label="dash.sort.refAvatarAll" aria-label="Reference Avatar">
+          <option value="" data-i18n="dash.sort.refAvatarAll">関連基準: なし</option>
+        </select>
+        <button class="secondary" id="btn-view-list" data-i18n="dash.view.list">リスト表示</button>
+        <button class="secondary" id="btn-view-tile" data-i18n="dash.view.tile">タイル表示</button>
+      </div>
+      <div id="sort-relevance-hint" class="muted hidden" style="margin:-4px 0 10px;" data-i18n="dash.sort.relevanceHint"></div>
+
+      <div class="subpanel">
+        <h3 style="margin-top:0;" data-i18n="dash.bulk.heading">① カテゴリ変更・タグ追加/削除・対応アバターを一括適用</h3>
+        <div class="controls">
+          <input type="text" id="bulk-category" data-i18n-placeholder="dash.bulk.catPh" placeholder="カテゴリ変更（例: 衣装・靴）" />
+          <input type="text" id="bulk-tags" data-i18n-placeholder="dash.bulk.tagsPh" placeholder="追加タグ（カンマ区切り）" />
+          <input type="text" id="bulk-remove-tags" data-i18n-placeholder="dash.bulk.removeTagsPh" placeholder="削除タグ（カンマ区切り）" />
+          <input type="text" id="bulk-avatars" data-i18n-placeholder="dash.bulk.avatarsPh" placeholder="対応アバター追加（カンマ区切り）" />
+          <input type="text" id="bulk-remove-avatars" data-i18n-placeholder="dash.bulk.removeAvatarsPh" placeholder="対応アバター削除（カンマ区切り）" />
+        </div>
+        <div class="controls">
+          <button class="secondary" id="btn-bulk-dry" data-i18n="dash.bulk.dryRun">ドライラン確認</button>
+          <button id="btn-bulk-apply" data-i18n="dash.bulk.apply">一括適用（自動バックアップ付き）</button>
+        </div>
+
+        <h3>② チェックしたアセットにライセンス条件を一括設定（サイドカー保存）</h3>
+        <div class="controls">
+          <button class="secondary" id="btn-lic-preset-vrc">プリセット: 一般VRChat衣装（改変OK/再配布NG/商用NG/クレジット任意）</button>
+          <button class="secondary" id="btn-lic-preset-open">プリセット: 商用OK（改変OK/再配布NG/商用OK/クレジット必須）</button>
+        </div>
+        <div class="controls">
+          <label class="inline">改変
+            <select id="lic-modify">
+              <option value="unknown">未設定</option>
+              <option value="ok">OK</option>
+              <option value="conditional">条件付き</option>
+              <option value="ng">NG</option>
+            </select>
+          </label>
+          <label class="inline">再配布
+            <select id="lic-redist">
+              <option value="unknown">未設定</option>
+              <option value="ng">NG</option>
+              <option value="conditional">条件付き</option>
+              <option value="ok">OK</option>
+            </select>
+          </label>
+          <label class="inline">商用
+            <select id="lic-commercial">
+              <option value="unknown">未設定</option>
+              <option value="ng">NG</option>
+              <option value="conditional">条件付き</option>
+              <option value="ok">OK</option>
+            </select>
+          </label>
+          <label class="inline">クレジット
+            <select id="lic-credit">
+              <option value="unknown">未設定</option>
+              <option value="required">必須</option>
+              <option value="optional">任意</option>
+              <option value="not_required">不要</option>
+            </select>
+          </label>
+          <input type="text" id="lic-url" placeholder="規約URL（VN3等・任意）" />
+          <input type="text" id="lic-notes" placeholder="メモ（例: R18改変NG）" />
+        </div>
+        <div class="controls">
+          <label class="inline">
+            <input type="checkbox" id="lic-sync-tags" />
+            KonoAsset本体のタグにも <code>lic:...</code> 形式で自動同期する
+          </label>
+          <button class="pink" id="btn-lic-apply">ライセンスを一括保存</button>
+        </div>
+      </div>
+
+      <div id="organize-output" class="muted" style="margin-bottom:10px;"></div>
+      <div id="assets-tile-container" class="tile-grid hidden"></div>
+      <table id="assets-list-table">
+        <thead>
+          <tr>
+            <th><input type="checkbox" id="check-all" /></th>
+            <th>種別 / 日付</th>
+            <th>アセット名 / 作者 / BOOTH URL</th>
+            <th>カテゴリ・タグ・対応アバター（一覧表示）</th>
+            <th>ライセンス条件</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="assets-tbody"></tbody>
+      </table>
+    </section>
+
+    <!-- タブ1.5: カテゴリ自動分別 -->
+    <section id="tab-autocat" class="panel hidden">
+      <h2>カテゴリ自動分別（プレビュー確認 → 一括適用）</h2>
+      <div class="subpanel">
+        <div class="controls">
+          <label class="inline">
+            <input type="checkbox" id="autocat-only-unclassified" />
+            カテゴリが空のアセットだけ対象にする（OFFで全アセットを再判定）
+          </label>
+          <label class="inline">
+            <input type="checkbox" id="autocat-apply-chain" checked />
+            複合ジャンルを <code>genre:...</code> タグにも付与
+          </label>
+          <label class="inline">
+            <input type="checkbox" id="autocat-apply-avatars" checked />
+            検出した対応アバターも自動追加
+          </label>
+          <label class="inline">
+            <input type="checkbox" id="autocat-expand-shared" checked />
+            共通素体（案A）を自動展開＋<code>素体:...</code>タグ付与
+          </label>
+          <button class="pink" id="btn-autocat-preview">1. 自動判定を実行（プレビュー）</button>
+          <button id="btn-autocat-apply">2. チェック項目を一括適用（自動バックアップ付き）</button>
+        </div>
+        <div id="autocat-output" class="muted"></div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th><input type="checkbox" id="autocat-check-all" /></th>
+            <th>種別</th>
+            <th>アセット名 / 作者</th>
+            <th>現在カテゴリ</th>
+            <th>提案カテゴリ（修正可）</th>
+            <th>複合ジャンル・対応アバター・根拠</th>
+          </tr>
+        </thead>
+        <tbody id="autocat-tbody">
+          <tr><td colspan="6" class="muted">「自動判定を実行（プレビュー）」を押してください</td></tr>
+        </tbody>
+      </table>
+
+      <details style="margin-top:16px;">
+        <summary style="cursor:pointer;color:#cbd5e1;font-weight:600;">分別ルールをカスタマイズ（JSON編集）</summary>
+        <div class="subpanel" style="margin-top:8px;">
+          <div class="muted" style="margin-bottom:6px;">
+            カテゴリ名・キーワード・拡張子ルールを自由に追加/変更できます（KonoAsset本体には影響しません）。
+          </div>
+          <textarea id="autocat-rules-json" rows="10" style="width:100%;font-family:monospace;"></textarea>
+          <div class="controls" style="margin-top:8px;">
+            <button id="btn-autocat-save-rules">ルールを保存</button>
+            <button class="secondary" id="btn-autocat-reset-rules">初期ルールに戻す</button>
+            <span id="autocat-rules-output" class="muted"></span>
+          </div>
+        </div>
+      </details>
+
+      <details style="margin-top:12px;">
+        <summary style="cursor:pointer;color:#cbd5e1;font-weight:600;">共通素体グループ辞書をカスタマイズ（35素体収録・JSON編集）</summary>
+        <div class="subpanel" style="margin-top:8px;">
+          <div class="muted" style="margin-bottom:6px;">
+            衣装など体パーツのみ共通素体グループへ自動展開します（表情・メイク・髪型など顔/頭専用パーツは展開しません）。<code>autoExpand: false</code> にすると近似体型（注意表示のみ）として扱います。
+          </div>
+          <textarea id="shared-bodies-json" rows="10" style="width:100%;font-family:monospace;"></textarea>
+          <div class="controls" style="margin-top:8px;">
+            <button id="btn-shared-bodies-save">共通素体辞書を保存</button>
+            <button class="secondary" id="btn-shared-bodies-reset">初期辞書（35素体）に戻す</button>
+            <span id="shared-bodies-output" class="muted"></span>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- タブ2.5: Unity プロジェクトへの受け渡し -->
+    <section id="tab-unity" class="panel hidden">
+      <h2>Unity プロジェクトへの受け渡し</h2>
+      <div class="subpanel">
+        <h3 style="margin-top:0;">① 受け渡し先 Unity プロジェクト登録</h3>
+        <div class="controls">
+          <input type="text" id="unity-proj-name" placeholder="表示名（例: メインアバター改変）" />
+          <input type="text" id="unity-proj-path" placeholder="パス（例: /mnt/c/Users/.../MyAvatar）" style="min-width:340px;" />
+          <button class="secondary" id="btn-unity-add-proj">プロジェクト追加</button>
+        </div>
+        <div id="unity-projects-list" class="muted"></div>
+      </div>
+
+      <div class="subpanel">
+        <h3 style="margin-top:0;">② アセットを選んで Unity へ送る</h3>
+        <div class="controls">
+          <select id="unity-asset-select" style="min-width:260px;"></select>
+          <select id="unity-project-select" style="min-width:220px;"></select>
+          <label class="inline">
+            <input type="checkbox" id="unity-write-memo" checked />
+            ライセンスメモ（LICENSE_MEMO.txt）も同梱
+          </label>
+        </div>
+        <div id="unity-license-banner" style="margin-bottom:8px;"></div>
+        <div id="unity-output" class="muted" style="margin-bottom:8px;"></div>
+        <table>
+          <thead>
+            <tr>
+              <th>ファイル名 / 相対パス</th>
+              <th>サイズ</th>
+              <th>受け渡し</th>
+            </tr>
+          </thead>
+          <tbody id="unity-files-tbody"></tbody>
+        </table>
+      </div>
+
+      <h3>③ 最近の受け渡し履歴</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>日時 (UTC)</th>
+            <th>アセット</th>
+            <th>ファイル</th>
+            <th>送信先 / 方式</th>
+          </tr>
+        </thead>
+        <tbody id="unity-history-tbody"></tbody>
+      </table>
+    </section>
+
+    <!-- タブ2: BOOTH URL 一括取り込み -->
+    <section id="tab-booth" class="panel hidden">
+      <h2>BOOTH URL 一括取り込み（巡回リスト）</h2>
+      <div class="subpanel">
+        <div class="muted" style="margin-bottom:6px;">
+          BOOTH 商品URLまたは商品IDを1行に1件貼り付けて「巡回リストに追加」→「メタ情報を一括取得」→「KonoAssetへ一括登録」の順で使えます。
+        </div>
+        <textarea id="booth-urls-input" rows="4" style="width:100%;" placeholder="https://booth.pm/ja/items/6641548&#10;https://silolab.booth.pm/items/6641548"></textarea>
+        <div class="controls" style="margin-top:8px;">
+          <button class="pink" id="btn-booth-add">1. 巡回リストに追加</button>
+          <button class="secondary" id="btn-booth-fetch">2. 未取得のメタ情報を一括取得</button>
+        </div>
+      </div>
+
+      <div class="controls">
+        <select id="booth-list-filter">
+          <option value="all">すべて表示</option>
+          <option value="purchased">購入済みリストのみ</option>
+          <option value="wishlist">未購入（欲しい物）のみ</option>
+        </select>
+        <label class="inline">登録先種別
+          <select id="booth-reg-type">
+            <option value="AvatarWearable">AvatarWearable（衣装・小物）</option>
+            <option value="Avatar">Avatar（アバター素体）</option>
+            <option value="WorldObject">WorldObject（ワールド）</option>
+            <option value="OtherAsset">OtherAsset（その他）</option>
+          </select>
+        </label>
+        <input type="text" id="booth-reg-category" placeholder="デフォルトカテゴリ（空ならBOOTHカテゴリ）" />
+        <input type="text" id="booth-reg-tags" placeholder="付与タグ（カンマ区切り）" />
+        <button id="btn-booth-register">3. チェックした商品をKonoAssetへ一括登録</button>
+      </div>
+      <div id="booth-output" class="muted" style="margin-bottom:10px;"></div>
+      <table>
+        <thead>
+          <tr>
+            <th><input type="checkbox" id="booth-check-all" /></th>
+            <th>状態</th>
+            <th>BOOTH ID / 商品名 / ショップ</th>
+            <th>カテゴリ候補 / 価格</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="booth-tbody"></tbody>
+      </table>
+
+      <div class="subpanel" style="margin-top:16px;">
+        <h3 style="margin-top:0;">VTYLE Shop (<code>https://shop.vtyle.com/products/...</code>) 一括取り込み</h3>
+        <div class="muted" style="margin-bottom:6px;">
+          VTYLE Shop の商品URLを1行に1件貼り付けて登録すると、OGPから商品名を取得し、細かいジャンル＋共通素体（案A）＋ <code>shop:VTYLE</code> タグを自動設定して KonoAsset へ登録します。
+        </div>
+        <textarea id="vtyle-urls-input" rows="3" style="width:100%;" placeholder="https://shop.vtyle.com/products/10456?hl=ja&#10;https://shop.vtyle.com/products/prod_01KSSHR6RHDPAWRPMZHB40XMV6"></textarea>
+        <div class="controls" style="margin-top:8px;">
+          <button id="btn-vtyle-register">VTYLE Shop 商品をKonoAssetへ一括登録</button>
+          <span id="vtyle-output" class="muted"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- タブ2.8: Chrome/Edge DL履歴一括インポート ＆ オリジナルzip移動 -->
+    <section id="tab-downloads" class="panel hidden">
+      <h2>Chrome / Edge ダウンロード履歴から一括インポート ＆ オリジナルzip管理フォルダ移動</h2>
+
+      <div class="subpanel">
+        <h3 style="margin-top:0;">① Chrome / Edge ダウンロード履歴スキャン（BOOTH / VTYLE URL 自動判定）</h3>
+        <div class="muted" style="margin-bottom:6px;">
+          Windows の Chrome / Edge の <code>History</code> を一時コピーして安全に読み取ります（ブラウザ起動中でもOK）。空欄なら自動検出した全プロファイルをスキャンします。
+        </div>
+        <div class="controls">
+          <input type="text" id="dl-custom-history" placeholder="Historyパス手動指定（任意・空欄で自動検出）" style="flex:1;min-width:300px;" />
+          <label class="inline">
+            <input type="checkbox" id="dl-only-shops" checked />
+            BOOTH / VTYLE 由来のみ抽出
+          </label>
+          <button class="pink" id="btn-dl-scan">1. ダウンロード履歴をスキャン</button>
+        </div>
+        <div id="dl-dbs-info" class="muted" style="margin-bottom:6px;"></div>
+        <div class="controls">
+          <label class="inline">
+            <input type="checkbox" id="dl-archive-zip" checked />
+            オリジナルの zip / パッケージを管理フォルダ (<code>data/&lt;ID&gt;/_originals/</code>) へ保存
+          </label>
+          <label class="inline">
+            <input type="checkbox" id="dl-move-zip" />
+            コピーではなく<strong>移動</strong>する（元のDLフォルダから削除）
+          </label>
+          <button id="btn-dl-import">2. チェックした項目を一括インポート</button>
+        </div>
+        <div id="dl-output" class="muted" style="margin-bottom:8px;"></div>
+        <table>
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="dl-check-all" /></th>
+              <th>ショップ / 状態</th>
+              <th>ファイル名 / ダウンロード日</th>
+              <th>自動判定URL（BOOTH / VTYLE）</th>
+            </tr>
+          </thead>
+          <tbody id="dl-tbody">
+            <tr><td colspan="4" class="muted">「ダウンロード履歴をスキャン」を押してください</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="subpanel">
+        <h3 style="margin-top:0;">② 既存アセットにオリジナル zip を手動で移動／コピー</h3>
+        <div class="controls">
+          <select id="orig-asset-select" style="min-width:240px;"></select>
+          <input type="text" id="orig-file-path" placeholder="zipファイルパス（例: C:\Users\...\Downloads\outfit.zip）" style="flex:1;min-width:300px;" />
+          <label class="inline">
+            <input type="checkbox" id="orig-move-flag" />
+            移動（元ファイルを消す）
+          </label>
+          <button id="btn-orig-archive">管理フォルダへ保存</button>
+        </div>
+        <div id="orig-output" class="muted"></div>
+      </div>
+    </section>
+
+    <!-- タブ2.9: コーデ（改変プリセット）管理 -->
+    <section id="tab-outfits" class="panel hidden">
+      <h2>コーデ（改変プリセット）管理 ＆ クレジット出力 / Unity一括送り</h2>
+      <div class="subpanel">
+        <h3 style="margin-top:0;">① コーデを作成・編集</h3>
+        <input type="hidden" id="outfit-edit-id" value="" />
+        <div class="controls">
+          <input type="text" id="outfit-name" placeholder="コーデ名（例: キプフェル冬服改変）" style="min-width:240px;" />
+          <select id="outfit-avatar-select" style="min-width:220px;">
+            <option value="">素体アバターを選択（任意）</option>
+          </select>
+          <input type="text" id="outfit-notes" placeholder="メモ（例: PhysBone調整済み・lilToon使用）" style="flex:1;min-width:220px;" />
+        </div>
+        <div class="controls">
+          <input type="text" id="outfit-asset-filter" placeholder="追加するアセットを絞り込み..." style="min-width:240px;" />
+          <span class="muted" id="outfit-selected-count">選択中: 0 件</span>
+        </div>
+        <div id="outfit-asset-picker" style="max-height:190px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;padding:8px;background:#0f1217;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px;margin-bottom:10px;"></div>
+        <div class="controls" style="margin-bottom:0;">
+          <button class="pink" id="btn-outfit-save">コーデを保存</button>
+          <button class="secondary" id="btn-outfit-reset">新規入力に戻す</button>
+          <span id="outfit-output" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3 style="margin-top:0;">② 保存済みコーデ一覧</h3>
+        <div class="controls">
+          <label class="inline">Unity一括送り先:
+            <select id="outfit-unity-project-select" style="min-width:220px;"></select>
+          </label>
+          <span class="muted">（「Unity 受け渡し」タブで登録したプロジェクトが選べます）</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>コーデ名 / メモ</th>
+              <th>素体 / 使用アセット数</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="outfits-tbody">
+            <tr><td colspan="3" class="muted">コーデはまだ登録されていません</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="outfit-credits-box" class="subpanel hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <h3 style="margin:0;">クレジット ＆ 使用ショップURL（Markdown）</h3>
+          <button class="secondary" id="btn-outfit-copy-credits">クリップボードにコピー</button>
+        </div>
+        <div id="outfit-credits-warnings" style="margin-bottom:6px;"></div>
+        <pre id="outfit-credits-pre"></pre>
+      </div>
+    </section>
+
+    <!-- タブ2.95: BOOTHアップデートチェッカー ＆ ストレージ容量・ポリゴン数 -->
+    <section id="tab-insights" class="panel hidden">
+      <h2>BOOTH アップデートチェッカー ＆ 容量・ポリゴン数の見える化</h2>
+
+      <div class="subpanel">
+        <h3 style="margin-top:0;">① BOOTH アップデートチェッカー（説明文からポリゴン数・マテリアル数も自動抽出）</h3>
+        <div class="muted" style="margin-bottom:8px;">
+          登録済みBOOTH商品のタイトル・価格・バリエーション・説明文のスナップショットを比較し、更新があったアイテムを検知します。説明文にポリゴン数／マテリアル数が書かれているショップは自動で情報カードに記録します。
+        </div>
+        <div class="controls">
+          <button class="pink" id="btn-updates-check">登録済みBOOTH商品の更新をチェック</button>
+          <span id="updates-output" class="muted"></span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>状態</th>
+              <th>アセット名 / BOOTH ID</th>
+              <th>検知理由 / 最新価格</th>
+              <th>最終チェック (UTC)</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="updates-tbody">
+            <tr><td colspan="5" class="muted">まだチェック履歴がありません</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="subpanel">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">② ストレージ容量の見える化 ＆ ポリゴン数・スペック一覧</h3>
+          <button class="secondary" id="btn-storage-refresh">容量を再集計</button>
+        </div>
+        <div id="storage-summary-cards" class="modal-grid" style="margin-bottom:12px;"></div>
+        <table>
+          <thead>
+            <tr>
+              <th>アセット名 / カテゴリ</th>
+              <th>合計容量</th>
+              <th>内訳（展開 / 元zip / PSD）</th>
+              <th>ポリゴン数 / マテリアル / メモ</th>
+            </tr>
+          </thead>
+          <tbody id="storage-tbody">
+            <tr><td colspan="4" class="muted">集計中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- タブ3: フォルダ監視＆重複検出 -->
+    <section id="tab-watcher" class="panel hidden">
+      <h2>フォルダ監視 ＆ SHA-256 重複検出</h2>
+      <div class="controls">
+        <button class="secondary" id="btn-hash-scan">1. KonoAsset既存ファイルをハッシュ索引化</button>
+        <button id="btn-watch-scan">2. 監視フォルダを今すぐスキャン</button>
+      </div>
+      <div id="watcher-output" class="muted" style="margin-bottom:10px;"></div>
+      <table>
+        <thead>
+          <tr>
+            <th>状態</th>
+            <th>ファイル名 / パス</th>
+            <th>SHA-256（先頭12桁）</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="queue-tbody"></tbody>
+      </table>
+    </section>
+
+    <!-- タブ4: バックアップ＆復元 -->
+    <section id="tab-backups" class="panel hidden">
+      <h2>バックアップ ＆ 復元</h2>
+      <div class="controls">
+        <input type="text" id="backup-reason" placeholder="メモ（例: 大量整理前）" />
+        <button id="btn-create-backup">スナップショット作成</button>
+      </div>
+      <div id="backup-output" class="muted" style="margin-bottom:10px;"></div>
+      <table>
+        <thead>
+          <tr>
+            <th>バックアップID</th>
+            <th>作成日時 (UTC)</th>
+            <th>理由</th>
+            <th>対象ファイル</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="backups-tbody"></tbody>
+      </table>
+    </section>
+
+    <!-- タブ5: 設定 -->
+    <section id="tab-settings" class="panel hidden">
+      <h2>プラグイン設定（本体とは完全分離）</h2>
+      <div style="display:grid; gap:10px; max-width:680px;">
+        <label>
+          <div class="muted">KonoAsset データフォルダ（metadata / data がある場所）</div>
+          <button type="button" id="copy-token">API Token ⧉</button>
+          <p class="muted" data-i18n="dash.config.sharedScope"></p>
+          <label><input type="checkbox" id="cfg-share"><span data-i18n="dash.config.share"></span></label>
+          <input type="text" id="cfg-konoasset-dir" style="width:100%;" />
+        </label>
+        <label>
+          <div class="muted">監視対象フォルダ（1行に1パス）</div>
+          <textarea id="cfg-watch-dirs" rows="4" style="width:100%;"></textarea>
+        </label>
+        <label class="inline" style="cursor:pointer;">
+          <input type="checkbox" id="cfg-capture-unpurchased" />
+          <span data-i18n="dash.config.captureUnpurchased">閲覧しただけの未購入BOOTHページも自動取得する（既定オフ）</span>
+        </label>
+        <div>
+          <button id="btn-save-config">設定を保存</button>
+          <span id="config-output" class="muted" style="margin-left:10px;"></span>
+        </div>
+      </div>
+      <div class="card" style="margin-top:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;" data-i18n="dash.plugins.title">プラグイン（LiteLoaderQQNT 風 Phase 1）</h3>
+          <button id="btn-dash-plugins-refresh" class="secondary" type="button" data-i18n="dash.plugins.refresh">プラグイン一覧を更新</button>
+        </div>
+        <p class="muted" style="margin:6px 0 8px;" data-i18n="dash.plugins.desc">KonoAsset+Plus 本体の「プラグイン」メニューから管理できます。新規プラグインは安全のため既定でオフです。</p>
+        <div class="muted" style="font-size:12px;margin-bottom:8px;">
+          <span data-i18n="dash.plugins.dirLabel">保存先:</span>
+          <code id="dash-plugins-dir">-</code>
+        </div>
+        <div id="dash-plugins-list" class="muted"></div>
+      </div>
+    </section>
+  </div>
+  <!-- 情報カード（詳細モーダル：タグ確認・発売日/購入日・ショップURL・手動フィット・アバター互換検索） -->
+  <div id="asset-info-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+        <div>
+          <div id="modal-badges"></div>
+          <h2 id="modal-title" style="margin:4px 0 2px;font-size:18px;"></h2>
+          <div id="modal-creator" class="muted"></div>
+        </div>
+        <button class="secondary" id="btn-modal-close">閉じる</button>
+      </div>
+
+      <div class="subpanel" style="margin-top:12px;">
+        <div class="muted" style="margin-bottom:4px;">現在のカテゴリ・タグ・対応アバター（編集モードに入らず即確認）</div>
+        <div id="modal-meta-summary"></div>
+        <div id="modal-license-summary" style="margin-top:6px;"></div>
+      </div>
+
+      <div class="subpanel">
+        <h3 style="margin-top:0;">拡張メモ・日付・ショップ名付き BOOTH URL・手動フィット</h3>
+        <div class="modal-grid">
+          <label>
+            <div class="muted">発売日</div>
+            <input type="date" id="modal-release-date" style="width:100%;background:#0f1217;border:1px solid var(--border);color:var(--text);border-radius:6px;padding:6px 8px;" />
+          </label>
+          <label>
+            <div class="muted">購入日</div>
+            <input type="date" id="modal-purchase-date" style="width:100%;background:#0f1217;border:1px solid var(--border);color:var(--text);border-radius:6px;padding:6px 8px;" />
+          </label>
+        </div>
+        <div style="margin:8px 0;">
+          <div class="muted">ショップ名を含む BOOTH URL（Gitコミット・メモ貼付用）</div>
+          <div class="controls" style="margin-top:4px;">
+            <input type="text" id="modal-shop-url" placeholder="https://shopname.booth.pm/items/123456" style="flex:1;min-width:260px;" />
+            <button class="secondary" id="btn-modal-copy-url">URLコピー</button>
+            <button class="secondary" id="btn-modal-copy-md">Markdownコピー</button>
+          </div>
+        </div>
+        <div class="modal-grid">
+          <label>
+            <div class="muted">ポリゴン数（記載ショップのみ・任意）</div>
+            <input type="text" id="modal-polygon-count" placeholder="例: 32,450" style="width:100%;" />
+          </label>
+          <label>
+            <div class="muted">マテリアル数（任意）</div>
+            <input type="text" id="modal-material-count" placeholder="例: 4" style="width:100%;" />
+          </label>
+        </div>
+        <div style="margin:6px 0 8px;">
+          <div class="muted">詳細スペックメモ（PhysBone数・対応シェーダー・テクスチャ解像度など）</div>
+          <input type="text" id="modal-spec-notes" placeholder="例: lilToon / PB: 6 / Quest非対応" style="width:100%;" />
+        </div>
+        <div class="controls">
+          <label class="inline">
+            <input type="checkbox" id="modal-manual-fit" />
+            <strong>手動フィット (Manual Fit)</strong> としてマーク（イヤリング・ネックレス・調整可能な髪型など）
+          </label>
+        </div>
+        <div id="modal-avatar-compat-editor" class="hidden" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
+          <div class="muted">アバター互換性 相互参照タグ（カンマ区切り・複数入力可。例: Lucifer, MARUBODY / ライム, シフォン, ショコラ）</div>
+          <div class="controls" style="margin-top:4px;">
+            <input type="text" id="modal-compat-tags" style="flex:1;min-width:260px;" />
+            <button class="secondary" id="btn-modal-fill-suggested">共通素体候補を自動入力</button>
+          </div>
+        </div>
+        <div class="controls" style="margin-top:10px;margin-bottom:0;">
+          <button class="pink" id="btn-modal-save-extra">拡張情報を保存（KonoAsset起動中でもOK）</button>
+          <span id="modal-save-status" class="muted"></span>
+        </div>
+      </div>
+
+      <div id="modal-avatar-compat-section" class="subpanel hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">このアバターで使える互換アセット一覧</h3>
+          <div class="controls" style="margin:0;">
+            <input type="text" id="modal-compat-search" placeholder="互換アセット内を検索..." style="width:180px;" />
+            <label class="inline">
+              <input type="checkbox" id="modal-compat-include-mf" checked />
+              手動フィットを表示
+            </label>
+          </div>
+        </div>
+        <div id="modal-compat-summary" class="muted" style="margin-bottom:8px;"></div>
+        <div id="modal-compat-list" style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;"></div>
+      </div>
+    </div>
+  </div>
+  <div id="kap-toast-container" class="toast-container" aria-live="polite"></div>
+  <script src="i18n.js"></script>
+  <script src="dashboard-health.js"></script>
+  <script src="dashboard-storage.js"></script>
+  <script src="dashboard.js"></script>
+
+</body>
+</html>

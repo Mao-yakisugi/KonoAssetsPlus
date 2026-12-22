@@ -1,0 +1,12 @@
+{
+  "id": "theme-sample",
+  "name": "Theme Sample (Soft Mint)",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Team",
+  "description": "JavaScriptを使用せず style.css のみでアクセントカラーと角丸を調整する最小テーマプラグイン例です。",
+  "minAppVersion": "1.0.0",
+  "injects": {
+    "css": "style.css"
+  },
+  "permissions": ["theme"]
+}

@@ -1,0 +1,46 @@
+.oli-wrap {
+  display: grid;
+  gap: 12px;
+  font-family: system-ui, -apple-system, sans-serif;
+  color: var(--foreground, #111827);
+}
+.oli-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(125px, 1fr));
+  gap: 8px;
+}
+.oli-stat {
+  border: 1px solid var(--border, #e5e7eb);
+  background: var(--card, #ffffff);
+  border-radius: 10px;
+  padding: 10px;
+}
+.oli-num {
+  font-size: 20px;
+  font-weight: 700;
+}
+.oli-lbl {
+  font-size: 11px;
+  color: var(--muted-foreground, #6b7280);
+}
+.oli-btn {
+  border: 1px solid var(--border, #d1d5db);
+  background: var(--primary, #0284c7);
+  color: var(--primary-foreground, #ffffff);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  justify-self: start;
+}
+.oli-list {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.oli-row {
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+  padding: 7px 10px;
+}

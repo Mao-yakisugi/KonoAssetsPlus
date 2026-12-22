@@ -1,0 +1,121 @@
+name: "Release"
+description: "Release"
+
+inputs:
+  releaseChannel:
+    required: false
+    description: "The release channel to use for the release. 'stable' or 'pre-release'"
+    default: "pre-release"
+  args:
+    required: false
+    description: "Additional arguments to pass to Tauri"
+  GITHUB_TOKEN:
+    required: true
+    description: "The GitHub token to use for the release"
+  TAURI_PRIVATE_KEY:
+    required: true
+    description: "The private key to use for signing the release"
+  TAURI_PRIVATE_KEY_PASSWORD:
+    required: true
+    description: "The password for the private key"
+  R2_ACCOUNT_ID:
+    required: true
+    description: "The account ID for the Cloudflare account"
+  R2_ACCESS_KEY_ID:
+    required: true
+    description: "The access key ID for the R2 bucket"
+  R2_SECRET_ACCESS_KEY:
+    required: true
+    description: "The secret access key for the R2 bucket"
+  R2_BUCKET:
+    required: true
+    description: "The R2 bucket to upload the release to"
+  VT_API_KEY:
+    required: true
+    description: "The VirusTotal API key to use for scanning the release"
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-node@v7.2.0
+      with:
+        node-version: 26
+        package-manager-cache: false
+    - uses: pnpm/setup@v3.2.0
+      with:
+        cache: true
+        cache-dependency-path: pnpm-lock.yaml
+        require-lockfile: true
+
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: stable
+    - uses: Swatinem/rust-cache@v2.9.3
+      with:
+        prefix-key: "v0-rust-${{ runner.os }}"
+        shared-key: test-tauri
+        workspaces: "./src-backend -> target"
+
+    - name: Build and Create Release
+      uses: tauri-apps/tauri-action@v1.0.0
+      env:
+        GITHUB_TOKEN: ${{ inputs.GITHUB_TOKEN }}
+        TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.TAURI_PRIVATE_KEY }}
+        TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.TAURI_PRIVATE_KEY_PASSWORD }}
+      with:
+        tagName: "konoasset-v__VERSION__"
+        releaseName: "KonoAsset v__VERSION__"
+        includeUpdaterJson: true
+        updaterJsonPreferNsis: true
+        prerelease: ${{ inputs.releaseChannel == 'pre-release' }}
+        args: ${{ inputs.args }}
+
+    - uses: actions/github-script@v9.0.0
+      with:
+        result-encoding: string
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+
+          const latestJsonPath = path.join(process.cwd(), 'latest.json');
+          const latestJson = JSON.parse(fs.readFileSync(latestJsonPath, 'utf8'));
+
+          const url = latestJson['platforms']['windows-x86_64']['url'];
+          const filename = path.basename(url);
+          const newUrl = `https://releases.konoasset.dev/installer/${filename}`;
+
+          latestJson['platforms']['windows-x86_64']['url'] = newUrl;
+
+          fs.writeFileSync(latestJsonPath, JSON.stringify(latestJson, null, 2));
+
+    - name: Create upload Directory
+      shell: bash
+      run: |
+        mkdir -p upload/manifests upload/installer
+        cp changelog.json ./upload/manifests/changelog.json
+        mv latest.json ./upload/manifests/${{ inputs.releaseChannel }}.json
+        mv ./src-backend/target/release/bundle/nsis/* ./upload/installer/
+
+    - name: Update pre-release.json on stable release
+      if: ${{ inputs.releaseChannel == 'stable' }}
+      shell: bash
+      run: |
+        cp ./upload/manifests/stable.json ./upload/manifests/pre-release.json
+
+    - name: Upload artifacts
+      uses: ryand56/r2-upload-action@v1.5
+      with:
+        r2-account-id: ${{ inputs.R2_ACCOUNT_ID }}
+        r2-access-key-id: ${{ inputs.R2_ACCESS_KEY_ID }}
+        r2-secret-access-key: ${{ inputs.R2_SECRET_ACCESS_KEY }}
+        r2-bucket: ${{ inputs.R2_BUCKET }}
+        source-dir: upload/
+        destination-dir: ./
+
+    - name: VirusTotal Scan
+      uses: crazy-max/ghaction-virustotal@v5.0.0
+      with:
+        vt_api_key: ${{ inputs.VT_API_KEY }}
+        request_rate: 4
+        files: |
+          ./upload/installer/*.exe

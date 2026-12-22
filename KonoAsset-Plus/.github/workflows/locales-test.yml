@@ -1,0 +1,37 @@
+name: Locales Test
+on:
+  push:
+    paths:
+      - "src/locales/**"
+      - ".github/workflows/locales-test.yml"
+    branches:
+      - "main"
+      - "pre-release"
+      - "develop"
+  pull_request:
+    types:
+      - reopened
+      - opened
+      - synchronize
+    paths:
+      - "src/locales/**"
+      - ".github/workflows/locales-test.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Run Localization File Test
+    runs-on: ubuntu-slim
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/github-script@v9.0.0
+        with:
+          script: |
+            const { default: checkLocaleKeys } = await import('${{ github.workspace }}/.github/workflows/scripts/locales-test.js')
+            return checkLocaleKeys()

@@ -1,0 +1,121 @@
+name: CI Tests, Lint & Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-python:
+    name: Python Backend & i18n
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Python unit tests
+        working-directory: KonoAsset-Ext
+        run: python3 -B -m unittest discover -s tests -v
+      - name: Verify 5-language dictionaries
+        working-directory: KonoAsset-Ext
+        run: node tests/languages.cjs
+      - name: Test desktop settings and reconnect behavior
+        run: node --test KonoAsset-Ext/tests/frontend_settings.cjs
+      - name: Syntax-check all JavaScript files
+        run: |
+          find KonoAsset-Ext/extension KonoAsset-Ext/sample_plugins KonoAsset-Ext/bundled_plugins KonoAsset-Ext/tests KonoAsset-Plus/public -type f \( -name "*.js" -o -name "*.cjs" \) -print0 | xargs -0 -n1 node -c
+
+  frontend:
+    name: Frontend Typecheck, Lint, Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: KonoAsset-Plus
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: KonoAsset-Plus/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.14.0"
+          cache: pnpm
+          cache-dependency-path: KonoAsset-Plus/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: TypeScript check
+        run: pnpm exec tsc --noEmit
+      - name: ESLint
+        run: pnpm lint
+      - name: Vitest
+        run: pnpm test:run
+      - name: Vite build
+        run: pnpm build
+
+  desktop-windows:
+    name: Windows desktop regression tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: KonoAsset-Plus/src-backend
+      - name: Test bridge lifecycle
+        working-directory: KonoAsset-Ext
+        run: python -B -m unittest discover -s tests -p test_bridge_lifecycle.py
+      - name: Test Windows bridge, updater and write guards
+        working-directory: KonoAsset-Plus/src-backend
+        run: cargo test --locked -p konoasset --lib -- local_bridge::tests updater::update_handler::tests import_additional_data_rejects_missing_or_replaced_data_dir
+
+  rust-crates:
+    name: Rust Pure Crates Test & Clippy
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: KonoAsset-Plus/src-backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: KonoAsset-Plus/src-backend
+      - name: Test pure-Rust crates
+        run: >
+          cargo test --locked
+          -p booth
+          -p changelog
+          -p file
+          -p language
+          -p loader
+          -p logging
+          -p model
+          -p state
+          -p storage
+          -p task
+          -p zip
+      - name: Clippy pure-Rust crates
+        run: >
+          cargo clippy --locked --no-deps
+          -p booth
+          -p changelog
+          -p file
+          -p language
+          -p loader
+          -p logging
+          -p model
+          -p state
+          -p storage
+          -p task
+          -p zip
+          -- -D warnings

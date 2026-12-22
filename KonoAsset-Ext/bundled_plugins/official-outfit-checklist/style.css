@@ -1,0 +1,55 @@
+.ooc-wrap {
+  display: grid;
+  gap: 10px;
+  font-family: system-ui, -apple-system, sans-serif;
+  color: var(--foreground, #111827);
+}
+.ooc-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.ooc-input {
+  flex: 1;
+  border: 1px solid var(--border, #d1d5db);
+  background: var(--background, #ffffff);
+  color: var(--foreground, #111827);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.ooc-btn {
+  border: 1px solid var(--border, #d1d5db);
+  background: var(--secondary, #f3f4f6);
+  color: var(--secondary-foreground, #111827);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ooc-btn.primary {
+  background: var(--primary, #0284c7);
+  color: var(--primary-foreground, #ffffff);
+  border-color: transparent;
+}
+.ooc-item {
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ooc-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ooc-done {
+  text-decoration: line-through;
+  color: var(--muted-foreground, #6b7280);
+}

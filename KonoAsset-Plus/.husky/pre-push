@@ -1,0 +1,2 @@
+# # Following check(s) are disabled due to long execution times and because they're covered by CI
+# cd src-backend && cargo test --all-features

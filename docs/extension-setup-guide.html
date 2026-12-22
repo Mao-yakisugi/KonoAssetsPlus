@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>KonoAsset+Plus ブラウザ拡張 導入ガイド（Chrome / Edge）</title>
+<style>
+  :root {
+    --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569;
+    --border: #e2e8f0; --primary: #0ea5e9; --primary-dark: #0284c7;
+    --ok: #10b981; --danger: #ef4444; --soft: #f1f5f9;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 64px;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Malgun Gothic", "Microsoft YaHei", sans-serif;
+    line-height: 1.65;
+  }
+  .wrap { max-width: 880px; margin: 0 auto; }
+  header {
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
+    flex-wrap: wrap; margin-bottom: 20px;
+  }
+  h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: -0.02em; }
+  .lead { margin: 0; color: var(--muted); font-size: 14px; }
+  .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .browser-tabs {
+    display: inline-flex; background: var(--soft); border: 1px solid var(--border);
+    border-radius: 999px; padding: 3px;
+  }
+  .browser-tabs button {
+    border: none; background: transparent; color: var(--muted);
+    padding: 7px 16px; border-radius: 999px; font-size: 13px; font-weight: 700; cursor: pointer;
+  }
+  .browser-tabs button.active {
+    background: var(--primary); color: #fff; box-shadow: 0 1px 4px rgba(14,165,233,0.35);
+  }
+  select {
+    padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--card); color: var(--text); font-size: 13px;
+  }
+  .step {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 20px 22px; margin-bottom: 18px;
+    box-shadow: 0 4px 14px rgba(15,23,42,0.04);
+  }
+  .step-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .num {
+    width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+    background: var(--primary); color: #fff; font-weight: 800; font-size: 14px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .step h2 { margin: 0; font-size: 17px; }
+  .step p { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+  .copy-row {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--soft); border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 10px; margin-bottom: 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;
+  }
+  .copy-btn {
+    border: 1px solid var(--border); background: #fff; color: var(--text);
+    border-radius: 6px; padding: 3px 9px; font-size: 12px; cursor: pointer; font-weight: 600;
+  }
+  .copy-btn:hover { background: var(--soft); }
+  .shot {
+    border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    background: #ffffff;
+  }
+  .shot svg { display: block; width: 100%; height: auto; }
+  .tip {
+    margin-top: 12px; padding: 10px 14px; border-radius: 10px;
+    background: #f0f9ff; border: 1px solid #bae6fd; color: #0c4a6e; font-size: 13px;
+  }
+  .faq {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px 22px; margin-top: 24px;
+  }
+  .faq h3 { margin: 0 0 10px; font-size: 16px; }
+  .faq ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13.5px; }
+  .faq li { margin-bottom: 6px; }
+  .only-edge { display: none; }
+  body.edge .only-chrome { display: none; }
+  body.edge .only-edge { display: block; }
+  .badge-url { font-family: ui-monospace, monospace; background: #e0f2fe; color: #0369a1; padding: 1px 6px; border-radius: 5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1 id="t-title">KonoAsset+Plus ブラウザ拡張 導入ガイド</h1>
+      <p class="lead" id="t-lead">Chrome / Edge に 3 分で読み込めます。外部通信なしの図解ガイドです。</p>
+    </div>
+    <div class="controls">
+      <div class="browser-tabs" role="tablist">
+        <button id="btn-chrome" class="active" type="button">Google Chrome</button>
+        <button id="btn-edge" type="button">Microsoft Edge</button>
+      </div>
+      <select id="lang-sel" aria-label="Language">
+        <option value="ja">日本語</option>
+        <option value="en">English</option>
+        <option value="ko">한국어</option>
+        <option value="zh-CN">简体中文</option>
+        <option value="zh-TW">繁體中文</option>
+      </select>
+    </div>
+  </header>
+
+  <!-- Step 1 -->
+  <section class="step">
+    <div class="step-head"><div class="num">1</div><h2 id="t-s1-title">拡張機能ページを開く</h2></div>
+    <p id="t-s1-desc">ブラウザ上部のアドレスバーに以下のURLを入力して Enter を押します。</p>
+    <div class="copy-row">
+      <span id="ext-url">chrome://extensions</span>
+      <button class="copy-btn" id="btn-copy-url" type="button">コピー</button>
+    </div>
+    <div class="shot">
+      <svg viewBox="0 0 800 130" xmlns="http://www.w3.org/2000/svg">
+        <rect width="800" height="130" fill="#f1f5f9"/>
+        <rect x="0" y="0" width="800" height="44" fill="#e2e8f0"/>
+        <rect x="18" y="10" width="180" height="34" rx="10" fill="#ffffff"/>
+        <text x="36" y="32" font-size="13" fill="#334155" font-weight="600" id="svg-tab-label">拡張機能</text>
+        <rect x="0" y="44" width="800" height="86" fill="#ffffff"/>
+        <circle cx="32" cy="84" r="13" fill="#f1f5f9"/>
+        <text x="27" y="89" font-size="14" fill="#64748b">←</text>
+        <circle cx="64" cy="84" r="13" fill="#f1f5f9"/>
+        <text x="59" y="89" font-size="14" fill="#64748b">→</text>
+        <rect x="92" y="62" width="620" height="44" rx="22" fill="#f1f5f9" stroke="#ef4444" stroke-width="3"/>
+        <text x="118" y="90" font-size="18" fill="#0f172a" font-family="ui-monospace, monospace" font-weight="700" id="svg-url-text">chrome://extensions</text>
+        <rect x="615" y="68" width="84" height="32" rx="16" fill="#ef4444"/>
+        <text x="657" y="89" font-size="12" fill="#fff" text-anchor="middle" font-weight="700" id="svg-enter">Enter</text>
+      </svg>
+    </div>
+  </section>
+
+  <!-- Step 2 -->
+  <section class="step">
+    <div class="step-head"><div class="num">2</div><h2 id="t-s2-title">「デベロッパーモード」を ON にする</h2></div>
+    <p id="t-s2-desc-chrome" class="only-chrome">画面の右上にある「デベロッパー モード」のスイッチをクリックして青色（ON）にします。</p>
+    <p id="t-s2-desc-edge" class="only-edge">画面の左下（サイドバー）にある「開発者モード」のスイッチをクリックして青色（ON）にします。</p>
+    <div class="shot only-chrome">
+      <svg viewBox="0 0 800 170" xmlns="http://www.w3.org/2000/svg">
+        <rect width="800" height="170" fill="#ffffff"/>
+        <rect x="0" y="0" width="800" height="68" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="28" y="42" font-size="20" font-weight="700" fill="#0f172a">Extensions</text>
+        <rect x="520" y="14" width="254" height="40" rx="10" fill="#fef2f2" stroke="#ef4444" stroke-width="3"/>
+        <text x="538" y="40" font-size="14" fill="#0f172a" font-weight="700" id="svg-c-dev">デベロッパー モード</text>
+        <rect x="708" y="22" width="52" height="24" rx="12" fill="#0ea5e9"/>
+        <circle cx="747" cy="34" r="9" fill="#ffffff"/>
+        <rect x="28" y="92" width="210" height="40" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="133" y="117" font-size="13" fill="#475569" text-anchor="middle" id="svg-c-load-dim">パッケージ化されていない…</text>
+      </svg>
+    </div>
+    <div class="shot only-edge">
+      <svg viewBox="0 0 800 200" xmlns="http://www.w3.org/2000/svg">
+        <rect width="800" height="200" fill="#f8fafc"/>
+        <rect x="0" y="0" width="250" height="200" fill="#ffffff" stroke="#e2e8f0"/>
+        <text x="22" y="38" font-size="16" font-weight="700" fill="#0f172a">Extensions</text>
+        <text x="22" y="72" font-size="13" fill="#64748b">Installed extensions</text>
+        <rect x="12" y="130" width="226" height="48" rx="10" fill="#fef2f2" stroke="#ef4444" stroke-width="3"/>
+        <text x="24" y="160" font-size="14" font-weight="700" fill="#0f172a" id="svg-e-dev">開発者モード</text>
+        <rect x="174" y="142" width="50" height="24" rx="12" fill="#0ea5e9"/>
+        <circle cx="211" cy="154" r="9" fill="#ffffff"/>
+        <rect x="278" y="64" width="220" height="40" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="388" y="89" font-size="13" fill="#475569" text-anchor="middle" id="svg-e-load-dim">展開して読み込み</text>
+      </svg>
+    </div>
+  </section>
+
+  <!-- Step 3 -->
+  <section class="step">
+    <div class="step-head"><div class="num">3</div><h2 id="t-s3-title">拡張機能フォルダを読み込む</h2></div>
+    <p id="t-s3-desc-chrome" class="only-chrome">新しく表示された左上の「パッケージ化されていない拡張機能を読み込む」を押します。</p>
+    <p id="t-s3-desc-edge" class="only-edge">上部に表示された「展開して読み込み」ボタンを押します。</p>
+    <div class="shot">
+      <svg viewBox="0 0 800 220" xmlns="http://www.w3.org/2000/svg">
+        <rect width="800" height="220" fill="#f8fafc"/>
+        <rect x="26" y="20" width="268" height="46" rx="10" fill="#eff6ff" stroke="#ef4444" stroke-width="3"/>
+        <text x="160" y="49" font-size="14" font-weight="700" fill="#0369a1" text-anchor="middle" id="svg-load-btn">パッケージ化されていない拡張機能を読み込む</text>
+        <rect x="140" y="82" width="520" height="122" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+        <text x="164" y="108" font-size="13" font-weight="700" fill="#334155" id="svg-picker-title">フォルダを選択</text>
+        <rect x="164" y="120" width="472" height="32" rx="6" fill="#fef2f2"/>
+        <text x="180" y="141" font-size="13" fill="#991b1b" font-family="ui-monospace, monospace">✕  KonoAsset-Ext</text>
+        <text x="620" y="141" font-size="12" fill="#b91c1c" text-anchor="end" font-weight="700" id="svg-wrong">親フォルダはNG</text>
+        <rect x="164" y="158" width="472" height="34" rx="6" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/>
+        <text x="180" y="180" font-size="13" fill="#065f46" font-family="ui-monospace, monospace" font-weight="700">✓  KonoAsset-Ext / extension</text>
+        <text x="620" y="180" font-size="12" fill="#047857" text-anchor="end" font-weight="700" id="svg-right">これを選択！</text>
+      </svg>
+    </div>
+    <div class="tip" id="t-s3-tip">コツ：選ぶフォルダの中に <code>manifest.json</code> が直接入っている必要があります。<code>KonoAsset-Ext</code> ではなく、その中の <strong><code>extension</code></strong> フォルダを選んでください。</div>
+  </section>
+
+  <!-- Step 4 -->
+  <section class="step">
+    <div class="step-head"><div class="num">4</div><h2 id="t-s4-title">アイコンをピン留めして完了！</h2></div>
+    <p id="t-s4-desc">右上のパズルアイコン（🧩）→「KonoAsset+Plus Extension」の横のピンを押すと、いつでもポップアップから開けます。</p>
+    <div class="shot">
+      <svg viewBox="0 0 800 140" xmlns="http://www.w3.org/2000/svg">
+        <rect width="800" height="140" fill="#ffffff"/>
+        <rect x="0" y="0" width="800" height="48" fill="#f1f5f9"/>
+        <rect x="30" y="10" width="590" height="28" rx="14" fill="#ffffff" stroke="#e2e8f0"/>
+        <circle cx="654" cy="24" r="15" fill="#e0f2fe" stroke="#0ea5e9" stroke-width="2"/>
+        <text x="654" y="29" font-size="15" text-anchor="middle">🧩</text>
+        <rect x="520" y="56" width="256" height="66" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+        <text x="538" y="84" font-size="13" font-weight="700" fill="#0f172a">KonoAsset+Plus Extension</text>
+        <text x="538" y="104" font-size="11.5" fill="#059669" font-weight="700" id="svg-ok-badge">✓ 読み込み完了・エラーなし</text>
+        <circle cx="752" cy="84" r="14" fill="#fef2f2" stroke="#ef4444" stroke-width="2"/>
+        <text x="752" y="89" font-size="13" text-anchor="middle">📌</text>
+      </svg>
+    </div>
+  </section>
+
+
+  <section class="faq" style="border-color:#bae6fd;background:#f0f9ff;">
+    <h3 id="t-perm-title" style="color:#0369a1;">この拡張機能が要求する権限について（安心ポイント）</h3>
+    <ul style="color:#0c4a6e;">
+      <li id="t-perm-1"><strong>ブラウザ通知（notifications）は使いません。</strong>詐欺サイトのような通知ポップアップは一切出しません。</li>
+      <li id="t-perm-2"><strong>使う権限は最小限です</strong>：<code>activeTab</code>（ポップアップを開いた今のタブのみ確認）・<code>downloads</code>（BOOTH / VTYLE の DL 完了検知）・<code>storage</code>（言語等の設定保存）。</li>
+      <li id="t-perm-3"><strong>通信先は自分の PC と BOOTH / VTYLE だけ</strong>：<code>127.0.0.1:18321</code>・<code>booth.pm</code>・<code>shop.vtyle.com</code> のみ。他のサイトの閲覧履歴やパスワードには触れません。</li>
+    </ul>
+  </section>
+
+  <section class="faq">
+    <h3 id="t-faq-title">うまくいかないときは？</h3>
+    <ul>
+      <li id="t-faq-1"><strong>「ローカルブリッジ未起動」と出る</strong>：先に <code>KonoAsset-Ext\Start_Windows.bat</code>（テスト時は <code>Start_Windows_Test.bat</code>）を起動してください。</li>
+      <li id="t-faq-2"><strong>「manifest.json が見つからない」</strong>：1 つ上の <code>KonoAsset-Ext</code> を選んでいます。中の <code>extension</code> フォルダを選んでください。</li>
+      <li id="t-faq-3"><strong>更新したのに反映されない</strong>：拡張機能カードの「↻（更新）」ボタンを押し、対象タブを再読み込みしてください。</li>
+    </ul>
+  </section>
+</div>
+
+<script>
+const I18N = {
+  ja: {
+    title: "KonoAsset+Plus ブラウザ拡張 導入ガイド",
+    lead: "Chrome / Edge に 3 分で読み込めます。外部通信なしの図解ガイドです。",
+    copy: "コピー", copied: "コピーしました！",
+    s1Title: "拡張機能ページを開く",
+    s1Desc: "ブラウザ上部のアドレスバーに以下のURLを入力して Enter を押します。",
+    tabLabel: "拡張機能",
+    s2Title: "「デベロッパーモード」を ON にする",
+    s2Chrome: "画面の右上にある「デベロッパー モード」のスイッチをクリックして青色（ON）にします。",
+    s2Edge: "画面の左下（サイドバー）にある「開発者モード」のスイッチをクリックして青色（ON）にします。",
+    cDev: "デベロッパー モード", eDev: "開発者モード",
+    s3Title: "拡張機能フォルダを読み込む",
+    s3Chrome: "新しく表示された左上の「パッケージ化されていない拡張機能を読み込む」を押します。",
+    s3Edge: "上部に表示された「展開して読み込み」ボタンを押します。",
+    loadChrome: "パッケージ化されていない拡張機能を読み込む",
+    loadEdge: "展開して読み込み",
+    pickerTitle: "フォルダを選択",
+    wrong: "親フォルダはNG", right: "これを選択！",
+    s3Tip: "コツ：選ぶフォルダの中に manifest.json が直接入っている必要があります。KonoAsset-Ext ではなく、その中の extension フォルダを選んでください。",
+    s4Title: "アイコンをピン留めして完了！",
+    s4Desc: "右上のパズルアイコン（🧩）→「KonoAsset+Plus Extension」の横のピンを押すと、いつでもポップアップから開けます。",
+    okBadge: "✓ 読み込み完了・エラーなし",
+    permTitle: "この拡張機能が要求する権限について（安心ポイント）",
+    perm1: "ブラウザ通知（notifications）は使いません。詐欺サイトのような通知ポップアップは一切出しません。",
+    perm2: "使う権限は最小限です：activeTab（ポップアップを開いた今のタブのみ確認）・downloads（BOOTH / VTYLE の DL 完了検知）・storage（言語等の設定保存）。",
+    perm3: "通信先は自分の PC と BOOTH / VTYLE だけ：127.0.0.1:18321・booth.pm・shop.vtyle.com のみ。他のサイトの閲覧履歴やパスワードには触れません。",
+    faqTitle: "うまくいかないときは？",
+    faq1: "「ローカルブリッジ未起動」と出る：先に KonoAsset-Ext\\Start_Windows.bat（テスト時は Start_Windows_Test.bat）を起動してください。",
+    faq2: "「manifest.json が見つからない」：1 つ上の KonoAsset-Ext を選んでいます。中の extension フォルダを選んでください。",
+    faq3: "更新したのに反映されない：拡張機能カードの更新（↻）ボタンを押し、対象タブを再読み込みしてください。"
+  },
+  en: {
+    title: "KonoAsset+Plus Browser Extension Setup Guide",
+    lead: "Install on Chrome or Edge in 3 minutes. Fully offline illustrated guide.",
+    copy: "Copy", copied: "Copied!",
+    s1Title: "Open the Extensions page",
+    s1Desc: "Enter the URL below in the address bar and press Enter.",
+    tabLabel: "Extensions",
+    s2Title: "Turn ON Developer Mode",
+    s2Chrome: "Toggle 'Developer mode' ON in the top-right corner.",
+    s2Edge: "Toggle 'Developer mode' ON in the bottom-left sidebar.",
+    cDev: "Developer mode", eDev: "Developer mode",
+    s3Title: "Load the extension folder",
+    s3Chrome: "Click 'Load unpacked' in the top-left.",
+    s3Edge: "Click 'Load unpacked' at the top.",
+    loadChrome: "Load unpacked", loadEdge: "Load unpacked",
+    pickerTitle: "Select folder",
+    wrong: "Not parent folder", right: "Select this!",
+    s3Tip: "Tip: Select the 'extension' folder that directly contains manifest.json, not the parent 'KonoAsset-Ext' folder.",
+    s4Title: "Pin the icon and you're done!",
+    s4Desc: "Click the puzzle icon (🧩) in the toolbar and pin 'KonoAsset+Plus Extension' for quick access.",
+    okBadge: "✓ Loaded · No errors",
+    permTitle: "About requested permissions",
+    perm1: "No browser notifications permission (notifications) is used. It will never show scam-like notification popups.",
+    perm2: "Minimal permissions only: activeTab (checks the current tab when opening the popup), downloads (detects BOOTH / VTYLE download completion), and storage (saves preferences such as language).",
+    perm3: "Connections are limited to your PC and BOOTH / VTYLE only: 127.0.0.1:18321, booth.pm, and shop.vtyle.com. It never accesses browsing history or passwords on other sites.",
+    faqTitle: "Troubleshooting",
+    faq1: "Bridge not running: Start KonoAsset-Ext\\Start_Windows.bat (or Start_Windows_Test.bat for testing) first.",
+    faq2: "manifest.json missing: You picked KonoAsset-Ext instead of KonoAsset-Ext\\extension.",
+    faq3: "Updates not showing: Click the reload (↻) button on the extension card and refresh your browser tab."
+  },
+  ko: {
+    title: "KonoAsset+Plus 브라우저 확장 설치 가이드",
+    lead: "Chrome / Edge에 3분 만에 설치할 수 있는 오프라인 도해 가이드입니다.",
+    copy: "복사", copied: "복사됨!",
+    s1Title: "확장 프로그램 페이지 열기",
+    s1Desc: "주소창에 아래 URL을 입력하고 Enter를 누르세요.",
+    tabLabel: "확장 프로그램",
+    s2Title: "개발자 모드 켜기",
+    s2Chrome: "오른쪽 상단의 '개발자 모드' 스위치를 ON으로 켭니다.",
+    s2Edge: "왼쪽 하단 사이드바의 '개발자 모드' 스위치를 ON으로 켭니다.",
+    cDev: "개발자 모드", eDev: "개발자 모드",
+    s3Title: "확장 폴더 불러오기",
+    s3Chrome: "왼쪽 상단의 '압축해제된 확장 프로그램을 로드합니다'를 클릭하세요.",
+    s3Edge: "상단의 '압축을 푼 확장 로드'를 클릭하세요.",
+    loadChrome: "압축해제된 확장 프로그램을 로드합니다", loadEdge: "압축을 푼 확장 로드",
+    pickerTitle: "폴더 선택",
+    wrong: "상위 폴더 X", right: "이 폴더 선택!",
+    s3Tip: "팁: manifest.json이 바로 들어있는 KonoAsset-Ext\\extension 폴더를 선택하세요.",
+    s4Title: "아이콘 고정하면 완료!",
+    s4Desc: "툴바의 퍼즐 아이콘(🧩)에서 'KonoAsset+Plus Extension' 옆 핀을 눌러 고정하세요.",
+    okBadge: "✓ 로드 완료 · 오류 없음",
+    permTitle: "요청되는 권한 안내 (안심 포인트)",
+    perm1: "브라우저 알림(notifications) 권한은 사용하지 않습니다. 스팸·사기 사이트 같은 알림 팝업은 절대 띄우지 않습니다.",
+    perm2: "최소한의 권한만 사용합니다: activeTab(팝업을 연 현재 탭만 확인), downloads(BOOTH / VTYLE 다운로드 완료 감지), storage(언어 등 설정 저장).",
+    perm3: "통신 대상은 내 PC와 BOOTH / VTYLE뿐입니다: 127.0.0.1:18321, booth.pm, shop.vtyle.com만 접근하며 다른 사이트의 방문 기록이나 비밀번호에는 접근하지 않습니다.",
+    faqTitle: "문제가 발생하면?",
+    faq1: "로컬 브리지 미실행: 먼저 Start_Windows.bat(테스트는 Start_Windows_Test.bat)를 실행하세요.",
+    faq2: "manifest.json 없음: 상위 폴더 대신 extension 폴더를 선택하세요.",
+    faq3: "업데이트 미반영: 확장 카드의 새로고침(↻) 버튼을 누르고 탭을 새로고침하세요."
+  },
+  "zh-CN": {
+    title: "KonoAsset+Plus 浏览器扩展安装指南",
+    lead: "3 分钟完成 Chrome / Edge 安装，完全离线图文指引。",
+    copy: "复制", copied: "已复制！",
+    s1Title: "打开扩展程序页面",
+    s1Desc: "在浏览器地址栏输入以下网址并按 Enter。",
+    tabLabel: "扩展程序",
+    s2Title: "开启开发者模式",
+    s2Chrome: "打开右上角的“开发者模式”开关。",
+    s2Edge: "打开左下侧边栏的“开发人员模式”开关。",
+    cDev: "开发者模式", eDev: "开发人员模式",
+    s3Title: "加载扩展文件夹",
+    s3Chrome: "点击左上角的“加载已解压的扩展程序”。",
+    s3Edge: "点击顶部的“加载解压缩的扩展”。",
+    loadChrome: "加载已解压的扩展程序", loadEdge: "加载解压缩的扩展",
+    pickerTitle: "选择文件夹",
+    wrong: "不要选父文件夹", right: "选择此项！",
+    s3Tip: "提示：请选择直接包含 manifest.json 的 extension 文件夹，而不是外层的 KonoAsset-Ext。",
+    s4Title: "固定图标即可完成！",
+    s4Desc: "点击右上角拼图图标（🧩），将 KonoAsset+Plus Extension 固定到工具栏。",
+    okBadge: "✓ 已加载 · 无错误",
+    permTitle: "关于所需权限说明（安心要点）",
+    perm1: "不会使用浏览器通知权限（notifications），不会弹出任何类似诈骗网站的通知窗口。",
+    perm2: "仅使用最小必要权限：activeTab（仅在打开弹窗时检查当前标签页）、downloads（检测 BOOTH / VTYLE 下载完成）、storage（保存语言等设置）。",
+    perm3: "通信范围仅限您的电脑与 BOOTH / VTYLE：仅访问 127.0.0.1:18321、booth.pm、shop.vtyle.com，绝不会触及您其他网站的浏览记录或密码。",
+    faqTitle: "常见问题",
+    faq1: "提示本地桥未启动：请先运行 Start_Windows.bat（测试用 Start_Windows_Test.bat）。",
+    faq2: "找不到 manifest.json：请选中 KonoAsset-Ext\\extension 文件夹。",
+    faq3: "更新未生效：点击扩展卡片上的刷新（↻）按钮并刷新页面。"
+  },
+  "zh-TW": {
+    title: "KonoAsset+Plus 瀏覽器擴充功能安裝指南",
+    lead: "3 分鐘完成 Chrome / Edge 安裝，完全離線圖文指引。",
+    copy: "複製", copied: "已複製！",
+    s1Title: "開啟擴充功能頁面",
+    s1Desc: "在瀏覽器網址列輸入以下網址並按 Enter。",
+    tabLabel: "擴充功能",
+    s2Title: "開啟開發人員模式",
+    s2Chrome: "開啟右上角的「開發人員模式」開關。",
+    s2Edge: "開啟左下側邊欄的「開發人員模式」開關。",
+    cDev: "開發人員模式", eDev: "開發人員模式",
+    s3Title: "載入擴充功能資料夾",
+    s3Chrome: "點擊左上角的「載入未封裝項目」。",
+    s3Edge: "點擊頂部的「載入解壓縮的擴充功能」。",
+    loadChrome: "載入未封裝項目", loadEdge: "載入解壓縮的擴充功能",
+    pickerTitle: "選擇資料夾",
+    wrong: "勿選父資料夾", right: "選這個！",
+    s3Tip: "提示：請選擇直接包含 manifest.json 的 extension 資料夾，而不是外層的 KonoAsset-Ext。",
+    s4Title: "釘選圖示即可完成！",
+    s4Desc: "點擊右上角拼圖圖示（🧩），將 KonoAsset+Plus Extension 釘選到工具列。",
+    okBadge: "✓ 已載入 · 無錯誤",
+    permTitle: "關於所需權限說明（安心重點）",
+    perm1: "不會使用瀏覽器通知權限（notifications），不會跳出任何類似詐騙網站的通知視窗。",
+    perm2: "僅使用最小必要權限：activeTab（僅在開啟彈出視窗時檢查目前分頁）、downloads（偵測 BOOTH / VTYLE 下載完成）、storage（儲存語言等設定）。",
+    perm3: "通訊範圍僅限您的電腦與 BOOTH / VTYLE：僅存取 127.0.0.1:18321、booth.pm、shop.vtyle.com，絕不會碰觸其他網站的瀏覽紀錄或密碼。",
+    faqTitle: "常見問題",
+    faq1: "提示本機橋接未啟動：請先執行 Start_Windows.bat（測試用 Start_Windows_Test.bat）。",
+    faq2: "找不到 manifest.json：請選取 KonoAsset-Ext\\extension 資料夾。",
+    faq3: "更新未生效：點擊擴充卡片上的重新載入（↻）按鈕並重整分頁。"
+  }
+};
+
+let browser = "chrome";
+let lang = "ja";
+try {
+  const qsLang = new URLSearchParams(window.location.search).get("lang");
+  if (qsLang && Object.prototype.hasOwnProperty.call(I18N, qsLang)) {
+    lang = qsLang;
+    const sel = document.getElementById("lang-sel");
+    if (sel) sel.value = lang;
+  }
+} catch {}
+
+function render() {
+  const d = I18N[lang] || I18N.ja;
+  const isEdge = browser === "edge";
+  document.body.classList.toggle("edge", isEdge);
+  document.documentElement.lang = lang;
+  document.getElementById("btn-chrome").classList.toggle("active", !isEdge);
+  document.getElementById("btn-edge").classList.toggle("active", isEdge);
+
+  const url = isEdge ? "edge://extensions" : "chrome://extensions";
+  document.getElementById("ext-url").textContent = url;
+  document.getElementById("svg-url-text").textContent = url;
+  document.getElementById("btn-copy-url").textContent = d.copy;
+  document.getElementById("t-title").textContent = d.title;
+  document.getElementById("t-lead").textContent = d.lead;
+  document.getElementById("t-s1-title").textContent = d.s1Title;
+  document.getElementById("t-s1-desc").textContent = d.s1Desc;
+  document.getElementById("svg-tab-label").textContent = d.tabLabel;
+  document.getElementById("t-s2-title").textContent = d.s2Title;
+  document.getElementById("t-s2-desc-chrome").textContent = d.s2Chrome;
+  document.getElementById("t-s2-desc-edge").textContent = d.s2Edge;
+  document.getElementById("svg-c-dev").textContent = d.cDev;
+  document.getElementById("svg-e-dev").textContent = d.eDev;
+  document.getElementById("t-s3-title").textContent = d.s3Title;
+  document.getElementById("t-s3-desc-chrome").textContent = d.s3Chrome;
+  document.getElementById("t-s3-desc-edge").textContent = d.s3Edge;
+  document.getElementById("svg-load-btn").textContent = isEdge ? d.loadEdge : d.loadChrome;
+  document.getElementById("svg-c-load-dim").textContent = d.loadChrome;
+  document.getElementById("svg-e-load-dim").textContent = d.loadEdge;
+  document.getElementById("svg-picker-title").textContent = d.pickerTitle;
+  document.getElementById("svg-wrong").textContent = d.wrong;
+  document.getElementById("svg-right").textContent = d.right;
+  document.getElementById("t-s3-tip").textContent = d.s3Tip;
+  document.getElementById("t-s4-title").textContent = d.s4Title;
+  document.getElementById("t-s4-desc").textContent = d.s4Desc;
+  document.getElementById("svg-ok-badge").textContent = d.okBadge;
+  document.getElementById("t-perm-title").textContent = d.permTitle;
+  document.getElementById("t-perm-1").textContent = d.perm1;
+  document.getElementById("t-perm-2").textContent = d.perm2;
+  document.getElementById("t-perm-3").textContent = d.perm3;
+  document.getElementById("t-faq-title").textContent = d.faqTitle;
+  document.getElementById("t-faq-1").textContent = d.faq1;
+  document.getElementById("t-faq-2").textContent = d.faq2;
+  document.getElementById("t-faq-3").textContent = d.faq3;
+}
+
+document.getElementById("btn-chrome").onclick = () => { browser = "chrome"; render(); };
+document.getElementById("btn-edge").onclick = () => { browser = "edge"; render(); };
+document.getElementById("lang-sel").onchange = (e) => { lang = e.target.value; render(); };
+document.getElementById("btn-copy-url").onclick = async () => {
+  const url = browser === "edge" ? "edge://extensions" : "chrome://extensions";
+  try { await navigator.clipboard.writeText(url); } catch {}
+  const btn = document.getElementById("btn-copy-url");
+  btn.textContent = (I18N[lang] || I18N.ja).copied;
+  setTimeout(() => { btn.textContent = (I18N[lang] || I18N.ja).copy; }, 1400);
+};
+render();
+</script>
+</body>
+</html>

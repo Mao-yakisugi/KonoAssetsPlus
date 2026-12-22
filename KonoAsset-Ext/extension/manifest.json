@@ -1,0 +1,66 @@
+{
+  "manifest_version": 3,
+  "default_locale": "ja",
+  "name": "__MSG_extName__",
+  "version": "0.1.0",
+  "version_name": "0.1.0-beta.1",
+  "description": "__MSG_extDesc__",
+  "permissions": [
+    "activeTab",
+    "downloads",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:18321/*",
+    "https://*.booth.pm/*",
+    "https://booth.pm/*",
+    "https://accounts.booth.pm/*",
+    "https://shop.vtyle.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "__MSG_extName__",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.booth.pm/items/*",
+        "https://booth.pm/*/items/*",
+        "https://accounts.booth.pm/library*",
+        "https://accounts.booth.pm/orders*",
+        "https://accounts.booth.pm/gifts*"
+      ],
+      "js": [
+        "i18n.js",
+        "content_booth.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://shop.vtyle.com/*"
+      ],
+      "js": [
+        "i18n.js",
+        "content_vtyle.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "locales/*.json"
+      ],
+      "matches": [
+        "https://*.booth.pm/*",
+        "https://booth.pm/*",
+        "https://accounts.booth.pm/*",
+        "https://shop.vtyle.com/*"
+      ]
+    }
+  ]
+}

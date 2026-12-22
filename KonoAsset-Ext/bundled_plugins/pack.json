@@ -1,0 +1,28 @@
+{
+  "packId": "konoasset-plus-official-pack",
+  "name": "公式プラグインまとめセット",
+  "version": "1.1.0",
+  "description": "本家 KonoAsset のアップデート互換性を維持するため、便利機能を独立プラグインとして初期同梱した公式パックです。個別に ON/OFF・削除（データ保持可）・再導入できます。",
+  "plugins": {
+    "official-asset-notes": {
+      "category": "notes",
+      "defaultEnabled": true
+    },
+    "official-booth-tag-dictionary": {
+      "category": "dictionary",
+      "defaultEnabled": true
+    },
+    "official-theme-pack": {
+      "category": "theme",
+      "defaultEnabled": false
+    },
+    "official-library-insights": {
+      "category": "analytics",
+      "defaultEnabled": true
+    },
+    "official-outfit-checklist": {
+      "category": "workflow",
+      "defaultEnabled": true
+    }
+  }
+}

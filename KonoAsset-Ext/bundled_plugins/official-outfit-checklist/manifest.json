@@ -1,0 +1,13 @@
+{
+  "id": "official-outfit-checklist",
+  "name": "VRChat 改変チェックリスト",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "PhysBone・シェーダー・テクスチャ軽量化・クレジット確認などのアップロード前チェック項目を管理します。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "storage", "toast", "i18n"]
+}

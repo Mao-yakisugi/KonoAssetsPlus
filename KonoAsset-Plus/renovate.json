@@ -1,0 +1,53 @@
+{
+  "extends": [
+    "config:best-practices",
+    ":dependencyDashboard",
+    ":prConcurrentLimit10",
+    ":prHourlyLimitNone",
+    ":enableVulnerabilityAlertsWithLabel(vulnerabilities)",
+    ":timezone(Asia/Tokyo)"
+  ],
+  "labels": ["dependencies"],
+  "schedule": ["at 19:00 on Friday"],
+  "assignees": ["siloneco"],
+  "minimumReleaseAge": "3 days",
+  "constraints": {
+    "ghActionsLock": "v0.4.1"
+  },
+  "lockFileMaintenance": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "groupName": "[Frontend] Update dependencies",
+      "matchFileNames": ["package.json"]
+    },
+    {
+      "groupName": "[Backend] Update dependencies",
+      "matchFileNames": ["src-backend/**/Cargo.toml"]
+    },
+    {
+      "groupName": "[Tauri] Update dependencies",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["tauri", "tauri-build", "tauri-plugin-*"],
+      "rangeStrategy": "bump",
+      "separateMajorMinor": false
+    },
+    {
+      "groupName": "[Tauri] Update dependencies",
+      "matchManagers": ["npm"],
+      "matchPackageNames": [
+        "@tauri-apps/api",
+        "@tauri-apps/cli",
+        "@tauri-apps/plugin-*"
+      ],
+      "separateMajorMinor": false
+    },
+    {
+      "groupName": "[CI/CD] Update dependencies",
+      "matchFileNames": [".github/workflows/**/*.yml"],
+      "matchManagers": ["github-actions"],
+      "pinDigests": false
+    }
+  ]
+}

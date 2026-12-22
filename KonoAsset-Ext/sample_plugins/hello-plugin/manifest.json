@@ -1,0 +1,19 @@
+{
+  "id": "hello-plugin",
+  "name": "Hello Plugin",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Team",
+  "description": "LiteLoaderQQNT風プラグイン基盤（Phase 1）の動作サンプル。設定パネル登録とトースト通知を行います。",
+  "minAppVersion": "1.0.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": [
+    "ui:settings",
+    "toast",
+    "i18n",
+    "storage",
+    "assets:read"
+  ]
+}

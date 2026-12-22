@@ -1,0 +1,13 @@
+{
+  "id": "official-asset-notes",
+  "name": "アセット辞書・メモ帳",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "改変数値・シェーダー設定・用語辞書・アセット別メモをプラグイン専用領域へ安全に保存します（本体削除時もデータ保持を選択可能）。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "storage", "toast", "assets:read", "i18n"]
+}

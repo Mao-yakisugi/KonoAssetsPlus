@@ -1,0 +1,13 @@
+{
+  "id": "official-library-insights",
+  "name": "ライブラリ整理チェッカー",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "アセット種別内訳・タグ未設定・カテゴリ未設定・メモ未記入を安全に読み取り専用で集計します。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "assets:read", "toast", "i18n"]
+}

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>KonoAsset Extension</title>
+  <style>
+    :root, :root[data-theme="light"] {
+      --bg: #ffffff;
+      --card: #f8f8fa;
+      --border: #e4e4e7;
+      --text: #18181b;
+      --muted: #71717a;
+      --primary: #e11d48;
+      --accent: #3b82f6;
+      --sec-bg: #f4f4f5;
+      --sec-text: #18181b;
+      --ok: #059669;
+      --ng: #dc2626;
+    }
+    :root[data-theme="dark"] {
+      --bg: #14161a; --card: #1f232b; --border: #2e3440; --text: #eef1f6; --muted: #94a3b8;
+      --primary: #ec4899; --accent: #3b82f6; --sec-bg: #334155; --sec-text: #ffffff;
+      --ok: #6ee7b7; --ng: #fca5a5;
+    }
+    :root[data-theme="discord"] {
+      --bg: #313338; --card: #2b2d31; --border: #3f4147; --text: #f2f3f5; --muted: #b5bac1;
+      --primary: #5865f2; --accent: #5865f2; --sec-bg: #383a40; --sec-text: #f2f3f5;
+      --ok: #23a559; --ng: #f23f42;
+    }
+    :root[data-theme="amoled"] {
+      --bg: #050608; --card: #0d1117; --border: #21262d; --text: #e6edf3; --muted: #8b949e;
+      --primary: #06b6d4; --accent: #06b6d4; --sec-bg: #161b22; --sec-text: #e6edf3;
+      --ok: #34d399; --ng: #f87171;
+    }
+    :root[data-theme="sakura_dark"] {
+      --bg: #1a141b; --card: #241b26; --border: #46304c; --text: #fdf2f8; --muted: #c9a7ba;
+      --primary: #f472b6; --accent: #ec4899; --sec-bg: #322436; --sec-text: #fdf2f8;
+      --ok: #6ee7b7; --ng: #fda4af;
+    }
+    :root[data-theme="sakura_light"] {
+      --bg: #fff7fb; --card: #ffffff; --border: #f5d0e6; --text: #3b1d2e; --muted: #9d5c79;
+      --primary: #ec4899; --accent: #db2777; --sec-bg: #fce7f3; --sec-text: #831843;
+      --ok: #059669; --ng: #dc2626;
+    }
+    :root[data-theme="cyber"] {
+      --bg: #0b1020; --card: #121a30; --border: #4c1d95; --text: #e2e8f0; --muted: #94a3b8;
+      --primary: #a855f7; --accent: #8b5cf6; --sec-bg: #1e2946; --sec-text: #e2e8f0;
+      --ok: #34d399; --ng: #f87171;
+    }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      width: 340px;
+      margin: 0;
+      padding: 14px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    h1 { font-size: 15px; margin: 0 0 10px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .status-ok { color: var(--ok); font-weight: 600; }
+    .status-ng { color: var(--ng); font-weight: 600; }
+    .row { display: flex; justify-content: space-between; align-items: center; margin: 5px 0; gap: 8px; }
+    .toggle-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin: 8px 0;
+      font-size: 12px;
+    }
+    .switch { position: relative; display: inline-block; width: 38px; height: 22px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; cursor: pointer; inset: 0; border-radius: 999px;
+      background: var(--border); transition: 0.2s;
+    }
+    .slider:before {
+      content: ""; position: absolute; height: 16px; width: 16px; left: 3px; bottom: 3px;
+      background: #fff; border-radius: 50%; transition: 0.2s; box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+    }
+    .switch input:checked + .slider { background: var(--primary); }
+    .switch input:checked + .slider:before { transform: translateX(16px); }
+    button {
+      width: 100%;
+      padding: 8px 10px;
+      margin-top: 6px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.booth { background: var(--primary); }
+    button.secondary { background: var(--sec-bg); color: var(--sec-text); border-color: var(--border); }
+    button:hover { opacity: 0.9; }
+    .hidden { display: none; }
+    #msg { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+    <h1 style="margin:0;" data-i18n="popup.title">KonoAsset-Ext 拡張プラグイン</h1>
+    <select id="opt-lang" data-i18n-aria-label="lang.label" aria-label="Language" style="background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:11px;">
+      <option value="ja">日本語</option>
+      <option value="en">English</option>
+      <option value="ko">한국어</option>
+      <option value="zh-CN">简体中文</option>
+      <option value="zh-TW">繁體中文</option>
+    </select>
+  </div>
+  <div class="card" id="status-card" data-i18n="popup.connecting">接続確認中...</div>
+  <div class="card">
+    <div style="font-weight:700;margin-bottom:4px;" data-i18n="popup.autoSettingsTitle">BOOTH 自動取得・登録設定</div>
+    <div class="toggle-row">
+      <span data-i18n="popup.optAutoMode">BOOTH 自動取得（購入済/未購入を自動判定）</span>
+      <label class="switch"><input type="checkbox" id="opt-auto-mode" /><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <span data-i18n="popup.optAutoReg">購入済み・無料配布なら自動登録</span>
+      <label class="switch"><input type="checkbox" id="opt-auto-reg" /><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <span data-i18n="popup.optCaptureUnpurchased">未購入ページも自動取得する（既定オフ）</span>
+      <label class="switch"><input type="checkbox" id="opt-capture-unpurchased" /><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <span data-i18n="popup.optAutoFlush">KonoAsset終了時に自動で一括登録（安全）</span>
+      <label class="switch"><input type="checkbox" id="opt-auto-flush" /><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row" style="margin-bottom:2px;">
+      <span data-i18n="popup.optAllowRunning">起動中でも強制自動登録（要Ctrl+R）</span>
+      <label class="switch"><input type="checkbox" id="opt-allow-running" /><span class="slider"></span></label>
+    </div>
+  </div>
+  <button class="booth hidden" id="btn-add-booth-tab" data-i18n="popup.addBoothTab">この BOOTH 商品を巡回リストに追加</button>
+  <label>API Token <input type="password" id="api-token" autocomplete="off"></label>
+  <button id="open-dashboard" data-i18n="popup.openDashboard">管理ダッシュボードを開く</button>
+  <button class="secondary" id="btn-backup" data-i18n="popup.createBackup">今すぐバックアップ作成</button>
+  <button class="secondary" id="btn-scan" data-i18n="popup.scanWatcher">監視フォルダ＆重複をスキャン</button>
+  <div id="msg"></div>
+  <div style="margin-top:8px;padding:8px 10px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;font-size:12px;">
+    <div style="font-weight:600;margin-bottom:4px;" data-i18n="popup.dlModeTitle">DL自動配置モード</div>
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+      <input type="checkbox" id="kap-dl-mode-toggle" />
+      <span id="kap-dl-mode-label" data-i18n="popup.dlModeCopy">コピー（元ファイル残す）</span>
+    </label>
+  </div>
+  <script src="i18n.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "id": "official-theme-pack",
+  "name": "カスタムテーマスタジオ（テーマパック）",
+  "version": "2.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "配色・背景メディア（静止画/GIF/動画）・すりガラス透過・角丸・手持ちカスタムフォント（.ttf/.otf/.woff2）まで自由にカスタマイズできます。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "storage", "toast", "theme", "i18n"]
+}

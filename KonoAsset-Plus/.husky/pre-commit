@@ -1,0 +1,5 @@
+pnpm type-check
+pnpm lint
+
+# # Following check(s) are disabled due to long execution times and because they're covered by CI
+# pnpm test:run

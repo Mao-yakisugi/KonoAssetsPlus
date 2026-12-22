@@ -1,0 +1,69 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "KonoAsset+Plus",
+  "version": "0.1.0-beta.1",
+  "identifier": "dev.konoassets.plus.app",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "KonoAsset+Plus",
+        "visible": false,
+        "width": 1200,
+        "height": 700,
+        "minHeight": 400,
+        "minWidth": 900
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:18321; frame-src 'self' http://127.0.0.1:18321; img-src 'self' konoasset-image: http://konoasset-image.localhost https://media.konoasset.dev/ http://127.0.0.1:18321 https: data: blob:; media-src 'self' http://127.0.0.1:18321 blob:; font-src 'self' http://127.0.0.1:18321 data: blob:; style-src 'self' 'unsafe-inline' http://127.0.0.1:18321"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "nsis",
+    "createUpdaterArtifacts": false,
+    "licenseFile": "../../../LICENSE",
+    "resources": {
+      "../../../LICENSE": "LICENSE",
+      "../../LICENSE (icon)": "LICENSE (icon)",
+      "../../../README.md": "README.md",
+      "../../../KonoAsset-Ext/backend/*.py": "KonoAsset-Ext/backend/",
+      "../../../KonoAsset-Ext/bundled_plugins": "KonoAsset-Ext/bundled_plugins",
+      "../../../KonoAsset-Ext/extension": "KonoAsset-Ext/extension",
+      "../../../KonoAsset-Ext/sample_plugins": "KonoAsset-Ext/sample_plugins",
+      "../../../KonoAsset-Ext/Start_Bridge.bat": "KonoAsset-Ext/Start_Bridge.bat",
+      "../../../KonoAsset-Ext/README.md": "KonoAsset-Ext/README.md",
+      "../../../docs/extension-setup-guide.html": "KonoAsset-Ext/docs/extension-setup-guide.html"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "languages": [
+          "English",
+          "Japanese",
+          "Korean"
+        ]
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "konoassets-plus"
+        ]
+      }
+    }
+  }
+}
