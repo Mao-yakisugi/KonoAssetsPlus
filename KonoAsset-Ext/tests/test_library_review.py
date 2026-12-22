@@ -135,7 +135,7 @@ class LibraryReview(unittest.TestCase):
         self.cfg.require_auth_token = False
         self.cfg.save(self.file)
         self.assertTrue(PluginConfig.load_or_default(self.file).require_auth_token)
-        self.assertTrue(json.loads(self.file.read_text())["require_auth_token"])
+        self.assertTrue(json.loads(self.file.read_text(encoding="utf-8"))["require_auth_token"])
 
     def test_migration(self):
         old = SidecarDB(self.root / "sidecar.sqlite3")

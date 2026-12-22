@@ -20,6 +20,8 @@ auto_linked_downloads.json
 plugins_state.json
 
 # Node / Vite / Tauri build artifacts
+KonoAsset-Ext/rust-bridge/target/
+KonoAsset-Bridge.exe
 node_modules/
 dist/
 KonoAsset-Plus/src-backend/target/

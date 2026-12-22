@@ -72,6 +72,8 @@ class TestOptionAMeta(unittest.TestCase):
         self.assertIsNone(normalize_item_meta(None))
 
     def test_booth_vtyle_and_enriched_assets_meta(self) -> None:
+        # 自動登録成功時のメタデータを検証するため、実機の起動状態から切り離す。
+        self.enterContext(patch("backend.konoasset_store.is_konoasset_running", return_value=False))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             data_dir = _create_empty_konoasset_dir(root / "konoasset")

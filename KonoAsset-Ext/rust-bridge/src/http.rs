@@ -1,0 +1,434 @@
+mod assets;
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    body::{Body, to_bytes},
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts, uri::Authority},
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
+
+use crate::{App, VERSION};
+
+const JSON: &str = "application/json; charset=utf-8";
+const MAX_BODY: usize = 10 * 1024 * 1024;
+const TOKEN: &str = "x-konoasset-token";
+const LIBRARY: &str = "x-konoasset-library-id";
+
+struct Server {
+    app: App,
+    extension: PathBuf,
+    policy: Policy,
+    workers: Arc<tokio::sync::Semaphore>,
+}
+
+struct Policy {
+    clients: Vec<&'static str>,
+    origins: Vec<String>,
+    test_mode: bool,
+    frame_policy: String,
+    token: String,
+    require_token: bool,
+}
+
+pub fn router(app: App, extension: PathBuf, port: u16) -> Router {
+    let dev = std::env::var("KAP_DEV_SERVER").as_deref() == Ok("1");
+    // 認証と接続元の設定は /api/config の更新対象外。
+    let policy = Policy::new(&app.lock().expect("設定を取得できません").config, port, dev);
+    Router::new().fallback(serve).with_state(Arc::new(Server {
+        app,
+        extension,
+        policy,
+        workers: Arc::new(tokio::sync::Semaphore::new(4)),
+    }))
+}
+
+impl Policy {
+    fn new(config: &Value, port: u16, dev: bool) -> Self {
+        let test_mode = config["port"] == 18322;
+        let mut clients = Vec::new();
+        let mut origins = vec![
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+        ];
+        if !test_mode {
+            clients.extend([
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+            ]);
+            if dev {
+                clients.push("http://localhost:1420");
+            }
+            if let Some(extra) = config["allowed_origins"].as_array() {
+                origins.extend(extra.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+        let frame_policy = std::iter::once("frame-ancestors 'self'")
+            .chain(clients.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Self {
+            clients,
+            origins,
+            test_mode,
+            frame_policy,
+            token: config["api_token"].as_str().unwrap_or_default().to_owned(),
+            require_token: config["require_auth_token"].as_bool().unwrap_or(true),
+        }
+    }
+
+    fn allows(&self, origin: &str) -> bool {
+        !matches!(origin, "" | "null")
+            && (self.origins.iter().any(|s| s == origin)
+                || self.clients.contains(&origin)
+                || (!self.test_mode
+                    && (origin.starts_with("chrome-extension://")
+                        || origin.starts_with("moz-extension://"))))
+    }
+
+    fn authorize(&self, parts: &Parts, origin: &str) -> Result<(), String> {
+        let headers = &parts.headers;
+        if !valid_host(headers) {
+            return Err("Invalid Host header".into());
+        }
+        let path = parts.uri.path();
+        let method = &parts.method;
+        if method == Method::GET && path == "/api/session" {
+            return if self.clients.contains(&origin) {
+                Ok(())
+            } else {
+                Err("Client origin required".into())
+            };
+        }
+        if method == Method::OPTIONS || method == Method::POST || path.starts_with("/api/") {
+            if !origin.is_empty() && !self.allows(origin) {
+                return Err(format!("Origin not allowed: {origin}"));
+            }
+            let exempt =
+                method == Method::OPTIONS || (method == Method::GET && path == "/api/health");
+            if !exempt && self.require_token && !self.token.is_empty() {
+                let supplied = single(headers, TOKEN).unwrap_or_default();
+                if !bool::from(supplied.as_bytes().ct_eq(self.token.as_bytes())) {
+                    return Err("Invalid or missing X-KonoAsset-Token".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?.to_str().ok()?.trim();
+    values.next().is_none().then_some(first)
+}
+
+fn valid_host(headers: &HeaderMap) -> bool {
+    if !headers.contains_key(header::HOST) {
+        return true;
+    }
+    let Some(host) = single(headers, "host") else {
+        return false;
+    };
+    let Ok(authority) = host.parse::<Authority>() else {
+        return false;
+    };
+    !host.contains('@')
+        && matches!(
+            authority.host().to_ascii_lowercase().as_str(),
+            "127.0.0.1" | "localhost" | "[::1]"
+        )
+}
+
+fn cors(headers: &mut HeaderMap, allowed: Option<HeaderValue>) {
+    if let Some(origin) = allowed {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static(
+        "Content-Type, Authorization, X-KonoAsset-Token, X-KonoAsset-Library-Id, X-Filename, Range"
+    ));
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("Accept-Ranges, Content-Range, Content-Length"),
+    );
+}
+
+fn respond(status: StatusCode, value: Value) -> Response {
+    (status, [(header::CONTENT_TYPE, JSON)], Json(value)).into_response()
+}
+
+fn error(status: StatusCode, message: impl ToString) -> Response {
+    respond(status, json!({"error": message.to_string()}))
+}
+
+fn unknown_endpoint(path: &str) -> Response {
+    error(StatusCode::NOT_FOUND, format!("Unknown endpoint: {path}"))
+}
+
+async fn serve(State(server): State<Arc<Server>>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let locale = parts.uri.path().starts_with("/locales/");
+    let origin = if parts.headers.contains_key(header::ORIGIN) {
+        single(&parts.headers, "origin").unwrap_or("null")
+    } else {
+        ""
+    };
+    let allowed = server
+        .policy
+        .allows(origin)
+        .then(|| parts.headers[header::ORIGIN].clone());
+    let mut response = match server.policy.authorize(&parts, origin) {
+        Err(message) => error(StatusCode::FORBIDDEN, message),
+        Ok(()) if parts.method == Method::OPTIONS => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) if parts.method == Method::GET && parts.uri.path() == "/api/health" => {
+            respond(StatusCode::OK, json!({"ok":true,"version":VERSION}))
+        }
+        Ok(()) => dispatch(server, parts, body).await,
+    };
+    let status = response.status();
+    let headers = response.headers_mut();
+    // トークンを含むダッシュボードとサンドボックス化したフレームは CORS の対象外。
+    if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
+        cors(headers, allowed);
+    }
+    if status != StatusCode::NO_CONTENT {
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        if !locale || !status.is_success() {
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
+    }
+    response
+}
+
+async fn dispatch(server: Arc<Server>, parts: Parts, body: Body) -> Response {
+    // ヘルスチェックは待たせず、同期処理と本文の同時展開数を制限する。
+    let Ok(worker) = server.workers.clone().acquire_owned().await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Server shutting down");
+    };
+    let payload = if parts.method == Method::POST {
+        if parts.uri.path() != "/api/config" {
+            return unknown_endpoint(parts.uri.path());
+        }
+        let length = single(&parts.headers, "content-length").and_then(|v| v.parse::<u64>().ok());
+        if let Some(length) = length.filter(|&n| n > MAX_BODY as u64) {
+            return error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("Request body too large ({length} bytes > {MAX_BODY} bytes)"),
+            );
+        }
+        match tokio::time::timeout(Duration::from_secs(15), to_bytes(body, MAX_BODY)).await {
+            Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "Request timeout"),
+            Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+            Ok(Ok(bytes)) => Some(bytes),
+        }
+    } else if parts.method == Method::GET {
+        None
+    } else {
+        return error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    };
+    match tokio::task::spawn_blocking(move || {
+        let _worker = worker;
+        handle(&server, parts, payload.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(response)) => response,
+        Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Request failed"),
+    }
+}
+
+fn connection_view(query: Option<&str>) -> bool {
+    form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .filter(|(k, v)| k == "view" && !v.is_empty())
+        .map(|(_, v)| v)
+        .eq(["connection"])
+}
+
+fn handle(server: &Server, parts: Parts, payload: Option<&[u8]>) -> anyhow::Result<Response> {
+    let mut patch = match payload {
+        None => None,
+        Some([]) => Some(json!({})),
+        Some(bytes) => match serde_json::from_slice::<Value>(bytes) {
+            Ok(v) if v.is_object() => Some(v),
+            Ok(_) => return Ok(error(StatusCode::BAD_REQUEST, "Expected a JSON object")),
+            Err(e) => return Ok(error(StatusCode::BAD_REQUEST, e)),
+        },
+    };
+    let path = parts.uri.path();
+    // 保存先を参照しない静的ファイルの読み込みでは台帳や SQLite を開き直さない。
+    if payload.is_none() && !path.starts_with("/api/") && !parts.headers.contains_key(LIBRARY) {
+        return assets::get(
+            &server.extension,
+            path,
+            &server.policy.token,
+            &server.policy.frame_policy,
+        );
+    }
+    let mut ctx = server
+        .app
+        .lock()
+        .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+    if let Err(e) = ctx.snapshot() {
+        let offline = ctx.managed
+            && ctx.library_id.is_none()
+            && payload.is_none()
+            && matches!(path, "/api/config" | "/api/session");
+        if path.starts_with("/api/") && !offline {
+            return Ok(respond(
+                StatusCode::CONFLICT,
+                json!({"code":"target_mismatch", "error":e.to_string()}),
+            ));
+        }
+    }
+    if path == "/api/session" {
+        return Ok(respond(
+            StatusCode::OK,
+            json!({"token":server.policy.token}),
+        ));
+    }
+    let shown = single(&parts.headers, LIBRARY);
+    let requested = patch
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|m| m.remove("libraryId"));
+    if (parts.headers.contains_key(LIBRARY)
+        && (shown.is_none() || shown != ctx.library_id.as_deref()))
+        || requested.is_some_and(|id| {
+            !id.is_null() && (id.as_str().is_none() || id.as_str() != ctx.library_id.as_deref())
+        })
+    {
+        return Ok(respond(
+            StatusCode::CONFLICT,
+            json!({
+                "code":"library_changed", "error":"ライブラリが変更されました。画面を再読み込みしてください"
+            }),
+        ));
+    }
+    let value = match path {
+        "/api/config" => {
+            if let Some(patch) = patch {
+                match ctx.update_config(patch) {
+                    Ok(config) => config,
+                    Err(e) => {
+                        let status = match e.downcast_ref::<std::io::Error>() {
+                            Some(io) if io.kind() == std::io::ErrorKind::NotFound => {
+                                StatusCode::NOT_FOUND
+                            }
+                            Some(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                            None if e.is::<rusqlite::Error>()
+                                || e.is::<tempfile::PersistError>() =>
+                            {
+                                StatusCode::INTERNAL_SERVER_ERROR
+                            }
+                            None => StatusCode::BAD_REQUEST,
+                        };
+                        return Ok(error(status, e));
+                    }
+                }
+            } else if connection_view(parts.uri.query()) {
+                ctx.connection_config()
+            } else {
+                ctx.public_config()?
+            }
+        }
+        "/api/stats" => ctx.stats()?,
+        _ => {
+            drop(ctx);
+            return assets::get(
+                &server.extension,
+                path,
+                &server.policy.token,
+                &server.policy.frame_policy,
+            );
+        }
+    };
+    Ok(respond(StatusCode::OK, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(host: &str, path: &str) -> Parts {
+        Request::builder()
+            .uri(path)
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap()
+            .into_parts()
+            .0
+    }
+
+    #[test]
+    fn host_is_loopback_and_api_requires_the_exact_token() {
+        let policy = Policy::new(&json!({"api_token":"secret"}), 18321, false);
+        for host in ["LOCALHOST:18321", "127.0.0.1", "[::1]:18321"] {
+            let mut req = parts(host, "/api/stats");
+            assert!(policy.authorize(&req, "").is_err());
+            req.headers.insert(TOKEN, HeaderValue::from_static("secre"));
+            assert!(policy.authorize(&req, "").is_err());
+            req.headers
+                .insert(TOKEN, HeaderValue::from_static("secret"));
+            assert!(policy.authorize(&req, "").is_ok());
+            assert!(policy.authorize(&req, "null").is_err());
+        }
+        for host in ["localhost.example", "localhost@evil.test", "[::2]"] {
+            assert!(policy.authorize(&parts(host, "/api/health"), "").is_err());
+        }
+    }
+
+    #[test]
+    fn session_and_frame_only_trust_app_origins() {
+        let cfg = json!({"allowed_origins":["https://example.org"]});
+        let req = parts("localhost", "/api/session");
+        let dev_origin = "http://localhost:1420";
+        for dev in [true, false] {
+            let policy = Policy::new(&cfg, 5000, dev);
+            assert_eq!(policy.frame_policy.contains(dev_origin), dev);
+            assert_eq!(policy.authorize(&req, dev_origin).is_ok(), dev);
+            assert!(policy.authorize(&req, "tauri://localhost").is_ok());
+            for origin in [
+                "http://localhost:5000",
+                "https://example.org",
+                "chrome-extension://test",
+            ] {
+                assert!(policy.allows(origin));
+                assert!(policy.authorize(&req, origin).is_err());
+                assert!(!policy.frame_policy.contains(origin));
+            }
+        }
+        let test = Policy::new(&json!({"port":18322}), 5000, true);
+        assert_eq!(test.frame_policy, "frame-ancestors 'self'");
+        assert!(test.allows("http://localhost:5000"));
+        for origin in [
+            "http://localhost:18322",
+            "tauri://localhost",
+            dev_origin,
+            "moz-extension://test",
+        ] {
+            assert!(!test.allows(origin));
+            assert!(test.authorize(&req, origin).is_err());
+        }
+    }
+
+    #[test]
+    fn connection_view_requires_a_single_nonempty_parameter() {
+        assert!(connection_view(Some("view=&view=%63onnection")));
+        assert!(!connection_view(Some("view=connection&view=full")));
+        assert!(!connection_view(None));
+    }
+}

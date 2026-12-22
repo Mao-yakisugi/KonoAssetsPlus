@@ -1,0 +1,126 @@
+//! 本体のメタデータは読み取り専用。欠けているファイルやディレクトリは作成しない。
+use crate::protection::{library_lock, validate_header};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{fs, io::ErrorKind, path::Path};
+
+pub const ASSET_TYPE_FILES: [(&str, &str); 4] = [
+    ("Avatar", "avatars.json"),
+    ("AvatarWearable", "avatarWearables.json"),
+    ("WorldObject", "worldObjects.json"),
+    ("OtherAsset", "otherAssets.json"),
+];
+
+pub fn list_all_assets(root: &Path) -> Result<Vec<Value>> {
+    let mut assets = Vec::new();
+    visit_assets(root, |kind, mut asset| {
+        asset["assetType"] = Value::from(kind);
+        assets.push(asset);
+    })?;
+    Ok(assets)
+}
+
+/// 集計だけを行う場合は、ファイルをまたいでメタデータを保持しない。
+pub(crate) fn visit_assets(root: &Path, mut visit: impl FnMut(&str, Value)) -> Result<()> {
+    let lock = library_lock(root)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    for (kind, filename) in ASSET_TYPE_FILES {
+        let bytes = match fs::read(root.join("metadata").join(filename)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            result => result.with_context(|| format!("読み込めません {filename}"))?,
+        };
+        let mut raw: Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("JSON が不正です {filename}"))?;
+        validate_header(&raw, filename)?;
+        for asset in raw["data"].as_array_mut().unwrap().drain(..) {
+            ensure!(asset.is_object(), "レコードが不正です {filename}");
+            visit(kind, asset);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn is_konoasset_running() -> Option<bool> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    const NAMES: [&str; 5] = [
+        "konoasset.exe",
+        "konoasset+plus.exe",
+        "konoassets+plus.exe",
+        "konoassets-plus.exe",
+        "konoasset-plus.exe",
+    ];
+    // SAFETY: 有効なスナップショットのみを OwnedHandle に渡し、列挙中は保持する。
+    // Win32 の仕様に従い構造体サイズを設定し、名前の読み取りは配列内に限る。
+    unsafe {
+        let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let snapshot = OwnedHandle::from_raw_handle(handle);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot.as_raw_handle(), &mut entry) == 0 {
+            return None;
+        }
+        let mut system = false;
+        loop {
+            system |= entry.th32ProcessID == 4;
+            let end = entry.szExeFile.iter().position(|&c| c == 0)?;
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            if NAMES.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+                return Some(true);
+            }
+            if Process32NextW(snapshot.as_raw_handle(), &mut entry) == 0 {
+                return (GetLastError() == ERROR_NO_MORE_FILES && system).then_some(false);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_konoasset_running() -> Option<bool> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn read_only_with_unknown_fields_and_missing_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let metadata = dir.path().join("metadata");
+        assert!(list_all_assets(dir.path())?.is_empty());
+        assert!(!metadata.exists());
+        fs::create_dir(&metadata)?;
+        let bytes = br#"{"version":3,"data":[{"assetType":"ignored","extra":{"x":1}}]}"#;
+        for (_, name) in ASSET_TYPE_FILES {
+            fs::write(metadata.join(name), bytes)?;
+        }
+        let assets = list_all_assets(dir.path())?;
+        assert_eq!(assets.len(), 4);
+        for (asset, (kind, name)) in assets.iter().zip(ASSET_TYPE_FILES) {
+            assert_eq!(*asset, json!({"assetType":kind,"extra":{"x":1}}));
+            assert_eq!(fs::read(metadata.join(name))?, bytes);
+        }
+        for bad in [
+            json!({"version":4,"data":[]}),
+            json!({"version":3,"data":[null]}),
+        ] {
+            fs::write(metadata.join("avatars.json"), bad.to_string())?;
+            assert!(list_all_assets(dir.path()).is_err());
+        }
+        Ok(())
+    }
+}
