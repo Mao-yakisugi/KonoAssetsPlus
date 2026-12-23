@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
@@ -55,27 +56,32 @@ sys.addaudithook(offline)
 
 
 def request(port, path, headers=None, data=None):
-    conn = HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        body = None if data is None else json.dumps(data).encode()
-        method = "OPTIONS" if data == "OPTIONS" else "POST" if body is not None else "GET"
-        conn.request(method, path, None if method == "OPTIONS" else body, headers or {})
-        response = conn.getresponse()
-        content = response.read()
-        if response.status != 204:
-            assert int(response.getheader("Content-Length")) == len(content), path
-        fields = {k.lower(): v for k, v in response.getheaders() if k.lower() in HEADERS}
-        if fields.get("content-type", "").startswith("application/json"):
-            content = json.loads(content)
-        if path == "/plugin-frame":
-            nonce = re.search(rb'nonce="([a-zA-Z0-9_-]{32})"', content)[1]
-            policy = fields["content-security-policy"]
-            assert "'nonce-" + nonce.decode() + "'" in policy
-            fields["content-security-policy"] = policy.replace(nonce.decode(), "nonce")
-            content = content.replace(nonce, b"nonce")
-        return response.status, fields, content
-    finally:
-        conn.close()
+    body = None if data is None else json.dumps(data).encode()
+    method = "OPTIONS" if data == "OPTIONS" else "POST" if body is not None else "GET"
+    for attempt in range(3):
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(method, path, None if method == "OPTIONS" else body, headers or {})
+            response = conn.getresponse()
+            content = response.read()
+            if response.status != 204:
+                assert int(response.getheader("Content-Length")) == len(content), path
+            fields = {k.lower(): v for k, v in response.getheaders() if k.lower() in HEADERS}
+            if fields.get("content-type", "").startswith("application/json"):
+                content = json.loads(content)
+            if path == "/plugin-frame":
+                nonce = re.search(rb'nonce="([a-zA-Z0-9_-]{32})"', content)[1]
+                policy = fields["content-security-policy"]
+                assert "'nonce-" + nonce.decode() + "'" in policy
+                fields["content-security-policy"] = policy.replace(nonce.decode(), "nonce")
+                content = content.replace(nonce, b"nonce")
+            return response.status, fields, content
+        except ConnectionAbortedError:
+            if attempt == 2 or method != "POST":
+                raise
+            time.sleep(0.05)
+        finally:
+            conn.close()
 
 
 def command(path):
@@ -374,7 +380,7 @@ with TemporaryDirectory() as tmp:
     elif CASE in {"booth", "desktop", "downloads"}:
         from importlib import import_module
         import_module(CASE).compare(root, running, request)
-    elif CASE in {"assets", "boxes", "storage", "migration", "guards"}:
+    elif CASE in {"assets", "boxes", "storage", "migration", "guards", "plugins", "native", "mcp", "hub"}:
         from paired import paired
         from importlib import import_module
         with paired(root, running, request) as api:

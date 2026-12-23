@@ -32,12 +32,12 @@ fn isolated(cfg: &Value) -> bool {
         || (cfg!(debug_assertions) && env::var_os("KAP_TEST_WEB_FIXTURES").is_some())
 }
 
-fn simulated(cfg: &Value) -> bool {
+pub(crate) fn simulated(cfg: &Value) -> bool {
     isolated(cfg) || env::var("KONOASSET_DISABLE_OS_OPEN").as_deref() == Ok("1")
 }
 
 // 引数には検証済みの絶対パスまたはガイドの固定URLだけを渡す。
-fn open(target: &OsStr) -> Result<()> {
+pub(crate) fn open(target: &OsStr) -> Result<()> {
     #[cfg(windows)]
     let opener = PathBuf::from(
         env::var_os("SystemRoot").ok_or_else(|| anyhow::anyhow!("SystemRoot 未設定"))?,

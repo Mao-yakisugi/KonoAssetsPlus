@@ -63,7 +63,7 @@ impl Filter {
             ))
     }
 }
-pub(super) struct Library {
+pub(crate) struct Library {
     pub boxes: Vec<Value>,
     pub assets: Vec<Value>,
     pub hidden: BTreeSet<String>,
@@ -77,7 +77,7 @@ impl Library {
         Self::from_assets(ctx, assets::box_assets(ctx)?)
     }
 
-    pub(super) fn from_assets(ctx: &Context, assets: Vec<Value>) -> Result<Self> {
+    pub(crate) fn from_assets(ctx: &Context, assets: Vec<Value>) -> Result<Self> {
         let db = ctx.conn()?;
         let boxes = storage::list_boxes(db)?;
         let hidden: BTreeSet<_> = boxes

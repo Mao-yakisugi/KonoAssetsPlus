@@ -60,7 +60,7 @@ pub(super) fn suggested(name: &str, groups: &[Value]) -> Vec<String> {
     out
 }
 
-pub(super) fn compatible(all: Vec<Value>, id: &str, include: bool) -> Option<Value> {
+pub(crate) fn compatible(all: Vec<Value>, id: &str, include: bool) -> Option<Value> {
     let target = all.iter().find(|a| a["id"] == id)?;
     let saved = target["extra"]["avatar_compat_tags"].clone();
     let suggested = Value::from(values(&target["suggestedCompatTags"]).to_vec());

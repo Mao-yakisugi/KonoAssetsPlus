@@ -1,0 +1,410 @@
+use super::*;
+use std::io::{Cursor, Read};
+
+const MAX_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_FILES: usize = 200;
+
+fn reject(path: &Path, native: bool) -> Result<()> {
+    let suffix = ext(path);
+    ensure!(
+        !(matches!(
+            suffix.as_str(),
+            "pyw"
+                | "pyc"
+                | "bat"
+                | "cmd"
+                | "ps1"
+                | "vbs"
+                | "sh"
+                | "dll"
+                | "so"
+                | "dylib"
+                | "msi"
+                | "scr"
+                | "com"
+        ) || !native && matches!(suffix.as_str(), "py" | "exe")),
+        "Executable file not allowed in plugin: {}",
+        filename(path)
+    );
+    if native {
+        executable(path)?;
+    }
+    Ok(())
+}
+
+struct Stage {
+    root: tempfile::TempDir,
+    count: usize,
+    total: u64,
+    allow: bool,
+}
+
+impl Stage {
+    fn add(&mut self, name: &str, reader: impl Read) -> Result<()> {
+        let normalized = name.replace('\\', "/");
+        let rel = relative(&normalized)?;
+        if rel
+            .split('/')
+            .any(|p| matches!(p, "__pycache__" | "__MACOSX"))
+        {
+            return Ok(());
+        }
+        let path = self.root.path().join(rel);
+        reject(&path, self.allow)?;
+        self.count += 1;
+        ensure!(
+            self.count <= MAX_FILES,
+            "Plugin exceeds max file count (200)"
+        );
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut dest = fs::File::create_new(&path)?;
+        self.total += std::io::copy(&mut reader.take(MAX_BYTES - self.total + 1), &mut dest)?;
+        ensure!(
+            self.total <= MAX_BYTES,
+            "Plugin exceeds max unpacked size (26214400 bytes)"
+        );
+        Ok(())
+    }
+
+    fn zip(&mut self, body: &Value) -> Result<()> {
+        let encoded = text(&body["zipBase64"]);
+        ensure!(!encoded.is_empty(), "zipBase64 is required");
+        let bytes = BASE64.decode(encoded)?;
+        ensure!(!bytes.is_empty(), "ZIP payload is empty");
+        ensure!(
+            bytes.len() <= 10 * MIB,
+            "ZIP exceeds maximum allowed size (10485760 bytes)"
+        );
+        let mut archive =
+            zip::ZipArchive::new(Cursor::new(bytes)).context("Invalid ZIP archive")?;
+        ensure!(
+            archive.len() <= MAX_FILES,
+            "ZIP exceeds max file count (200)"
+        );
+        let mut declared = 0;
+        for i in 0..archive.len() {
+            let file = archive.by_index(i)?;
+            ensure!(
+                !file.is_symlink(),
+                "Symlink entry not allowed in ZIP: {}",
+                file.name()
+            );
+            if file.is_dir() {
+                relative(file.name().replace('\\', "/").trim_end_matches('/'))?;
+                continue;
+            }
+            ensure!(
+                file.size() <= MAX_BYTES - declared,
+                "ZIP exceeds max unpacked size (26214400 bytes)"
+            );
+            declared += file.size();
+            let name = file.name().to_owned();
+            self.add(&name, file)?;
+        }
+        Ok(())
+    }
+
+    fn folder(&mut self, body: &Value) -> Result<()> {
+        let name = text(&body["folderPath"]);
+        ensure!(!name.is_empty(), "folderPath is required");
+        let path = Path::new(name);
+        if !path.is_dir() {
+            return Err(missing(format!("Source folder not found: {name}")));
+        }
+        let src = crate::resolve(path)?;
+        ensure!(
+            !self.root.path().starts_with(src),
+            "Cannot stage a parent of the temporary directory"
+        );
+        walk(path, |rel, p| {
+            if !hidden(rel) {
+                self.add(rel, fs::File::open(p)?)?;
+                fs::set_permissions(self.root.path().join(rel), p.metadata()?.permissions())?;
+            }
+            Ok(())
+        })
+    }
+
+    fn files(&mut self, body: &Value) -> Result<()> {
+        let files = body["files"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .context("No files provided")?;
+        ensure!(files.len() <= MAX_FILES, "Too many files (max 200)");
+        for e in files {
+            ensure!(e.is_object(), "Invalid file entry");
+            let name = text(&e["path"]);
+            if let Some(b64) = e["contentBase64"].as_str() {
+                let data = BASE64
+                    .decode(b64)
+                    .with_context(|| format!("Invalid base64 for {name}"))?;
+                self.add(name, &data[..])?;
+            } else {
+                let s = e["text"]
+                    .as_str()
+                    .with_context(|| format!("Missing content for {name}"))?;
+                self.add(name, s.as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn locate(&self) -> Result<PathBuf> {
+        let root = self.root.path();
+        if root.join("manifest.json").is_file() {
+            return Ok(root.to_owned());
+        }
+        let mut entries = fs::read_dir(root)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| !hidden(filename(p)));
+        if let Some(p) = entries.next()
+            && entries.next().is_none()
+            && p.join("manifest.json").is_file()
+        {
+            return Ok(p);
+        }
+        bail!("manifest.json not found at root or single top-level folder")
+    }
+}
+
+pub(super) fn upload(dir: &Path, method: &str, body: &Value, allow: bool) -> Result<Value> {
+    let mut stage = Stage {
+        root: tempfile::Builder::new()
+            .prefix(&format!("kap_{method}_stage_"))
+            .tempdir()?,
+        count: 0,
+        total: 0,
+        allow,
+    };
+    match method {
+        "folder" => stage.folder(body)?,
+        "files" => stage.files(body)?,
+        "zip" => stage.zip(body)?,
+        _ => bail!("Unsupported installation method"),
+    }
+    commit(dir, &stage.locate()?, body["overwrite"] == true, allow)
+}
+
+fn summary(m: &Value) -> Value {
+    json!({"id":m["id"],"name":m["name"],"version":m["version"],"author":m["author"],
+        "homepage":m["homepage"],"sourceKind":m["sourceKind"],"permissions":m["permissions"]})
+}
+
+fn commit(dir: &Path, root: &Path, overwrite: bool, allow: bool) -> Result<Value> {
+    let (manifest, warnings) = parse(root)?;
+    let native = manifest["runtime"] == "native";
+    ensure!(
+        !native || allow,
+        "Native plugins require enabling 'Allow native plugins' in settings before installation"
+    );
+    let pid = text(&manifest["id"]);
+    let dest = dir.join(pid);
+    check_path(dir, &dest)?;
+    let existed = dest.exists();
+    if existed && !overwrite {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("Plugin '{pid}' is already installed"),
+        )
+        .into());
+    }
+    ensure!(!existed || dest.is_dir(), "Destination must be a directory");
+    let tmp = tempfile::Builder::new()
+        .prefix(".install_")
+        .tempdir_in(dir)?;
+    let new = tmp.path().join(pid);
+    let backup = tmp.path().join("backup-dir.old");
+    fs::create_dir(&new)?;
+    let mut count = 0;
+    let mut bytes = 0;
+    walk(root, |rel, p| {
+        relative(rel)?;
+        reject(p, native)?;
+        let suffix = ext(p);
+        let copy = media::mime(&suffix).is_some()
+            || matches!(suffix.as_str(), "md" | "txt")
+            || native && matches!(suffix.as_str(), "py" | "exe" | "mjs" | "cjs");
+        if hidden(rel) || !copy {
+            return Ok(());
+        }
+        count += 1;
+        ensure!(count <= MAX_FILES, "Plugin exceeds max file count (200)");
+        ensure!(
+            p.metadata()?.len() <= MAX_BYTES - bytes,
+            "Plugin exceeds max unpacked size (26214400 bytes)"
+        );
+        let path = new.join(rel);
+        fs::create_dir_all(path.parent().unwrap())?;
+        bytes += fs::copy(p, path)?;
+        ensure!(
+            bytes <= MAX_BYTES,
+            "Plugin exceeds max unpacked size (26214400 bytes)"
+        );
+        Ok(())
+    })?;
+    ensure!(
+        parse(&new)?.0 == manifest,
+        "Manifest changed during installation"
+    );
+    let digest = hash(&new)?;
+    let mut data = state(dir)?;
+    let item = entry(&mut data, pid);
+    if !existed || native || item.get("trust").is_some() {
+        *item = json!({"enabled":false,"storage":item["storage"]});
+        if existed && native {
+            item["trust"] = json!({"runtime":"native","approved":false});
+        }
+    }
+    let enabled = item["enabled"] == true;
+    if existed {
+        fs::rename(&dest, &backup)?;
+    }
+    let outcome = (|| -> Result<()> {
+        fs::rename(&new, &dest)?;
+        if let Err(e) = save(dir, &data) {
+            fs::rename(&dest, &new)?;
+            return Err(e);
+        }
+        Ok(())
+    })();
+    if let Err(e) = outcome {
+        if existed && let Err(restore) = fs::rename(&backup, &dest) {
+            let kept = tmp.keep();
+            bail!(
+                "Rollback failed: {restore}. Backup retained at {}",
+                kept.display()
+            );
+        }
+        return Err(e);
+    }
+    let mut result = summary(&manifest);
+    let fields = json!({"ok":true,"runtime":manifest["runtime"],"provenance":provenance(&manifest,false),
+        "enabled":enabled,"overwritten":existed,"contentHash":digest,"warnings":warnings});
+    result
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    Ok(result)
+}
+
+fn pack(root: &Path) -> Result<(PathBuf, Value)> {
+    let mut dir = root.to_owned();
+    check_path(root, root).context("Invalid bundled plugin directory")?;
+    let nested = root.join("bundled_plugins");
+    if !dir.join("pack.json").is_file()
+        && check_path(root, &nested).is_ok()
+        && nested.join("pack.json").is_file()
+    {
+        dir = nested;
+    }
+    let file = dir.join("pack.json");
+    check_path(&dir, &file).context("Invalid bundled plugin index")?;
+    let meta=fs::read(file).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).filter(Value::is_object)
+        .unwrap_or_else(||json!({"description":"本家 KonoAsset のアップデート互換性を保ったまま便利機能を追加できる公式同梱プラグイン集です。"}));
+    Ok((dir, meta))
+}
+
+pub(super) fn official(bundled: Option<&Path>) -> BTreeMap<String, String> {
+    let Some((dir, _)) = bundled.and_then(|root| pack(root).ok()) else {
+        return BTreeMap::new();
+    };
+    dirs(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|path| {
+            let (m, _) = parse(&path).ok()?;
+            Some((text(&m["id"]).to_owned(), hash(&path).ok()?))
+        })
+        .collect()
+}
+
+pub(super) fn bundled_list(dir: &Path, bundled: &Path) -> Result<Value> {
+    let (root, meta) = pack(bundled)?;
+    let data = state(dir)?;
+    let installed = dirs(dir)?
+        .into_iter()
+        .filter_map(|p| parse(&p).ok())
+        .map(|(m, _)| (text(&m["id"]).to_owned(), m))
+        .collect::<BTreeMap<_, _>>();
+    let mut items = vec![];
+    for p in dirs(&root)? {
+        let Ok((m, warnings)) = parse(&p) else {
+            continue;
+        };
+        let pid = text(&m["id"]);
+        let extra = &meta["plugins"][pid];
+        let inst = installed.get(pid);
+        let version = inst.map(|v| text(&v["version"])).unwrap_or_default();
+        let mut item = summary(&m);
+        let fields = json!({"description":m["description"],"permissionDetails":details(&m),
+            "category":default(&extra["category"],"utility"),"defaultEnabled":extra["defaultEnabled"].as_bool().unwrap_or(true),
+            "installed":inst.is_some(),"installedVersion":version,"updateAvailable":inst.is_some()&&version!=m["version"],
+            "enabled":inst.is_some()&&data[pid]["enabled"]==true,"storageInfo":info(&data[pid]["storage"]),"warnings":warnings});
+        item.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        items.push(item);
+    }
+    Ok(
+        json!({"packId":default(&meta["packId"],"konoasset-plus-official-pack"),"name":default(&meta["name"],"公式プラグインまとめセット"),
+        "version":default(&meta["version"],"1.0.0"),"description":text(&meta["description"]),"bundledDir":root,
+        "items":items,"installedCount":items.iter().filter(|v|v["installed"]==true).count(),"totalCount":items.len()}),
+    )
+}
+
+pub(super) fn bundled_install(dir: &Path, bundled: &Path, body: &Value) -> Result<Value> {
+    let (root, meta) = pack(bundled)?;
+    if !root.is_dir() {
+        return Err(missing(format!(
+            "Bundled plugins directory not found: {}",
+            root.display()
+        )));
+    }
+    let mut available = BTreeMap::new();
+    for p in dirs(&root)? {
+        if !p.join("manifest.json").is_file() {
+            continue;
+        }
+        let (m, _) = parse(&p)?;
+        let pid = text(&m["id"]);
+        ensure!(
+            available.insert(pid.to_owned(), p).is_none(),
+            "Duplicate bundled plugin ID: {pid}"
+        );
+    }
+    let ids = if body["pluginIds"].is_null() {
+        available.keys().map(String::as_str).collect::<Vec<_>>()
+    } else {
+        body["pluginIds"]
+            .as_array()
+            .context("pluginIds must be an array")?
+            .iter()
+            .map(|v| id(text(v)))
+            .collect::<Result<Vec<_>>>()?
+    };
+    let mut installed = vec![];
+    let mut skipped = vec![];
+    for pid in ids {
+        let path = available
+            .get(pid)
+            .ok_or_else(|| missing(format!("Bundled plugin not found: {pid}")))?;
+        let mut item = match commit(dir, path, body["overwrite"] != false, false) {
+            Ok(item) => item,
+            Err(e) if is_conflict(&e) => {
+                skipped.push(pid);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if body["enable"]
+            .as_bool()
+            .unwrap_or(meta["plugins"][pid]["defaultEnabled"] != false)
+        {
+            enable(dir, pid, true, false)?;
+            item["enabled"] = json!(true);
+        }
+        installed.push(item);
+    }
+    Ok(json!({"ok":true,"installed":installed,"installedCount":installed.len(),"skipped":skipped}))
+}

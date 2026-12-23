@@ -1,6 +1,6 @@
-# KonoAsset-Bridge　Phase 3
+# KonoAsset-Bridge　Phase 4A
 
-Windows x64 用の検証版です。既存の Python 版と起動先を分けています。Tauri は実行ファイルを優先するため、`KonoAsset-Ext` 直下への配置は保留しています。通常起動と NSIS の配布内容は従来どおりです。
+Windows x64 用の検証版です。既存の Python 版と起動先を分けています。Tauri は実行ファイルを優先するため、`KonoAsset-Ext` 直下への配置は Phase 4B まで保留しています。通常起動と NSIS の配布内容は従来どおりです。
 
 ## 起動と終了
 
@@ -11,6 +11,8 @@ Windows x64 用の検証版です。既存の Python 版と起動先を分けて
 ```
 
 - 既定の設定先は実行ファイル横の `plugin_data/config.json`、通常の待受先は `127.0.0.1:18321` です。`--config` で変更できます。別プロセスと併用するときは設定パス、プラグイン保存先、ポートを分けてください。Windows では Python 版と同じ設定パスの多重起動を拒否します。
+- `--open` を指定すると待受開始後に既定ブラウザーでダッシュボード（`http://127.0.0.1:<port>/`）を開きます（`--mcp-stdio` 指定時や `KONOASSET_DISABLE_OS_OPEN=1` 時は無効）。
+- `--mcp-stdio` を指定すると、標準入出力の改行区切り JSON-RPC 2.0 を `KAP_MCP_URL`（ローカルループバック限定）へ転送する MCP stdio ブリッジとして単体動作します（Python 不要）。
 - 手動起動は Ctrl+C で終了します。親がパイプを保持する場合は `--parent-stdin` を指定し、終了時にパイプを閉じます。`--no-watch` を省略すると、フォルダー監視、本体の終了検出、グローバルホットキーが有効になります。指定すると手動スキャンなどの HTTP API のみ利用できます。
 - `KAP_DEV_SERVER=1` のときだけ通常環境で開発用の `http://localhost:1420` を許可します。テスト用の 18322 は保存先検証と接続元の制限が独立しています。
 - 既存設定を指定すると、認証移行、SQLite の初期化、所有者や識別台帳の更新が発生します。商品登録と取り込みはメタデータを更新するため、検証には一時データを使います。下記の互換試験は設定・保存先を自動で隔離します。
@@ -72,6 +74,31 @@ Windows x64 用の検証版です。既存の Python 版と起動先を分けて
 - Windows のホットキーは設定変更時に再登録し、終了時に解除します。18322 では登録や Unity 起動を行いません。拡張フォルダーとガイドを開く操作はローカル UI に制限します。`KONOASSET_DISABLE_OS_OPEN=1` で OS の起動操作を抑止できます。
 - 検証用 EXE は隣に `extension` がなければ `rust-bridge` の一つ上の `extension` を参照します。拡張の導入には実際の `manifest.json`、`/extension-setup-guide.html` の配信には既存のガイドファイルが必要です。
 
+## Phase 4A で追加したプラグイン基盤・MCP・外部 REST API v1
+
+### プラグイン管理（`/api/plugins` 配下・本体トークン認証）
+
+| 対象 | GET | POST |
+| --- | --- | --- |
+| 一覧・同梱・再検証 | `/api/plugins`、`/api/plugins/bundled`、`/api/plugins/orphaned-storage` | `/api/plugins/bundled/install`、`/api/plugins/rescan`、`/api/plugins/open-folder`、`/api/plugins/native-policy` |
+| 導入（3 経路） | — | `/api/plugins/install/zip`（16 MiB 上限）、`/api/plugins/install/folder`、`/api/plugins/install/files`（16 MiB 上限） |
+| 個別操作・ネイティブ | `/api/plugins/{id}/logs` | `/api/plugins/{id}/toggle`、`/api/plugins/{id}/approve`、`/api/plugins/{id}/revoke`、`/api/plugins/{id}/stop`、`/api/plugins/{id}/uninstall`、`/api/plugins/{id}/purge-storage`、`/api/plugins/{id}/open-folder` |
+| 保存領域・配信 | `/api/plugins/{id}/storage`、`/api/plugins/{id}/files/{relpath}`、`/api/plugins/{id}/media`、`/api/plugins/{id}/media/{slot}`（Range 206 対応） | `/api/plugins/{id}/storage`（256 KB 上限）、`/api/plugins/{id}/media/{slot}`（JSON Base64 / 生バイナリ＋`X-Filename`）、`/api/plugins/{id}/media/{slot}/delete` |
+
+- ZIP 導入は ZipSlip、シンボリックリンク、展開サイズ上限超過（実展開量を含む）、ファイル数上限超過、破損アーカイブを拒否します。
+- ネイティブプラグインは 3 重ガード（全体スイッチ `allow_native_plugins` ＋ SHA-256 承認ハッシュ照合 ＋ 個別有効化）と `shell=False`・環境変数ホワイトリスト・Windows Job Object（親終了時の子プロセス自動停止）・200 行ログリングバッファ・サーキットブレーカーで管理します。改ざん検出時は稼働中プロセスを即停止します。
+- 本体バイナリは Python 不要ですが、Python 製ネイティブプラグイン（`runner: "python"`）利用時のみ `PATH` から `py -3` / `python` / `python3` を自動検出し、未導入時は導入案内エラーを返します。
+
+### MCP ハブ ＆ 外部 REST API v1
+
+| 区分 | GET | POST |
+| --- | --- | --- |
+| 管理 API（本体トークン） | `/api/mcp/status`、`/api/mcp/openapi`、`/api/mcp/audit?limit=50` | `/api/mcp/config`、`/api/mcp/audit/clear`、`/api/mcp/kill-switch`、`/api/mcp/r18`、`/api/mcp/local-token`、`/api/mcp/token/rotate` |
+| 外部公開（Bearer 認証・既定 OFF） | `/api/v1/status`、`/api/v1/assets`、`/api/v1/assets/{id}`、`/api/v1/assets/{id}/compatible`、`/api/v1/boxes`、`/api/v1/outfits`、`/api/v1/outfits/{id}/credits`、`/api/v1/stats` | `/mcp`（JSON-RPC 2.0：標準ツール＋`plugin.<id>.*`）、`/api/v1/downloads/import`（`mcp_allow_write=true` 必須） |
+
+- `mcp_enabled` / `rest_api_enabled` / `mcp_allow_write` / `allow_native_plugins` / `mcp_local_full_token_enabled` / `mcp_r18_allow_persistent` はすべて既定 `false` です。Bearer 認証は定数時間比較で行い、Safe モード時は R-18・AI 非表示ボックス・ローカルパス・内部ファイル名を完全に除外します。
+- クライアントスニペットの `stdioBridge` は実行中の `KonoAsset-Bridge.exe --mcp-stdio` を優先出力します。
+
 ## ビルドと検証
 
 Rust 安定版、MSVC の C++ ビルドツールと Windows SDK を使います。既存実装を呼ぶ結合テストには Python 3.12 が必要です。実行時には Python と SQLite の別途インストールは不要です。
@@ -92,6 +119,8 @@ Phase 2 では `tests/paired.py` が Python と Rust に独立した一時ライ
 
 Phase 3 の `tests/booth.py`、`tests/downloads.py`、`tests/desktop.py` は、ローカルの応答データと一時 DB を使います。外部サイトへの実通信、実際の Unity の起動や画面切替は行いません。通常の比較に加え、テストハーネスだけに組み込む停止状態の模擬サーバーで登録・復旧・親の終了時の反映を確認します。実行用 EXE に本体の稼働判定を無効にする設定はありません。
 
-## Phase 4 以降への引き継ぎ
+Phase 4A の `tests/plugins.py`、`tests/native.py`、`tests/mcp.py`、`tests/hub.py` は、独立した一時ライブラリと一時プラグイン領域で同梱導入・不正 ZIP 防御・Range 配信・ネイティブ 3 重ガード＆改ざん停止・MCP/REST v1 の Safe モード非露出・`--mcp-stdio` 転送を Python 版と対比検証します。
 
-プラグイン基盤（`/api/plugins/*`）、MCP（`/api/mcp/*`、stdio）、外部 REST（`/api/v1/*`）は Python 版で引き続き提供します。実サイト、Unity の前面切替、ブラウザ拡張、WebView の実機確認を経て、Tauri 起動先と NSIS 配布構成の変更を別途判断します。
+## Phase 4B への引き継ぎ
+
+バックエンド全 API（ローカル管理・BOOTH/VTYLE・監視/ダウンロード・Unity/ショートカット・プラグイン基盤・MCP/外部 REST v1・`--mcp-stdio`・`--open`）の Rust 移植が完了しました。Phase 4B で起動バッチの Rust 優先化、配布物（Add-on ZIP / Portable・NSIS）の `KonoAsset-Bridge.exe` 単体同梱（脱 Python 化）、既存 E2E 検証、および 5 言語ドキュメント更新を実施します。

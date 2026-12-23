@@ -1,0 +1,18 @@
+# KonoAsset+Plus 外部連携ガイド（MCP & REST API v1）
+- MCP Endpoint (Streamable HTTP / JSON-RPC 2.0): {endpoint_url}
+- REST API Base URL: {rest_base_url}
+- Auth Header: Authorization: Bearer <YOUR_BEARER_TOKEN>
+- 安全境界: 127.0.0.1 ローカル限定。実ファイル名・PSD等の中身・ローカルパスは常に非露出。
+  通常トークンでは R-18 ボックスおよび R-18 検知品は自動遮断されます。
+
+## 主な REST API エンドポイント
+- GET /status : 接続状態・allowWrite・allowSensitive 確認
+- GET /assets?query=...&category=...&tag=...&avatar=...&box=...&limit=50 : アセット検索
+- GET /assets/{assetId} : アセット詳細
+- GET /assets/{assetId}/compatible?includeManualFit=true : 対応アバター衣装検索
+- GET /boxes : ボックス一覧
+- GET /outfits : コーデ一覧 / GET /outfits/{outfitId}/credits : クレジット生成
+- GET /stats : ライブラリ統計
+- POST /downloads/import : ローカル完結ダウンロード自動登録（書き込み許可時のみ）
+
+この仕様に沿って、私の KonoAsset+Plus と連携するスクリプトまたはツールを作成してください。

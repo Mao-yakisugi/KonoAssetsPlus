@@ -19,6 +19,12 @@ struct Args {
     /// フォルダー監視、終了時の自動登録、グローバルホットキーを無効にします。
     #[arg(long)]
     no_watch: bool,
+    /// 待受開始時に既定のブラウザーを開きます。
+    #[arg(long)]
+    open: bool,
+    /// 標準入出力で MCP メッセージを中継します。
+    #[arg(long)]
+    mcp_stdio: bool,
     #[arg(long, hide = true)]
     parent_stdin: bool,
 }
@@ -64,6 +70,9 @@ async fn shutdown(parent: bool) {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    if args.mcp_stdio {
+        return konoasset_bridge::mcp_stdio();
+    }
     let exe = env::current_exe()?;
     let root = exe.parent().context("実行ファイルの場所が不明です")?;
     let path = args
@@ -102,6 +111,11 @@ async fn main() -> Result<()> {
         "KonoAsset-Ext Bridge v{} running at http://{addr}/",
         konoasset_bridge::VERSION
     );
+    if args.open
+        && let Err(e) = http::open_dashboard(addr.port())
+    {
+        eprintln!("ブラウザーを開けませんでした。{e}");
+    }
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(async {

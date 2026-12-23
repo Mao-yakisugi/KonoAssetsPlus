@@ -1,6 +1,6 @@
 //! ボックスとアセットの所属を管理し、リクエストごとに一括で確定する。
 mod codec;
-mod filter;
+pub(crate) mod filter;
 mod sharing;
 mod storage;
 #[cfg(test)]

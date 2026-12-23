@@ -13,6 +13,7 @@ use std::{
 };
 
 mod crawl;
+pub(crate) use crawl::external_metadata;
 pub(crate) use crawl::tags;
 mod record;
 mod register;

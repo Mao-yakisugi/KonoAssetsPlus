@@ -1,0 +1,235 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "KonoAsset+Plus External REST API",
+    "version": "",
+    "description": "ローカル限定（127.0.0.1）の KonoAsset+Plus 外部連携 REST API。Bearer 認証必須。ファイルパス・実ファイル名・PSD等の中身は常に非露出で保護されます。"
+  },
+  "servers": [
+    {
+      "url": "",
+      "description": "Local KonoAsset+Plus Bridge"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "MCP / REST API 用 Bearer トークン（標準またはローカルLLM用フルアクセス）"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/status": {
+      "get": {
+        "summary": "API稼働状態とトークンスコープを取得",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/assets": {
+      "get": {
+        "summary": "アセット検索・一覧取得",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "avatar",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "box",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matched asset list"
+          }
+        }
+      }
+    },
+    "/assets/{assetId}": {
+      "get": {
+        "summary": "アセット詳細取得（ファイル名・パス非露出）",
+        "parameters": [
+          {
+            "name": "assetId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Asset detail"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/assets/{assetId}/compatible": {
+      "get": {
+        "summary": "指定アバター対応アセット一覧取得",
+        "parameters": [
+          {
+            "name": "assetId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeManualFit",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Compatible assets"
+          }
+        }
+      }
+    },
+    "/boxes": {
+      "get": {
+        "summary": "ボックス一覧取得",
+        "responses": {
+          "200": {
+            "description": "Box list"
+          }
+        }
+      }
+    },
+    "/outfits": {
+      "get": {
+        "summary": "コーデ一覧取得",
+        "responses": {
+          "200": {
+            "description": "Outfit list"
+          }
+        }
+      }
+    },
+    "/outfits/{outfitId}/credits": {
+      "get": {
+        "summary": "コーデクレジット生成",
+        "parameters": [
+          {
+            "name": "outfitId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Credits text & markdown"
+          }
+        }
+      }
+    },
+    "/stats": {
+      "get": {
+        "summary": "ライブラリ統計取得",
+        "responses": {
+          "200": {
+            "description": "Library statistics"
+          }
+        }
+      }
+    },
+    "/downloads/import": {
+      "post": {
+        "summary": "ローカル完結ダウンロード自動登録（書き込み許可時のみ）",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "maxItems": {
+                    "type": "integer",
+                    "default": 20
+                  },
+                  "assetType": {
+                    "type": "string",
+                    "default": "AvatarWearable"
+                  },
+                  "archiveOriginal": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "moveOriginal": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Import summary"
+          },
+          "403": {
+            "description": "Write disabled"
+          }
+        }
+      }
+    }
+  }
+}

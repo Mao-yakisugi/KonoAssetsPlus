@@ -131,7 +131,7 @@ pub(crate) fn add_shared(db: &Connection, bid: &str, items: &[Value]) -> Result<
 }
 
 #[derive(Default)]
-pub(super) struct Links {
+pub(crate) struct Links {
     pub boxes: BTreeMap<String, Vec<String>>,
     pub times: BTreeMap<String, BTreeMap<String, String>>,
 }

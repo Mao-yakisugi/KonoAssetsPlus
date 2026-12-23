@@ -16,7 +16,10 @@ mod desktop;
 mod downloads;
 pub mod http;
 pub mod identity;
+mod mcp;
 mod migration;
+mod plugins;
+pub use mcp::stdio::run as mcp_stdio;
 pub mod protection;
 mod stats;
 #[cfg(test)]
@@ -242,6 +245,15 @@ impl Context {
         Ok(data)
     }
 
+    fn save_settings(&mut self, candidate: Value) -> Result<()> {
+        if candidate != self.config {
+            config::save(&self.path, &candidate)?;
+            self.config = candidate;
+            self.settings_changed.send_replace(());
+        }
+        Ok(())
+    }
+
     pub fn update_config(&mut self, patch: Value) -> Result<Value> {
         let (candidate, rebuild) = config::patch(&self.config, &patch)?;
         if rebuild || self.library_id.as_ref() != Some(&self.current_id(&candidate)?) {
@@ -260,10 +272,8 @@ impl Context {
                 "保存先には絶対パスを指定してください"
             );
             self.activate(candidate)?;
-        } else if self.config != candidate {
-            config::save(&self.path, &candidate)?;
-            self.config = candidate;
-            self.settings_changed.send_replace(());
+        } else {
+            self.save_settings(candidate)?;
         }
         self.configure_desktop();
         self.public_config()

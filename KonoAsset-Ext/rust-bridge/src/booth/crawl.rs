@@ -72,7 +72,16 @@ pub(super) fn add(db: &Connection, body: &Value) -> Result<Value> {
 
 // Web API の生データを拡張機能の入力と同じ形式にする。
 fn metadata(id: i64) -> Result<Value> {
+    parse_metadata(id, web::booth(id)?)
+}
+
+pub(crate) fn external_metadata(id: i64) -> Result<Value> {
     let raw = web::booth(id)?;
+    ensure!(raw["is_adult"] == false, "公開区分を確認できません");
+    parse_metadata(id, raw)
+}
+
+fn parse_metadata(id: i64, raw: Value) -> Result<Value> {
     ensure!(raw.is_object(), "BOOTHの商品情報が不正です");
     let image = &raw["images"][0];
     let shop = &raw["shop"];

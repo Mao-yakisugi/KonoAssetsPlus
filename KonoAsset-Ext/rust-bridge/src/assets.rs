@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 mod archive;
 mod categorize;
-mod compat;
+pub(crate) mod compat;
 mod defaults;
 mod edit;
 mod settings;

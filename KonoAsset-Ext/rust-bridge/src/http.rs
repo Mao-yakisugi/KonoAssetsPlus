@@ -12,7 +12,7 @@ use axum::{
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
-use crate::{App, VERSION};
+use crate::{App, VERSION, mcp, plugins};
 
 const JSON: &str = "application/json; charset=utf-8";
 const MAX_BODY: usize = 10 * 1024 * 1024;
@@ -24,6 +24,9 @@ struct Server {
     extension: PathBuf,
     policy: Policy,
     port: u16,
+    bundled: PathBuf,
+    native: plugins::native::Manager,
+    audit: mcp::Audit,
     workers: Arc<tokio::sync::Semaphore>,
 }
 
@@ -37,14 +40,48 @@ struct Policy {
     require_token: bool,
 }
 
+pub fn open_dashboard(port: u16) -> anyhow::Result<()> {
+    if std::env::var("KONOASSET_DISABLE_OS_OPEN").as_deref() != Ok("1") {
+        crate::desktop::open(std::ffi::OsStr::new(&format!("http://127.0.0.1:{port}/")))?;
+    }
+    Ok(())
+}
+
 pub fn router(app: App, extension: PathBuf, port: u16) -> Router {
     let dev = std::env::var("KAP_DEV_SERVER").as_deref() == Ok("1");
     // 認証と接続元の設定は /api/config の更新対象外。
-    let policy = Policy::new(&app.lock().expect("設定を取得できません").config, port, dev);
+    let mut bundled = extension.with_file_name("bundled_plugins");
+    let native = plugins::native::Manager::new(port);
+    let policy = {
+        let mut ctx = app.lock().expect("設定を取得できません");
+        let fixture = cfg!(debug_assertions) && std::env::var_os("KAP_TEST_WEB_FIXTURES").is_some();
+        if fixture && !bundled.exists() {
+            bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bundled_plugins");
+        }
+        if !fixture
+            && port != 18322
+            && ctx.config["port"] != 18322
+            && let Err(e) = plugins::initialize(&mut ctx, &bundled)
+        {
+            eprintln!("同梱プラグインを初期化できませんでした。{e}");
+        }
+        native.set_max_processes(
+            ctx.config["max_native_plugin_processes"]
+                .as_u64()
+                .unwrap_or(5) as usize,
+        );
+        if ctx.config["allow_native_plugins"] == true {
+            native.sync(&crate::config::plugin(&ctx.config).join("plugins"), true);
+        }
+        Policy::new(&ctx.config, port, dev)
+    };
     Router::new().fallback(serve).with_state(Arc::new(Server {
         app,
         extension,
         policy,
+        bundled,
+        native,
+        audit: Default::default(),
         port,
         workers: Arc::new(tokio::sync::Semaphore::new(4)),
     }))
@@ -126,7 +163,7 @@ impl Policy {
             }
             let exempt =
                 method == Method::OPTIONS || (method == Method::GET && path == "/api/health");
-            if !exempt && self.require_token && !self.token.is_empty() {
+            if !exempt && !mcp::external(path) && self.require_token && !self.token.is_empty() {
                 let supplied = single(headers, TOKEN).unwrap_or_default();
                 if !bool::from(supplied.as_bytes().ct_eq(self.token.as_bytes())) {
                     return Err("Invalid or missing X-KonoAsset-Token".into());
@@ -148,7 +185,7 @@ impl Policy {
     }
 }
 
-fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?.to_str().ok()?.trim();
     values.next().is_none().then_some(first)
@@ -189,16 +226,67 @@ fn cors(headers: &mut HeaderMap, allowed: Option<HeaderValue>) {
     );
 }
 
-fn respond(status: StatusCode, value: Value) -> Response {
+// 動画全体をメモリに展開せず、送信側が次のデータを要求したときだけ読み進める。
+pub(crate) fn file_body(file: std::fs::File, len: u64) -> Body {
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::io::{AsyncRead, ReadBuf};
+    struct Chunks {
+        file: tokio::fs::File,
+        remaining: u64,
+        buffer: Box<[u8]>,
+    }
+    impl futures_core::Stream for Chunks {
+        type Item = std::io::Result<axum::body::Bytes>;
+        fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            let s = self.get_mut();
+            if s.remaining == 0 {
+                return Poll::Ready(None);
+            }
+            let size = s.remaining.min(s.buffer.len() as u64) as usize;
+            let mut buf = ReadBuf::new(&mut s.buffer[..size]);
+            match std::task::ready!(Pin::new(&mut s.file).poll_read(cx, &mut buf)) {
+                Ok(()) if !buf.filled().is_empty() => {
+                    s.remaining -= buf.filled().len() as u64;
+                    Poll::Ready(Some(Ok(axum::body::Bytes::copy_from_slice(buf.filled()))))
+                }
+                other => {
+                    s.remaining = 0;
+                    Poll::Ready(Some(Err(other
+                        .err()
+                        .unwrap_or_else(|| std::io::ErrorKind::UnexpectedEof.into()))))
+                }
+            }
+        }
+    }
+    Body::from_stream(Chunks {
+        file: tokio::fs::File::from_std(file),
+        remaining: len,
+        buffer: vec![0; len.min(64 * 1024) as usize].into_boxed_slice(),
+    })
+}
+
+pub(crate) fn respond(status: StatusCode, value: Value) -> Response {
     (status, [(header::CONTENT_TYPE, JSON)], Json(value)).into_response()
 }
 
-fn error(status: StatusCode, message: impl ToString) -> Response {
+pub(crate) fn error(status: StatusCode, message: impl ToString) -> Response {
     respond(status, json!({"error": message.to_string()}))
 }
 
 fn unknown_endpoint(path: &str) -> Response {
     error(StatusCode::NOT_FOUND, format!("Unknown endpoint: {path}"))
+}
+
+async fn drain_small_body(headers: &HeaderMap, body: Body) {
+    if let Some(len) = single(headers, "content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0 && n <= 64 * 1024)
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(50), to_bytes(body, len)).await;
+    }
 }
 
 async fn serve(State(server): State<Arc<Server>>, request: Request) -> Response {
@@ -214,7 +302,15 @@ async fn serve(State(server): State<Arc<Server>>, request: Request) -> Response 
         .allows(origin)
         .then(|| parts.headers[header::ORIGIN].clone());
     let mut response = match server.policy.authorize(&parts, origin) {
-        Err(message) => error(StatusCode::FORBIDDEN, message),
+        Err(message) => {
+            drain_small_body(&parts.headers, body).await;
+            if mcp::external(parts.uri.path()) {
+                server
+                    .audit
+                    .denied(&parts, StatusCode::FORBIDDEN, "origin_denied");
+            }
+            error(StatusCode::FORBIDDEN, message)
+        }
         Ok(()) if parts.method == Method::OPTIONS => StatusCode::NO_CONTENT.into_response(),
         Ok(()) if parts.method == Method::GET && parts.uri.path() == "/api/health" => {
             respond(StatusCode::OK, json!({"ok":true,"version":VERSION}))
@@ -245,6 +341,30 @@ async fn dispatch(server: Arc<Server>, parts: Parts, body: Body) -> Response {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Server shutting down");
     };
     let path = parts.uri.path();
+    if mcp::external(path) && parts.method == Method::POST {
+        // 本文の受信中に失効したトークンは実行直前にも再検査する。
+        let app = server.app.clone();
+        let bearer = single(&parts.headers, "authorization")
+            .unwrap_or_default()
+            .to_owned();
+        let rpc = path == "/mcp";
+        match tokio::task::spawn_blocking(move || {
+            let ctx = app.lock().ok()?;
+            Some(mcp::authorize(&ctx.config, rpc, &bearer))
+        })
+        .await
+        {
+            Ok(Some(Ok(_))) => (),
+            Ok(Some(Err(denied))) => {
+                drain_small_body(&parts.headers, body).await;
+                return server.audit.reject(&parts, denied);
+            }
+            _ => {
+                drain_small_body(&parts.headers, body).await;
+                return error(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable");
+            }
+        }
+    }
     let scoped = parts.method == Method::POST && !global(path);
     let before = if scoped {
         let app = server.app.clone();
@@ -261,18 +381,39 @@ async fn dispatch(server: Arc<Server>, parts: Parts, body: Body) -> Response {
             "/api/extension/ping" | "/api/extension/open-folder" | "/api/extension/open-guide" => {
                 16 * 1024
             }
+            _ if path.starts_with("/api/plugins/") => plugins::body_limit(path, &parts.headers),
             _ => MAX_BODY,
+        };
+        let rejected = |status, detail, message: String| {
+            if mcp::external(path) {
+                server.audit.denied(&parts, status, detail);
+            }
+            error(status, message)
         };
         let length = single(&parts.headers, "content-length").and_then(|v| v.parse::<u64>().ok());
         if let Some(length) = length.filter(|&n| n > limit as u64) {
-            return error(
+            drain_small_body(&parts.headers, body).await;
+            return rejected(
                 StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
                 format!("Request body too large ({length} bytes > {limit} bytes)"),
             );
         }
         match tokio::time::timeout(Duration::from_secs(15), to_bytes(body, limit)).await {
-            Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "Request timeout"),
-            Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+            Err(_) => {
+                return rejected(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "timeout",
+                    "Request timeout".into(),
+                );
+            }
+            Ok(Err(_)) => {
+                return rejected(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "body_too_large",
+                    "Request body too large".into(),
+                );
+            }
             Ok(Ok(bytes)) => Some(bytes),
         }
     } else if parts.method == Method::GET {
@@ -310,7 +451,10 @@ fn global(path: &str) -> bool {
             | "/api/extension/ping"
             | "/api/extension/open-folder"
             | "/api/extension/open-guide"
-    ) || path.starts_with("/api/shortcuts/")
+    ) || mcp::external(path)
+        || path.starts_with("/api/mcp/")
+        || path.starts_with("/api/plugins/")
+        || path.starts_with("/api/shortcuts/")
         || path.starts_with("/api/migration/")
         || path.starts_with("/api/boxes")
         || (path.starts_with("/api/assets/")
@@ -342,7 +486,17 @@ fn handle(
     payload: Option<&[u8]>,
     before: Option<&str>,
 ) -> anyhow::Result<Response> {
+    let path = parts.uri.path();
+    if mcp::external(path) {
+        let ctx = server
+            .app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        return Ok(server.audit.execute(ctx, &server.native, &parts, payload));
+    }
+    let plugin = path == "/api/plugins" || path.starts_with("/api/plugins/");
     let mut patch = match payload {
+        _ if plugin => None,
         None => None,
         Some([]) => Some(json!({})),
         Some(bytes) => match serde_json::from_slice::<Value>(bytes) {
@@ -351,7 +505,6 @@ fn handle(
             Err(e) => return Ok(error(StatusCode::BAD_REQUEST, e)),
         },
     };
-    let path = parts.uri.path();
     // 保存先を参照しない静的ファイルの読み込みでは台帳や SQLite を開き直さない。
     if payload.is_none() && !path.starts_with("/api/") && !parts.headers.contains_key(LIBRARY) {
         return assets::get(
@@ -416,6 +569,26 @@ fn handle(
             }),
         ));
     }
+    if plugin {
+        return plugins::handle(&mut ctx, &server.native, &server.bundled, &parts, payload);
+    }
+    if path.starts_with("/api/mcp/") {
+        let response = server.audit.manage(
+            &mut ctx,
+            &server.native,
+            server.port,
+            &parts,
+            patch.as_ref(),
+        );
+        if path == "/api/mcp/config" && response.status().is_success() {
+            *server
+                .policy
+                .extra
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = Policy::extra_origins(&ctx.config);
+        }
+        return Ok(response);
+    }
     if let Some(body) = &patch
         && let Err(err) = crate::config::check_project_path(&ctx.config, body)
     {
@@ -434,8 +607,14 @@ fn handle(
     let value = match path {
         "/api/config" => {
             if let Some(patch) = patch {
+                let previous = crate::config::plugin(&ctx.config);
                 match ctx.update_config(patch) {
-                    Ok(config) => config,
+                    Ok(config) => {
+                        if crate::config::plugin(&ctx.config) != previous {
+                            server.native.stop_all();
+                        }
+                        config
+                    }
                     Err(e) => return Ok(api_error(e, true)),
                 }
             } else if connection_view(parts.uri.query()) {
@@ -451,6 +630,7 @@ fn handle(
             let result = if path.starts_with("/api/migration/") {
                 let res = crate::migration::route(&mut ctx, path, body);
                 if path == "/api/migration/import" && matches!(res, Ok(Some((200, _)))) {
+                    server.native.stop_all();
                     ctx.settings_changed.send_replace(());
                     ctx.configure_desktop();
                     *server

@@ -9,7 +9,7 @@ use std::{
 };
 
 #[cfg(windows)]
-mod winhttp;
+pub(crate) mod winhttp;
 
 #[derive(Clone, Copy)]
 enum Service {

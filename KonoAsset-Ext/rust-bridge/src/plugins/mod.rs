@@ -1,0 +1,458 @@
+//! プラグインの管理と HTTP 公開範囲。ネイティブ実行は起動直前にも再検証する。
+mod catalog;
+mod install;
+mod manifest;
+mod media;
+pub(crate) mod native;
+
+use crate::{
+    http::{error, respond},
+    protection::check_path,
+};
+use anyhow::{Context as _, Result, bail, ensure};
+use axum::{
+    http::{HeaderMap, StatusCode, request::Parts},
+    response::Response,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use catalog::*;
+pub(crate) use catalog::{list, verified};
+use manifest::*;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+const MIB: usize = 1024 * 1024;
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default().trim()
+}
+fn default<'a>(v: &'a Value, fallback: &'a str) -> &'a str {
+    let s = text(v);
+    if s.is_empty() { fallback } else { s }
+}
+fn filename(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+}
+fn missing(message: String) -> anyhow::Error {
+    std::io::Error::new(ErrorKind::NotFound, message).into()
+}
+fn is_missing(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == ErrorKind::NotFound)
+}
+fn is_conflict(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists)
+}
+fn header<'a>(h: &'a HeaderMap, name: &str) -> &'a str {
+    h.get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .trim()
+}
+
+fn binary(path: &str, headers: &HeaderMap) -> bool {
+    matches!(
+        path.strip_prefix("/api/plugins/")
+            .unwrap_or_default()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [_, "media", _]
+    ) && !header(headers, "content-type")
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("application/json")
+}
+
+pub(crate) fn body_limit(path: &str, headers: &HeaderMap) -> usize {
+    match path {
+        "/api/plugins/install/zip" | "/api/plugins/install/files" => 16 * MIB,
+        _ if binary(path, headers) => 60 * MIB,
+        _ => 10 * MIB,
+    }
+}
+
+fn root(ctx: &crate::Context) -> Result<PathBuf> {
+    let base = crate::config::plugin(&ctx.config);
+    let dir = base.join("plugins");
+    check_path(&base, &dir)?;
+    fs::create_dir_all(&dir)?;
+    crate::resolve(&dir)
+}
+
+pub(crate) fn initialize(ctx: &mut crate::Context, bundled: &Path) -> Result<()> {
+    if ctx.config["bundled_plugins_initialized"] == true || !bundled.is_dir() {
+        return Ok(());
+    }
+    let result = install::bundled_install(&root(ctx)?, bundled, &json!({"overwrite":false}))?;
+    if ["installed", "skipped"]
+        .iter()
+        .any(|k| result[k].as_array().is_some_and(|a| !a.is_empty()))
+    {
+        let mut config = ctx.config.clone();
+        config["bundled_plugins_initialized"] = json!(true);
+        ctx.save_settings(config)?;
+    }
+    Ok(())
+}
+
+fn open(ctx: &crate::Context, path: &Path) -> Result<Response> {
+    ensure!(
+        !path.to_string_lossy().contains(['\0', '\r', '\n']),
+        "Unsafe characters in plugins folder path"
+    );
+    if !crate::desktop::simulated(&ctx.config)
+        && let Err(e) = crate::desktop::open(path.as_os_str())
+    {
+        return Ok(respond(
+            StatusCode::BAD_REQUEST,
+            json!({"ok":false,"pluginsDir":path,"error":e.to_string()}),
+        ));
+    }
+    let method = if cfg!(windows) {
+        "startfile"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    Ok(respond(
+        StatusCode::OK,
+        json!({"ok":true,"pluginsDir":path,"method":method}),
+    ))
+}
+
+fn scan(dir: &Path, native: &native::Manager, bundled: &Path, allow: bool) -> Result<Value> {
+    let mut result = list(dir, allow, Some(bundled)).inspect_err(|_| native.stop_all())?;
+    let status = native.reconcile(&result, allow);
+    for item in result["plugins"].as_array_mut().unwrap() {
+        if item["error"].is_null() {
+            item["process"] = status[text(&item["id"])].clone();
+        }
+    }
+    Ok(result)
+}
+
+fn toggle(dir: &Path, pid: &str, native: &native::Manager, on: bool, allow: bool) -> Result<Value> {
+    let mut result = match enable(dir, pid, on, allow) {
+        Ok(v) => v,
+        Err(e) => {
+            native.stop(pid);
+            return Err(e);
+        }
+    };
+    if result["runtime"] == "native" {
+        result["process"] = if on {
+            match native.start(dir, pid, allow) {
+                Ok(v) => v,
+                Err(e) => {
+                    enable(dir, pid, false, allow)?;
+                    return Err(e);
+                }
+            }
+        } else {
+            native.stop(pid)
+        };
+    }
+    Ok(result)
+}
+
+pub(crate) fn handle(
+    ctx: &mut crate::Context,
+    native: &native::Manager,
+    bundled: &Path,
+    parts: &Parts,
+    payload: Option<&[u8]>,
+) -> Result<Response> {
+    match route(ctx, native, bundled, parts, payload) {
+        Err(e) if is_missing(&e) => Ok(error(StatusCode::NOT_FOUND, e)),
+        Err(e) if is_conflict(&e) => Ok(respond(
+            StatusCode::CONFLICT,
+            json!({"error":e.to_string(),"conflict":true}),
+        )),
+        Err(e) => Ok(error(StatusCode::BAD_REQUEST, e)),
+        res => res,
+    }
+}
+
+fn route(
+    ctx: &mut crate::Context,
+    native: &native::Manager,
+    bundled: &Path,
+    parts: &Parts,
+    payload: Option<&[u8]>,
+) -> Result<Response> {
+    let path = parts.uri.path();
+    let post = payload.is_some();
+    let bytes = payload.unwrap_or_default();
+    let raw = post && binary(path, &parts.headers);
+    let body: Value = if raw || bytes.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(bytes)?
+    };
+    ensure!(body.is_object(), "Expected a JSON object");
+    if !body["libraryId"].is_null()
+        && (body["libraryId"].as_str().is_none()
+            || body["libraryId"].as_str() != ctx.library_id.as_deref())
+    {
+        return Ok(respond(
+            StatusCode::CONFLICT,
+            json!({"code":"library_changed","error":"ライブラリが変更されました。画面を再読み込みしてください"}),
+        ));
+    }
+    let dir = &root(ctx)?;
+    let allow = ctx.config["allow_native_plugins"] == true;
+    let segments = path
+        .strip_prefix("/api/plugins/")
+        .unwrap_or_default()
+        .split('/')
+        .collect::<Vec<_>>();
+    let unknown = || error(StatusCode::NOT_FOUND, format!("Unknown endpoint: {path}"));
+    let value = match (post, segments.as_slice()) {
+        (false, [""]) | (true, ["rescan"]) => scan(dir, native, bundled, allow)?,
+        (false, ["orphaned-storage"]) => orphaned(dir)?,
+        (false, ["bundled"]) => install::bundled_list(dir, bundled)?,
+        (true, ["bundled", "install"]) => {
+            let result = install::bundled_install(dir, bundled, &body)?;
+            for item in result["installed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|v| v["overwritten"] == true)
+            {
+                native.stop(text(&item["id"]));
+            }
+            result
+        }
+        (true, ["native-policy"]) => {
+            let on = body["allowNativePlugins"]
+                .as_bool()
+                .context("allowNativePlugins must be a boolean")?;
+            let mut candidate = ctx.config.clone();
+            candidate["allow_native_plugins"] = json!(on);
+            ctx.save_settings(candidate)?;
+            if !on {
+                native.stop_all();
+            }
+            json!({"ok":true,"allowNativePlugins":on})
+        }
+        (true, ["open-folder"]) => return open(ctx, dir),
+        (true, ["install", method @ ("files" | "folder" | "zip")]) => {
+            if *method == "folder" {
+                crate::config::check_project_path(
+                    &ctx.config,
+                    &json!({"projectPath":text(&body["folderPath"])}),
+                )?;
+            }
+            let item = install::upload(dir, method, &body, allow)?;
+            if item["overwritten"] == true {
+                native.stop(text(&item["id"]));
+            }
+            return Ok(respond(StatusCode::CREATED, item));
+        }
+        (false, [pid, "files", name @ ..]) if !name.is_empty() => {
+            return media::serve(dir, id(pid)?, &name.join("/"), None);
+        }
+        (false, [pid, "media", slot]) => {
+            return media::serve(dir, id(pid)?, slot, Some(&parts.headers));
+        }
+        (_, [pid, "media", rest @ ..]) => {
+            let pid = id(pid)?;
+            require(dir, pid, "theme")?;
+            match (post, rest) {
+                (false, []) => media::list_slots(dir, pid)?,
+                (true, [slot, "delete"]) => media::delete(dir, pid, Some(slot))?,
+                (true, [slot]) if raw => {
+                    let name = crate::percent_decode(header(&parts.headers, "x-filename"));
+                    media::upload(dir, pid, slot, &name, bytes)?
+                }
+                (true, [slot]) => {
+                    let data = BASE64.decode(text(&body["dataBase64"]))?;
+                    media::upload(dir, pid, slot, text(&body["filename"]), &data)?
+                }
+                _ => return Ok(unknown()),
+            }
+        }
+        (_, [pid, action]) => {
+            let pid = id(pid)?;
+            match (post, *action) {
+                (false, "logs") => native.logs(pid),
+                (_, "storage") => storage(dir, pid, post.then_some(&body))?,
+                (true, "open-folder") => return open(ctx, &find(dir, pid)?),
+                (true, "approve") => {
+                    let mut result = approve(dir, pid, &body, allow)?;
+                    if body["enable"] == true {
+                        let enabled = toggle(dir, pid, native, true, allow)?;
+                        result["enabled"] = json!(true);
+                        result["process"] = enabled["process"].clone();
+                    }
+                    result
+                }
+                (true, "revoke") => {
+                    native.stop(pid);
+                    revoke(dir, pid)?
+                }
+                (true, "stop") => {
+                    let status = native.stop(pid);
+                    if let Err(e) = enable(dir, pid, false, allow)
+                        && !is_missing(&e)
+                    {
+                        return Err(e);
+                    }
+                    status
+                }
+                (true, "uninstall") => {
+                    native.stop(pid);
+                    uninstall(dir, pid, body["deleteStorage"] == true)?
+                }
+                (true, "purge-storage") => purge(dir, pid)?,
+                (true, "toggle") => toggle(
+                    dir,
+                    pid,
+                    native,
+                    body["enabled"]
+                        .as_bool()
+                        .context("enabled must be a boolean")?,
+                    allow,
+                )?,
+                _ => return Ok(unknown()),
+            }
+        }
+        _ => return Ok(unknown()),
+    };
+    Ok(respond(StatusCode::OK, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(dir: &Path, manifest: Value) -> Result<PathBuf> {
+        let p = dir.join(text(&manifest["id"]));
+        fs::create_dir_all(&p)?;
+        fs::write(p.join("manifest.json"), serde_json::to_vec(&manifest)?)?;
+        Ok(p)
+    }
+
+    #[test]
+    fn approval_is_bound_to_contents_permissions_and_command() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let pid = "native-test";
+        let p = fixture(
+            dir,
+            json!({"id":pid,"name":"試験","version":"1","runtime":"native",
+            "permissions":["backend:process","storage"],"backend":{"runner":"python","entry":"local.py","transport":"none"}}),
+        )?;
+        fs::write(p.join("local.py"), b"# fixture")?;
+        let mut approval = json!({"expectedHash":hash(&p)?,"expectedPermissions":"storage"});
+        assert!(approve(dir, pid, &approval, true).is_err());
+        approval["expectedPermissions"] = json!(["storage"]);
+        assert!(approve(dir, pid, &approval, true).is_err());
+        approval["expectedPermissions"] = json!(["storage", "backend:process"]);
+        assert!(approve(dir, pid, &approval, false).is_err());
+        approve(dir, pid, &approval, true)?;
+        enable(dir, pid, true, true)?;
+        assert_eq!(
+            verified(dir, pid, true)?["backend"]["commandPreview"],
+            "python local.py"
+        );
+        assert!(verified(dir, pid, false).is_err());
+        fs::write(p.join("local.py"), b"# changed")?;
+        assert!(verified(dir, pid, true).is_err());
+        assert_eq!(state(dir)?[pid]["trust"]["approved"], false);
+        assert_eq!(state(dir)?[pid]["enabled"], false);
+        fs::write(p.join("local.py"), b"# fixture")?;
+        assert!(verified(dir, pid, true).is_err());
+        approve(dir, pid, &approval, true)?;
+        let mut changed = state(dir)?;
+        changed[pid]["trust"]["approvedCommand"] = json!("node local.js");
+        save(dir, &changed)?;
+        assert_eq!(
+            list(dir, true, None)?["plugins"][0]["trustStatus"],
+            "tampered"
+        );
+        assert_eq!(
+            list(dir, true, None)?["plugins"][0]["trustStatus"],
+            "unapproved"
+        );
+        approve(dir, pid, &approval, true)?;
+        fs::remove_file(p.join("local.py"))?;
+        assert_eq!(list(dir, true, None)?["errorCount"], 1);
+        assert_eq!(state(dir)?[pid]["trust"]["approved"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_manifest_is_isolated_and_outside_files_are_rejected() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let good = fixture(
+            dir,
+            json!({"id":"valid","version":"1","name":"試験","permissions":["theme","theme"]}),
+        )?;
+        fixture(
+            dir,
+            json!({"id":"bad","name":"不正","version":"1","permissions":["network:local"]}),
+        )?;
+        let result = list(dir, false, None)?;
+        assert_eq!(result["errorCount"], 1);
+        assert_eq!(result["plugins"][1]["permissions"], json!(["theme"]));
+        assert!(storage(dir, "valid", None).is_err());
+        for name in [
+            "../a.js",
+            "%2E%2E%2Fa.js",
+            "C:/a.js",
+            "nested\\a.js",
+            "program.exe",
+            "x:stream.js",
+            "nul.js",
+        ] {
+            assert!(resolve_file(&good, name, None).is_err(), "{name}");
+        }
+        fs::write(dir.join("outside.js"), "outside")?;
+        fs::hard_link(dir.join("outside.js"), good.join("inside.js"))?;
+        assert!(resolve_file(&good, "inside.js", None).is_err());
+        assert!(hash(&good).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn nested_pack_installs_only_declared_plugins_and_detects_changes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("plugins");
+        let pack = tmp.path().join("bundle");
+        let nested = pack.join("bundled_plugins");
+        let pid = "example";
+        fixture(&nested, json!({"id":pid,"name":"同梱","version":"1"}))?;
+        fs::write(
+            nested.join("pack.json"),
+            r#"{"plugins":{"example":{"defaultEnabled":false}}}"#,
+        )?;
+        fs::create_dir(&dir)?;
+        assert_eq!(install::bundled_list(&dir, &pack)?["totalCount"], 1);
+        let data = install::bundled_install(&dir, &pack, &json!({"pluginIds":[pid]}))?;
+        assert_eq!(data["installed"][0]["enabled"], false);
+        assert_eq!(
+            list(&dir, false, Some(&pack))?["plugins"][0]["provenance"]["official"],
+            true
+        );
+        fs::write(dir.join(pid).join("new.js"), b"changed")?;
+        assert_eq!(
+            list(&dir, false, Some(&pack))?["plugins"][0]["provenance"]["official"],
+            false
+        );
+        Ok(())
+    }
+}

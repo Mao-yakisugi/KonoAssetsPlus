@@ -1,0 +1,11 @@
+[
+  {"method": "GET", "path": "/status", "summary": "API稼働状態・トークン権限確認", "write": false},
+  {"method": "GET", "path": "/assets", "summary": "アセット検索・一覧（query/category/tag/avatar/box/limit）", "write": false},
+  {"method": "GET", "path": "/assets/{assetId}", "summary": "アセット詳細取得（ファイル名・PSD非露出）", "write": false},
+  {"method": "GET", "path": "/assets/{assetId}/compatible", "summary": "対応アバター衣装・アクセサリ検索", "write": false},
+  {"method": "GET", "path": "/boxes", "summary": "ボックス一覧取得（Safe時はR-18別枠を自動除外）", "write": false},
+  {"method": "GET", "path": "/outfits", "summary": "コーデ一覧取得", "write": false},
+  {"method": "GET", "path": "/outfits/{outfitId}/credits", "summary": "コーデクレジット文生成", "write": false},
+  {"method": "GET", "path": "/stats", "summary": "ライブラリ統計取得", "write": false},
+  {"method": "POST", "path": "/downloads/import", "summary": "ローカル完結ダウンロード自動登録（書き込み許可時のみ）", "write": true}
+]

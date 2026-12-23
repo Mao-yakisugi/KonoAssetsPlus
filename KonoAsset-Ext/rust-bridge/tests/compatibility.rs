@@ -76,3 +76,23 @@ fn downloads_watcher() {
 fn unity_shortcuts_extension() {
     compare("desktop");
 }
+
+#[test]
+fn plugins() {
+    compare("plugins");
+}
+
+#[test]
+fn native() {
+    compare("native");
+}
+
+#[test]
+fn mcp() {
+    compare("mcp");
+}
+
+#[test]
+fn hub() {
+    compare("hub");
+}
