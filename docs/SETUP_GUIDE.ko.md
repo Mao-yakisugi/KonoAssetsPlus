@@ -10,7 +10,7 @@
 ## 1. 시스템 요구 사항 및 사전 준비
 
 - **OS**: Windows 10 / 11 (64-bit)
-- **Python**: Python 3.x (소스로 로컬 브리지를 실행할 경우. 표준 라이브러리만 사용하므로 추가 패키지 설치 불필요)
+- **Python**: 불필요 (Windows 배포판은 단일 바이너리 `KonoAsset-Bridge.exe`를 포함하여 Python 없이 동작합니다. Python 기반 네이티브 플러그인 사용 또는 개발용 소스 실행 시에만 Python 3.x가 필요합니다)
 - **브라우저 확장**: Google Chrome 또는 Microsoft Edge (Manifest V3)
 - **사전 백업(중요)**: 원본 KonoAsset 데이터와 공유하거나 테스트하기 전에 반드시 원본 라이브러리 폴더 전체를 다른 위치에 복사해 백업해 두세요.
 

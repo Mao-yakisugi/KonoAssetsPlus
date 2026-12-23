@@ -23,7 +23,11 @@ class BridgeLifecycleTest(TestCase):
         resources = bundle["resources"]
         for folder in ("bundled_plugins", "extension"):
             self.assertEqual(resources[f"../../../KonoAsset-Ext/{folder}"], f"KonoAsset-Ext/{folder}")
-        self.assertEqual(resources["../../../KonoAsset-Ext/backend/*.py"], "KonoAsset-Ext/backend/")
+        self.assertEqual(
+            resources["../../../KonoAsset-Ext/KonoAsset-Bridge.exe"],
+            "KonoAsset-Ext/KonoAsset-Bridge.exe",
+        )
+        self.assertNotIn("../../../KonoAsset-Ext/backend/*.py", resources)
         for file in ("backend/server.py", "backend/__init__.py", "backend/mcp_server.py",
                      "backend/mcp_stdio_bridge.py", "extension/dashboard.html", "bundled_plugins/pack.json"):
             self.assertTrue((root / "KonoAsset-Ext" / file).is_file(), file)

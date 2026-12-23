@@ -52,9 +52,9 @@ impl Context {
         let id = self.library_id.as_deref().context("ライブラリ未接続")?;
         let db = self.db.as_ref().context("SQLite未接続")?;
         let (mut total, mut missing) = (0_usize, 0_usize);
-        store::visit_assets(&self.library_root, |kind, asset| {
+        store::visit_assets_ref(&self.library_root, |kind, asset| {
             total += 1;
-            missing += usize::from(unclassified(kind, &asset));
+            missing += usize::from(unclassified(kind, asset));
         })?;
         let dir = config::plugin(&self.config)
             .join("libraries")

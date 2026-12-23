@@ -14,7 +14,7 @@
 
 - 本バージョンはテスト公開中の β 版です。本家データと併用・共有する前に、必ず本家フォルダの**バックアップを別の場所へ作成**してください。
 - **標準推奨（本番利用）は「本家 KonoAsset ＋ ドッキング拡張（`KonoAsset-Ext`）」**です。改変済み本体を同梱する **Portable ZIP / NSIS 版（`KonoAsset+Plus`）はテスト・検証環境向け**の位置づけとなります。
-- 現在の `KonoAsset-Ext`（ローカルブリッジ）の実行には **Python 3（標準ライブラリのみ・追加パッケージ不要）** が必要です（※ Python 不要の Rust 単一バイナリ `KonoAsset-Bridge.exe` への段階移行を進行中です）。
+- Windows では単一バイナリ **`KonoAsset-Bridge.exe`（Rust 製）** を同梱しており、**Python のインストールなしで動作**します（※ Python 製ネイティブプラグインを利用する場合のみ Python 3 が必要です）。
 - テスト用に本家と保存先を共有する場合は、**本家 KonoAsset と KonoAsset+Plus を同時に起動・編集しないでください**。
 - 本リポジトリは本家 KonoAsset 開発者様とは無関係の非公式フォークおよび追加拡張ツールです。コードのライセンスは [`LICENSE`](LICENSE) および [`KonoAsset-Plus/LICENSE`](KonoAsset-Plus/LICENSE)（MIT License）、アプリアイコンのライセンスは [`LICENSE (icon)`](LICENSE%20(icon))（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）を参照してください。
 
@@ -26,7 +26,7 @@
 |---|---|---|
 | **OS** | **必須** | Windows 10 / 11（64-bit） |
 | **本家 KonoAsset** | **標準構成では必須** | 標準推奨の **ドッキング構成（Addon ZIP / `KonoAsset-Ext`）** は本家公式アプリと組み合わせて使います。テスト・検証用の **Portable ZIP / NSIS 版** のみ改変済み本体を同梱しており単独動作します |
-| **Python 3（3.9 以上推奨）** | **現行ブリッジで必須** | `KonoAsset-Ext`（ローカルブリッジ・Web ダッシュボード・ブラウザ拡張・プラグイン・MCP 等）の起動に必要。**標準ライブラリ（`sqlite3` 等）のみで動作し、`pip` 追加導入は不要**です（Python 不要の Rust 単一バイナリ `KonoAsset-Bridge.exe` へ段階移行中） |
+| **Python 3（3.9 以上推奨）** | **任意（Python 製ネイティブプラグイン利用時のみ）** | Windows 通常利用・配布版は **単一バイナリ `KonoAsset-Bridge.exe` 同梱により Python 不要で動作**します。Python 製ネイティブプラグイン（`runner: "python"`）または開発時のソース起動・互換テストを利用する場合のみ必要です（標準ライブラリのみ・`pip` 追加導入不要） |
 | **Google Chrome / Microsoft Edge** | 任意 | BOOTH / VTYLE 自動取り込み・DL 履歴取り込み用ブラウザ拡張を使う場合に必要 |
 | **WebView2 Runtime** | テスト用本体のみ必須 | Microsoft Edge WebView2 Runtime（テスト用の `KonoAsset+Plus` 本体起動時に必要。Windows 11 は標準搭載） |
 | **事前バックアップ** | **強く推奨** | 本家 KonoAsset の既存データと併用・共有する前に、本家フォルダを別場所へ丸ごとバックアップしてください |
@@ -116,7 +116,7 @@
 - テスト用本体＋拡張起動: `Start_KonoAsset_Plus.bat`（拡張なしで起動する場合は `Start_KonoAsset_Plus.bat --no-ext`）
 - ソースから開発起動: `Start_KonoAsset_Dev.bat`
 
-通常起動では本体が同梱ブリッジを起動し、本体の終了に合わせて停止します。先に手動で起動したブリッジは本体終了後も動作します。現行 NSIS 版のブリッジには Python 3.9 以上と標準の `sqlite3` が必要です（Rust 単一バイナリへ段階移行中）。
+通常起動では本体が同梱の `KonoAsset-Bridge.exe` を自動起動し（Python 不要）、本体の終了に合わせて停止します。先に手動で起動したブリッジは本体終了後も動作します。Python 製ネイティブプラグインを利用する場合のみ Python 3.9 以上が必要です。
 
 開発画面の `http://localhost:1420` は開発起動時だけ許可します。開発用にブリッジを別途起動する場合は、開発専用の端末で `$env:KAP_DEV_SERVER = '1'` を設定してから `KonoAsset-Ext/Start_Bridge.bat` を実行します。配布版のブリッジを先に起動している場合は、この開発用設定は反映されません。
 
@@ -132,7 +132,7 @@ pnpm tauri dev
 cd ..\KonoAsset-Ext
 python -m unittest discover -s tests -v
 
-# Rust ブリッジ単体・互換テスト（段階移行中）
+# Rust ブリッジ単体・互換テスト
 cd rust-bridge
 cargo test --locked
 ```

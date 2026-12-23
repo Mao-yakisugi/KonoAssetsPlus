@@ -69,7 +69,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: KonoAsset-Plus/src-backend
+          workspaces: |
+            KonoAsset-Plus/src-backend
+            KonoAsset-Ext/rust-bridge
       - name: Test bridge lifecycle
         working-directory: KonoAsset-Ext
         run: python -B -m unittest discover -s tests -p test_bridge_lifecycle.py
@@ -79,6 +81,13 @@ jobs:
       - name: Lint Rust bridge
         working-directory: KonoAsset-Ext/rust-bridge
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build Rust bridge executable for Tauri bundle resource
+        working-directory: KonoAsset-Ext/rust-bridge
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          Copy-Item target\x86_64-pc-windows-msvc\release\KonoAsset-Bridge.exe ..\KonoAsset-Bridge.exe -Force
       - name: Test Windows bridge, updater and write guards
         working-directory: KonoAsset-Plus/src-backend
         run: cargo test --locked -p konoasset --lib -- local_bridge::tests updater::update_handler::tests import_additional_data_rejects_missing_or_replaced_data_dir

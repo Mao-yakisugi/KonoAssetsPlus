@@ -1,6 +1,6 @@
-# KonoAsset-Bridge　Phase 4A
+# KonoAsset-Bridge　Phase 4B
 
-Windows x64 用の検証版です。既存の Python 版と起動先を分けています。Tauri は実行ファイルを優先するため、`KonoAsset-Ext` 直下への配置は Phase 4B まで保留しています。通常起動と NSIS の配布内容は従来どおりです。
+Windows x64 用の単一バイナリ（Rust 製・Python 不要）です。`KonoAsset-Ext/Start_Bridge.bat`・`Start_Windows.bat`・`Start_Windows_Test.bat` および Tauri / NSIS 配布構成は `KonoAsset-Ext/KonoAsset-Bridge.exe` を優先・単体同梱する Phase 4B 構成へ移行済みです（開発・互換テスト用の `backend/*.py` はリポジトリ内のみ保持し、配布物からは除外）。
 
 ## 起動と終了
 
@@ -121,6 +121,9 @@ Phase 3 の `tests/booth.py`、`tests/downloads.py`、`tests/desktop.py` は、�
 
 Phase 4A の `tests/plugins.py`、`tests/native.py`、`tests/mcp.py`、`tests/hub.py` は、独立した一時ライブラリと一時プラグイン領域で同梱導入・不正 ZIP 防御・Range 配信・ネイティブ 3 重ガード＆改ざん停止・MCP/REST v1 の Safe モード非露出・`--mcp-stdio` 転送を Python 版と対比検証します。
 
-## Phase 4B への引き継ぎ
+## Phase 4B（最終切替・配布構成）
 
-バックエンド全 API（ローカル管理・BOOTH/VTYLE・監視/ダウンロード・Unity/ショートカット・プラグイン基盤・MCP/外部 REST v1・`--mcp-stdio`・`--open`）の Rust 移植が完了しました。Phase 4B で起動バッチの Rust 優先化、配布物（Add-on ZIP / Portable・NSIS）の `KonoAsset-Bridge.exe` 単体同梱（脱 Python 化）、既存 E2E 検証、および 5 言語ドキュメント更新を実施します。
+- **起動バッチの Rust 優先化**: `KonoAsset-Ext/Start_Bridge.bat`、`Start_Windows.bat`、`Start_Windows_Test.bat` は同階層の `KonoAsset-Bridge.exe`（開発時は `rust-bridge/KonoAsset-Bridge.exe`）を最優先で起動します。`Start_Windows.bat` / `Start_Windows_Test.bat` は `--open` オプションを渡し、PowerShell のポーリング待機なしで既定ブラウザーを開きます。`KonoAsset-Bridge.exe` が無く、かつ開発用の `backend/server.py` が存在する場合のみ Python へフォールバックします。
+- **配布物の完全脱 Python 化**: `KonoAsset-Plus/src-backend/tauri/tauri.conf.json` の `bundle.resources` を `backend/*.py` から `KonoAsset-Ext/KonoAsset-Bridge.exe` 単体同梱へ切り替えました。リポジトリ内の `backend/*.py` は開発・Python 互換テスト・CI 用に維持し、`KonoAsset-Bridge.exe` 自体は Git 管理外のリリースビルド成果物として管理します。
+- **Python 製ネイティブプラグイン**: 本体動作には Python 不要です。ユーザーが Python 製ネイティブプラグイン（`runner: "python"`）を導入した場合のみ `PATH` から `py -3` / `python` / `python3` を自動検出します。
+- **Tauri ビルド前の準備**: `cargo build --locked --release --target x86_64-pc-windows-msvc`（`RUSTFLAGS='-C target-feature=+crt-static'`）で生成したバイナリを `KonoAsset-Ext/KonoAsset-Bridge.exe` に配置してから `pnpm tauri build` を実行してください。

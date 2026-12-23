@@ -318,3 +318,114 @@ test("ブラウザ拡張かんたん導入カードが5言語で未接続・未�
   assert.equal(app.get("kp-ext-copy-path").disabled, true);
   assert.equal(app.get("kp-ext-open-folder").disabled, true);
 });
+
+test("非表示中は接続確認ポーリングを停止し、復帰時の即時同期と重複防止を行う", async () => {
+  const match = source.match(/let retry = 5000;[\s\S]*?scheduleReconnect\(800\);/);
+  assert.ok(match, "reconnect block not found in konoasset-plus.js");
+
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map();
+  const listeners = {};
+  let activeCalls = 0;
+  let maxConcurrent = 0;
+  let totalCalls = 0;
+  let holdResolve = null;
+  let holdNext = false;
+
+  const document = {
+    hidden: true,
+    addEventListener(type, fn) {
+      (listeners[type] ||= []).push(fn);
+    },
+  };
+  const ctx = {
+    document,
+    _bridgeOnline: true,
+    setTimeout(fn, delay) {
+      const id = nextId++;
+      timers.set(id, { at: now + delay, fn });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    refreshBridgeStatus: async () => {
+      totalCalls++;
+      activeCalls++;
+      if (activeCalls > maxConcurrent) maxConcurrent = activeCalls;
+      try {
+        if (holdNext) {
+          holdNext = false;
+          await new Promise(resolve => { holdResolve = resolve; });
+        }
+      } finally {
+        activeCalls--;
+      }
+    },
+  };
+  vm.runInNewContext(match[0], ctx);
+
+  function popNextDue(limit) {
+    let earliest = null;
+    for (const [id, t] of timers) {
+      if (t.at <= limit && (!earliest || t.at < earliest.t.at)) {
+        earliest = { id, t };
+      }
+    }
+    if (!earliest) return null;
+    timers.delete(earliest.id);
+    now = earliest.t.at;
+    return earliest.t.fn;
+  }
+
+  async function advanceTo(limit) {
+    while (true) {
+      const fn = popNextDue(limit);
+      if (!fn) break;
+      await fn();
+    }
+    now = limit;
+  }
+
+  function setHidden(val) {
+    document.hidden = val;
+    for (const fn of listeners.visibilitychange || []) fn();
+  }
+
+  // 1) 非表示のまま 30 秒経過してもポーリング 0 回
+  await advanceTo(30800);
+  assert.equal(totalCalls, 0);
+
+  // 2) 復帰した瞬間に 1 回だけ同期が走る（実行中は重複させない）
+  holdNext = true;
+  setHidden(false);
+  const firstRun = popNextDue(30800);
+  assert.ok(firstRun, "visibilitychange should schedule immediate reconnect");
+  const pending = firstRun();
+  assert.equal(typeof holdResolve, "function");
+  assert.equal(totalCalls, 1);
+  assert.equal(activeCalls, 1);
+  assert.equal(timers.size, 0);
+
+  // 3) 実行中に hidden -> visible を連続しても並列実行されず、完了後に 1 回だけ追従同期する
+  setHidden(true);
+  setHidden(false);
+  setHidden(true);
+  setHidden(false);
+  assert.equal(totalCalls, 1);
+  assert.equal(maxConcurrent, 1);
+
+  holdResolve();
+  await pending;
+  await advanceTo(30801);
+  assert.equal(totalCalls, 2);
+  assert.equal(activeCalls, 0);
+  assert.equal(maxConcurrent, 1);
+
+  // 4) 表示中は 5 秒ごとに再開する
+  await advanceTo(40801);
+  assert.equal(totalCalls, 4);
+  assert.equal(activeCalls, 0);
+  assert.equal(maxConcurrent, 1);
+});

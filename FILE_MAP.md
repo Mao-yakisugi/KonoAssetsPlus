@@ -1,8 +1,8 @@
 # KonoAssets+Plus All-in-One ファイルマップ（FILE_MAP.md）
 
 > **目的**: あとから機能追加・不具合修正・UI調整をするときに「どのファイルに何が入っているか」をすぐ特定するためのファイル別マップです。  
-> **対象ルート**: `KonoAssetsPlus_AllInOne/`（更新日: 2026-12-22）  
-> **構成**: `KonoAsset-Plus/`（Tauri + React + Rust 本体）と `KonoAsset-Ext/`（Python ローカルブリッジ + Chrome拡張 + Webダッシュボード + プラグイン基盤）の 2 本立て。
+> **対象ルート**: `KonoAssetsPlus_AllInOne/`（更新日: 2026-12-23 / Phase 4B）  
+> **構成**: `KonoAsset-Plus/`（Tauri + React + Rust 本体）と `KonoAsset-Ext/`（Rust 単一バイナリ `KonoAsset-Bridge.exe`［Python 不要］＋開発/互換テスト用 `backend/*.py`＋Chrome 拡張＋Web ダッシュボード＋プラグイン基盤）の 2 本立て。
 
 ---
 
@@ -49,20 +49,22 @@
 
 ---
 
-## 2. `KonoAsset-Ext/`（Python ローカルブリッジ・拡張機能・プラグイン）
+## 2. `KonoAsset-Ext/`（Rust ブリッジ `KonoAsset-Bridge.exe`・開発用 Python・拡張機能・プラグイン）
 
 ### 2-1. 起動バッチ・案内ファイル
 
 | ファイルパス | 中身・役割 |
 |---|---|
-| `KonoAsset-Ext/README.md` | KonoAsset-Ext 単体の仕様・セットアップ説明 |
+| `KonoAsset-Ext/README.md` | KonoAsset-Ext 単体の仕様・セットアップ説明（Windows 配布版は Python 不要） |
 | `KonoAsset-Ext/README_メインPCでの使い方.txt` | Windows 実機での起動・運用メモ |
-| `KonoAsset-Ext/Start_Bridge.bat` | ローカルブリッジ単体起動（`plugin_data/config.json` を指定して `backend.server` 起動） |
-| `KonoAsset-Ext/Start_Windows.bat` | Windows 通常起動用（ブリッジ起動＋準備完了後にダッシュボードをブラウザで開く） |
-| `KonoAsset-Ext/Start_Windows_Test.bat` | テスト用分離環境（`KONOASSET_TEST_ROOT`）での Windows 起動用 |
+| `KonoAsset-Ext/Start_Bridge.bat` | ローカルブリッジ単体起動（`KonoAsset-Bridge.exe` 最優先、開発時のみ `backend\server.py` 存在下で Python フォールバック） |
+| `KonoAsset-Ext/Start_Windows.bat` | Windows 通常起動用（`KonoAsset-Bridge.exe --open` を優先起動し、自動でダッシュボードを開く） |
+| `KonoAsset-Ext/Start_Windows_Test.bat` | テスト用分離環境（`KONOASSET_TEST_ROOT`・ポート 18322）での Windows 起動用（`KonoAsset-Bridge.exe --open` 優先） |
 | `KonoAsset-Ext/Start_KonoAsset_Ext.bat` | 開発専用（WSL 経由ブリッジ起動ランチャー） |
+| `KonoAsset-Ext/KonoAsset-Bridge.exe` | Windows x64 単一バイナリ（Rust 製・`crt-static`・配布物同梱対象・Git 管理外） |
+| `KonoAsset-Ext/rust-bridge/` | Rust ブリッジのソースコード・テスト・ビルド構成（詳細: `rust-bridge/README.md`） |
 
-### 2-2. `KonoAsset-Ext/backend/`（Python バックエンド全 32 ファイル）
+### 2-2. `KonoAsset-Ext/backend/`（開発・互換テスト用 Python バックエンド全 32 ファイル / 配布物除外）
 
 | ファイル | 行数 | 中身・主な責務 |
 |---|---:|---|

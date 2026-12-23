@@ -10,7 +10,7 @@ This guide walks you through initial setup, upstream KonoAsset coexistence, brow
 ## 1. Requirements & Preparation
 
 - **OS**: Windows 10 / 11 (64-bit)
-- **Python**: Python 3.x (when running the local bridge from source; uses only the standard library — no extra packages required)
+- **Python**: Not required (Windows distributions bundle the standalone `KonoAsset-Bridge.exe` binary and run without Python. Python 3.x is only needed for Python-based native plugins or running from source during development)
 - **Browser Extension**: Google Chrome or Microsoft Edge (Manifest V3)
 - **Backup First (Important)**: Before sharing or testing with your existing upstream KonoAsset data, copy your entire upstream library folder to a separate backup location.
 

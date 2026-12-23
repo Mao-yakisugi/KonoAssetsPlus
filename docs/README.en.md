@@ -14,7 +14,7 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 
 - This is a beta release. Always **create a separate backup** of your upstream KonoAsset folder before sharing or testing with real data.
 - **Recommended for daily use**: **Upstream KonoAsset + docked `KonoAsset-Ext` (Addon ZIP)**. The bundled modified desktop app builds (**Portable ZIP / NSIS installer** for `KonoAsset+Plus`) are positioned for **testing and evaluation environments**.
-- Running the current `KonoAsset-Ext` local bridge requires **Python 3 (standard library only — no pip packages required)**. *(A staged migration to a zero-dependency Rust single binary, `KonoAsset-Bridge.exe`, is in progress.)*
+- On Windows, the bundled single binary **`KonoAsset-Bridge.exe` (Rust)** runs **without installing Python**. *(Python 3 is required only if you use Python-based native plugins.)*
 - If you share a library folder with upstream KonoAsset during testing, **never run or edit upstream KonoAsset and KonoAsset+Plus at the same time**.
 - This is an unofficial fork/extension unaffiliated with the upstream KonoAsset developer. Code is licensed under the MIT License ([`LICENSE`](../LICENSE), [`KonoAsset-Plus/LICENSE`](../KonoAsset-Plus/LICENSE)), and the app icon is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ([`LICENSE (icon)`](../LICENSE%20(icon))).
 
@@ -26,7 +26,7 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 |---|---|---|
 | **OS** | **Required** | Windows 10 / 11 (64-bit) |
 | **Upstream KonoAsset** | **Required (Standard Mode)** | The recommended **docked mode (Addon ZIP / `KonoAsset-Ext`)** attaches alongside official upstream KonoAsset. Only the test-oriented **Portable ZIP / NSIS builds** bundle the modified app executable for standalone testing |
-| **Python 3 (3.9+ recommended)** | **Required for Current Bridge** | Needed for `KonoAsset-Ext` (local bridge, dashboard, browser extension, plugins, MCP). **Uses Python standard library only (`sqlite3`, etc.) — no `pip` packages required.** *(Being phased out in favor of a standalone Rust binary, `KonoAsset-Bridge.exe`)* |
+| **Python 3 (3.9+ recommended)** | **Optional (Python native plugins only)** | Windows distributions bundle the standalone **`KonoAsset-Bridge.exe`**, so **no Python installation is required**. Python 3 is only needed for Python-based native plugins (`runner: "python"`), running from source during development, or compatibility tests (standard library only — no `pip` packages) |
 | **Chrome / Edge** | Optional | Required only if you use the browser extension for BOOTH / VTYLE auto-import |
 | **WebView2 Runtime** | Required for Test App Only | Microsoft Edge WebView2 Runtime (needed only for the test `KonoAsset+Plus` desktop app; pre-installed on Windows 11) |
 | **Backup** | **Strongly Recommended** | Always back up your upstream KonoAsset folder to another location before sharing data |

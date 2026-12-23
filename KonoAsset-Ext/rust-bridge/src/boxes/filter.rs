@@ -17,7 +17,25 @@ const DEFAULTS: &[&str] = &[
     "hentai",
     "センシティブ",
 ];
-pub(crate) struct Filter(Vec<String>);
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn contains_ascii_word_ignore_case(text: &str, keyword: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| token.eq_ignore_ascii_case(keyword))
+}
+
+pub(crate) struct Filter {
+    ascii_words: Vec<String>,
+    ascii_substrings: Vec<String>,
+    unicode_substrings: Vec<String>,
+}
 
 impl Filter {
     pub fn new(config: &Value) -> Self {
@@ -29,38 +47,65 @@ impl Filter {
         if keywords.is_empty() {
             keywords.extend(DEFAULTS.iter().map(|&x| x.to_owned()));
         }
-        Self(keywords)
-    }
-    fn sensitive_text(&self, text: &str) -> bool {
-        let text = text.to_lowercase();
-        self.0.iter().any(|k| {
-            if k.bytes().all(|c| c.is_ascii_alphanumeric()) {
-                text.split(|c: char| !c.is_ascii_alphanumeric())
-                    .any(|token| token == k)
+        let mut ascii_words = Vec::new();
+        let mut ascii_substrings = Vec::new();
+        let mut unicode_substrings = Vec::new();
+        for k in keywords {
+            if k.is_ascii() && k.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                ascii_words.push(k);
+            } else if k.is_ascii() {
+                ascii_substrings.push(k);
             } else {
-                text.contains(k)
+                unicode_substrings.push(k);
             }
-        })
+        }
+        Self {
+            ascii_words,
+            ascii_substrings,
+            unicode_substrings,
+        }
+    }
+    fn sensitive_field(&self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let bytes = text.as_bytes();
+        if self
+            .ascii_words
+            .iter()
+            .any(|k| contains_ascii_word_ignore_case(text, k))
+            || self
+                .ascii_substrings
+                .iter()
+                .any(|k| contains_ascii_ignore_case(bytes, k.as_bytes()))
+        {
+            return true;
+        }
+        if self.unicode_substrings.is_empty() {
+            return false;
+        }
+        // Unicode キーワードは ASCII のみのテキストにはほぼ含まれないため、非 ASCII 文字があるか直接照合する。
+        if text.is_ascii() {
+            return false;
+        }
+        let lower = text.to_lowercase();
+        self.unicode_substrings.iter().any(|k| lower.contains(k))
     }
     pub fn sensitive(&self, it: &Value) -> bool {
+        if flag(&it["extra"]["is_adult"]) {
+            return true;
+        }
         let desc = if it["description"].is_object() {
             &it["description"]
         } else {
             it
         };
-        let tags = array(&desc["tags"])
-            .iter()
-            .map(s)
-            .collect::<Vec<_>>()
-            .join(" ");
-        flag(&it["extra"]["is_adult"])
-            || self.sensitive_text(&format!(
-                "{} {} {} {}",
-                s(&desc["name"]),
-                s(&it["category"]),
-                tags,
-                s(&desc["memo"])
-            ))
+        self.sensitive_field(s(&desc["name"]))
+            || self.sensitive_field(s(&it["category"]))
+            || array(&desc["tags"])
+                .iter()
+                .any(|t| self.sensitive_field(s(t)))
+            || self.sensitive_field(s(&desc["memo"]))
     }
 }
 pub(crate) struct Library {
@@ -119,26 +164,87 @@ impl Library {
     }
 }
 
+fn take_field(map: &mut serde_json::Map<String, Value>, key: &str) -> Value {
+    map.remove(key).unwrap_or(Value::Null)
+}
+
+fn take_string(map: &mut serde_json::Map<String, Value>, key: &str) -> Value {
+    match map.remove(key) {
+        Some(v @ Value::String(_)) => v,
+        _ => Value::String(String::new()),
+    }
+}
+
+fn take_array(map: &mut serde_json::Map<String, Value>, key: &str) -> Value {
+    match map.remove(key) {
+        Some(v @ Value::Array(_)) => v,
+        _ => Value::Array(Vec::new()),
+    }
+}
+
 pub(super) fn metadata(a: &Value) -> Value {
-    let d = &a["description"];
-    let mut link = codec::url(s(&a["extra"]["booth_url"]));
+    metadata_owned(a.clone())
+}
+
+fn metadata_owned(mut a: Value) -> Value {
+    let Some(mut obj) = a.as_object_mut().map(std::mem::take) else {
+        return json!({});
+    };
+    let mut desc = match obj.remove("description") {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    let mut link = obj
+        .get("extra")
+        .map(|e| codec::url(s(&e["booth_url"])))
+        .unwrap_or_default();
+    let booth_item_id = take_field(&mut desc, "boothItemId");
     if link.is_empty()
-        && let Some(id) = codec::booth_id(&d["boothItemId"])
+        && let Some(id) = codec::booth_id(&booth_item_id)
     {
         link = codec::canonical(id);
     }
-    json!({"name":s(&d["name"]),"creator":s(&d["creator"]),"assetType":s(&a["assetType"]),"category":s(&a["category"]),
-        "tags":array(&d["tags"]),"supportedAvatars":array(&a["supportedAvatars"]),"dependencies":array(&d["dependencies"]),
-        "boothItemId":d["boothItemId"],"boothUrl":link,"createdAt":d.get("createdAt").filter(|v|!v.is_null()).cloned().unwrap_or(json!(0)),
-        "publishedAt":d["publishedAt"]})
+    let created_at = match desc.remove("createdAt") {
+        Some(v) if !v.is_null() => v,
+        _ => json!(0),
+    };
+    let mut out = serde_json::Map::with_capacity(11);
+    out.insert("name".to_owned(), take_string(&mut desc, "name"));
+    out.insert("creator".to_owned(), take_string(&mut desc, "creator"));
+    out.insert("assetType".to_owned(), take_string(&mut obj, "assetType"));
+    out.insert("category".to_owned(), take_string(&mut obj, "category"));
+    out.insert("tags".to_owned(), take_array(&mut desc, "tags"));
+    out.insert(
+        "supportedAvatars".to_owned(),
+        take_array(&mut obj, "supportedAvatars"),
+    );
+    out.insert(
+        "dependencies".to_owned(),
+        take_array(&mut desc, "dependencies"),
+    );
+    out.insert("boothItemId".to_owned(), booth_item_id);
+    out.insert("boothUrl".to_owned(), Value::String(link));
+    out.insert("createdAt".to_owned(), created_at);
+    out.insert(
+        "publishedAt".to_owned(),
+        take_field(&mut desc, "publishedAt"),
+    );
+    Value::Object(out)
 }
 pub(super) fn list(ctx: &Context) -> Result<Value> {
     let lib = Library::read(ctx)?;
     let mut meta = BTreeMap::new();
-    for a in &lib.assets {
-        let id = s(&a["id"]);
-        if !id.is_empty() && !lib.restricted.contains(id) {
-            meta.insert(id, metadata(a));
+    for mut a in lib.assets {
+        let id = a
+            .as_object_mut()
+            .and_then(|m| m.remove("id"))
+            .and_then(|v| match v {
+                Value::String(s) => Some(s),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if !id.is_empty() && !lib.restricted.contains(&id) {
+            meta.insert(id, metadata_owned(a));
         }
     }
     let mut shared: BTreeMap<String, Vec<Value>> = BTreeMap::new();

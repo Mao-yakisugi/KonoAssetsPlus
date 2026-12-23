@@ -14,7 +14,7 @@
 
 - 本版本為公開測試中的 Beta 版。與原版共用資料或測試前，請務必先將原版資料夾**備份至其他位置**。
 - **預設推薦（日常正式使用）為「原版 KonoAsset + 外掛對接擴充（`KonoAsset-Ext` / Addon ZIP）」**。內含改編主程式的 **Portable ZIP / NSIS 安裝程式（`KonoAsset+Plus`）定位為測試與驗證環境專用**。
-- 目前啟動 `KonoAsset-Ext`（本機橋接）需安裝 **Python 3（僅用標準函式庫，無須額外安裝套件）**。（*正分階段遷移至免 Python 的 Rust 單一執行檔 `KonoAsset-Bridge.exe`。*）
+- Windows 版內建單一執行檔 **`KonoAsset-Bridge.exe`（Rust）**，**無須安裝 Python 即可執行**。（*僅在使用 Python 原生外掛時需要 Python 3。*）
 - 測試期間若與原版共用儲存目錄，**請勿同時啟動或編輯原版 KonoAsset 與 KonoAsset+Plus**。
 - 本專案與原版 KonoAsset 開發者無關，為非官方分支與擴充工具。程式碼授權條款請見 [`LICENSE`](../LICENSE) 及 [`KonoAsset-Plus/LICENSE`](../KonoAsset-Plus/LICENSE)（MIT License），應用程式圖示授權條款請見 [`LICENSE (icon)`](../LICENSE%20(icon))（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。
 
@@ -26,7 +26,7 @@
 |---|---|---|
 | **作業系統** | **必需** | Windows 10 / 11（64 位元） |
 | **原版 KonoAsset** | **標準模式必需** | 推薦的 **原版對接模式（Addon ZIP / `KonoAsset-Ext`）** 需搭配官方原版 KonoAsset 使用；僅測試用 **Portable ZIP / NSIS 版** 內含改編主程式可獨立執行 |
-| **Python 3（建議 3.9+）** | **目前橋接必需** | 啟動 `KonoAsset-Ext`（本機橋接、Web 儀表板、瀏覽器擴充、外掛、MCP）所需。**僅使用標準函式庫（`sqlite3` 等），免 `pip` 安裝套件**（*正分階段遷移至免 Python 的 Rust 單一執行檔 `KonoAsset-Bridge.exe`*） |
+| **Python 3（建議 3.9+）** | **選用（僅 Python 原生外掛需要）** | Windows 發行版內建獨立執行檔 **`KonoAsset-Bridge.exe`，免 Python 即可執行**。僅在使用 Python 原生外掛（`runner: "python"`）、開發原始碼啟動或相容性測試時需要（僅用標準函式庫，免 `pip`） |
 | **Chrome / Edge** | 選用 | 使用 BOOTH / VTYLE 自動匯入及下載紀錄批次匯入瀏覽器擴充時需要 |
 | **WebView2 Runtime** | 僅測試版主程式必需 | Microsoft Edge WebView2 Runtime（僅啟動測試用 `KonoAsset+Plus` 主程式時需要，Windows 11 內建） |
 | **事前備份** | **強烈建議** | 與原版共用資料前，請務必先將原版資料夾完整備份至其他位置 |

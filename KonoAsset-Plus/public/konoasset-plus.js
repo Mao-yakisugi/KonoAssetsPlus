@@ -6783,10 +6783,10 @@
     };
     const root = document.getElementById("root");
     if (root) new MutationObserver(records => {
-      if (_activePlusView && !document.querySelector("[data-preference-tab]")) {
+      if (_activePlusView && records.some(r => r.removedNodes.length > 0) && !document.querySelector("[data-preference-tab]")) {
         closePlusViews();
       }
-      if (document.getElementById("kp-settings-nav-btn")) return;
+      if (timer || document.getElementById("kp-settings-nav-btn")) return;
       for (const record of records) {
         for (const node of record.addedNodes) {
           if (node.nodeType === 1 && (node.matches("[data-preference-tab]") || node.querySelector("[data-preference-tab]"))) {
@@ -6807,15 +6807,57 @@
     applyBrandElements();
     setTimeout(() => syncThemeToBridge(loadSettings()), 600);
     let retry = 5000;
+    let reconnectTimer = null;
+    let reconnectInFlight = false;
+    let pendingReconnect = false;
+    function scheduleReconnect(delay) {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      if (document.hidden) return;
+      reconnectTimer = setTimeout(reconnect, delay);
+    }
     async function reconnect() {
+      reconnectTimer = null;
+      if (document.hidden) return;
+      if (reconnectInFlight) {
+        pendingReconnect = true;
+        return;
+      }
+      reconnectInFlight = true;
       try {
         await refreshBridgeStatus(true);
       } finally {
-        setTimeout(reconnect, _bridgeOnline ? 5000 : retry);
-        retry = _bridgeOnline ? 5000 : Math.min(60000, retry * 2);
+        reconnectInFlight = false;
+        if (pendingReconnect && !document.hidden) {
+          pendingReconnect = false;
+          retry = 5000;
+          scheduleReconnect(0);
+        } else {
+          pendingReconnect = false;
+          const nextDelay = _bridgeOnline ? 5000 : retry;
+          retry = _bridgeOnline ? 5000 : Math.min(60000, retry * 2);
+          scheduleReconnect(nextDelay);
+        }
       }
     }
-    setTimeout(reconnect, 800);
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
+        } else {
+          retry = 5000;
+          if (reconnectInFlight) {
+            pendingReconnect = true;
+          } else {
+            scheduleReconnect(0);
+          }
+        }
+      });
+    }
+    scheduleReconnect(800);
   }
 
   if (document.readyState === "loading") {

@@ -10,7 +10,7 @@
 ## 1. 系統需求與事前準備
 
 - **作業系統**：Windows 10 / 11（64 位元）
-- **Python**：Python 3.x（由原始碼啟動本機橋接時需要；僅使用標準函式庫，無須安裝額外套件）
+- **Python**：無須安裝（Windows 發行版內建獨立執行檔 `KonoAsset-Bridge.exe`，免 Python 即可執行。僅在使用 Python 原生外掛或開發原始碼啟動時需要 Python 3.x）
 - **瀏覽器擴充功能**：Google Chrome 或 Microsoft Edge（支援 Manifest V3）
 - **事前備份（重要）**：與原版 KonoAsset 共用資料或測試前，務必將原版資料庫資料夾完整複製到其他位置備份。
 

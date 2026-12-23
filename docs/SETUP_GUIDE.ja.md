@@ -10,7 +10,7 @@
 ## 1. 動作要件と事前準備
 
 - **OS**: Windows 10 / 11（64-bit）
-- **Python**: Python 3.x（ソースからブリッジを起動する場合。標準ライブラリのみで動作し、追加パッケージ不要）
+- **Python**: 不要（Windows 版は単一バイナリ `KonoAsset-Bridge.exe` を同梱しているため Python 未導入でも動作します。Python 製ネイティブプラグイン利用時・開発時のソース起動時のみ Python 3.x が必要です）
 - **ブラウザ拡張**: Google Chrome または Microsoft Edge（Manifest V3 対応）
 - **事前バックアップ（重要）**: 本家 KonoAsset の既存データと併用・共有する前に、必ず本家のライブラリフォルダを別の場所へ丸ごとコピーしてバックアップを取ってください。
 

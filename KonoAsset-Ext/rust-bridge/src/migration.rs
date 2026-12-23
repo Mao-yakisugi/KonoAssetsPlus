@@ -54,7 +54,7 @@ struct Lookup {
 impl Lookup {
     fn load(ctx: &Context) -> Result<Self> {
         let mut map = Self::default();
-        store::visit_assets(&ctx.library_root, |_, asset| map.insert(&asset))?;
+        store::visit_assets_ref(&ctx.library_root, |_, asset| map.insert(asset))?;
         Ok(map)
     }
     fn insert(&mut self, asset: &Value) {

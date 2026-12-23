@@ -1,9 +1,63 @@
 //! 本体のメタデータを検証し、保存直前に読み込み元と照合する。
-use crate::protection::{check_path, validate};
-use crate::protection::{library_lock, validate_header};
+use crate::protection::{check_path, library_lock, validate, validate_header};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::{fs, io::ErrorKind, path::Path};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
+    time::SystemTime,
+};
+
+const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CACHE_FILES: usize = 64;
+
+struct CachedFile {
+    len: u64,
+    modified: Option<SystemTime>,
+    sha256: [u8; 32],
+    assets: Arc<Vec<Value>>,
+}
+
+#[derive(Default)]
+struct ReadCache {
+    total_bytes: usize,
+    entries: HashMap<PathBuf, CachedFile>,
+}
+
+impl ReadCache {
+    fn remove(&mut self, path: &Path) {
+        if let Some(old) = self.entries.remove(path) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.len as usize);
+        }
+    }
+
+    fn insert(&mut self, path: PathBuf, entry: CachedFile) {
+        self.remove(&path);
+        let size = entry.len as usize;
+        if size > MAX_CACHE_BYTES {
+            return;
+        }
+        if self.entries.len() >= MAX_CACHE_FILES || self.total_bytes + size > MAX_CACHE_BYTES {
+            self.entries.clear();
+            self.total_bytes = 0;
+        }
+        self.total_bytes += size;
+        self.entries.insert(path, entry);
+    }
+}
+
+static READ_CACHE: LazyLock<Mutex<ReadCache>> = LazyLock::new(|| Mutex::new(ReadCache::default()));
+
+fn invalidate_cache(path: &Path) {
+    READ_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(path);
+}
 
 pub(crate) struct Snapshot {
     pub data: Value,
@@ -66,10 +120,11 @@ impl crate::Context {
             "外部で変更されたため復旧を中止しました"
         );
         if let Some(file) = restore {
-            file.persist(path)?;
+            file.persist(&path)?;
         } else {
-            fs::remove_file(path)?;
+            fs::remove_file(&path)?;
         }
+        invalidate_cache(&path);
         Ok(())
     }
 
@@ -114,10 +169,11 @@ impl crate::Context {
             "保存中に外部で変更されました"
         );
         if snapshot.source.is_some() {
-            tmp.persist(path)?;
+            tmp.persist(&path)?;
         } else {
-            tmp.persist_noclobber(path)?;
+            tmp.persist_noclobber(&path)?;
         }
+        invalidate_cache(&path);
         Ok(info)
     }
 }
@@ -131,30 +187,76 @@ pub const ASSET_TYPE_FILES: [(&str, &str); 4] = [
 
 pub fn list_all_assets(root: &Path) -> Result<Vec<Value>> {
     let mut assets = Vec::new();
-    visit_assets(root, |kind, mut asset| {
-        asset["assetType"] = Value::from(kind);
-        assets.push(asset);
+    visit_assets_ref(root, |kind, asset| {
+        let mut copy = asset.clone();
+        copy["assetType"] = Value::from(kind);
+        assets.push(copy);
     })?;
     Ok(assets)
 }
 
-/// 集計だけを行う場合は、ファイルをまたいでメタデータを保持しない。
-pub(crate) fn visit_assets(root: &Path, mut visit: impl FnMut(&str, Value)) -> Result<()> {
+fn load_cached_assets(path: &Path, filename: &str) -> Result<Option<Arc<Vec<Value>>>> {
+    let bytes = match fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            invalidate_cache(path);
+            return Ok(None);
+        }
+        result => result.with_context(|| format!("読み込めません {filename}"))?,
+    };
+    let len = bytes.len() as u64;
+    let modified = fs::metadata(path).ok().and_then(|m| m.modified().ok());
+    let sha256: [u8; 32] = Sha256::digest(&bytes).into();
+    if let Some(cached) = READ_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entries
+        .get(path)
+        .filter(|entry| entry.len == len && entry.modified == modified && entry.sha256 == sha256)
+        .map(|entry| Arc::clone(&entry.assets))
+    {
+        return Ok(Some(cached));
+    }
+    let mut raw: Value =
+        serde_json::from_slice(&bytes).with_context(|| format!("JSON が不正です {filename}"))?;
+    validate_header(&raw, filename)?;
+    let assets: Vec<Value> = raw["data"]
+        .as_array_mut()
+        .unwrap()
+        .drain(..)
+        .map(|asset| {
+            ensure!(asset.is_object(), "レコードが不正です {filename}");
+            Ok(asset)
+        })
+        .collect::<Result<_>>()?;
+    let assets = Arc::new(assets);
+    if bytes.len() <= MAX_CACHE_BYTES {
+        READ_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            path.to_path_buf(),
+            CachedFile {
+                len,
+                modified,
+                sha256,
+                assets: Arc::clone(&assets),
+            },
+        );
+    } else {
+        invalidate_cache(path);
+    }
+    Ok(Some(assets))
+}
+
+/// 参照のみで走査する（外部変更は SHA-256 で即時検知）。
+/// 書き込みパスはキャッシュを一切使用しない。
+pub(crate) fn visit_assets_ref(root: &Path, mut visit: impl FnMut(&str, &Value)) -> Result<()> {
     let lock = library_lock(root)?;
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     for (kind, filename) in ASSET_TYPE_FILES {
         let path = root.join("metadata").join(filename);
         check_path(root, &path)?;
-        let bytes = match fs::read(path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            result => result.with_context(|| format!("読み込めません {filename}"))?,
-        };
-        let mut raw: Value = serde_json::from_slice(&bytes)
-            .with_context(|| format!("JSON が不正です {filename}"))?;
-        validate_header(&raw, filename)?;
-        for asset in raw["data"].as_array_mut().unwrap().drain(..) {
-            ensure!(asset.is_object(), "レコードが不正です {filename}");
-            visit(kind, asset);
+        if let Some(assets) = load_cached_assets(&path, filename)? {
+            for asset in assets.iter() {
+                visit(kind, asset);
+            }
         }
     }
     Ok(())
@@ -245,6 +347,48 @@ mod tests {
             fs::write(metadata.join("avatars.json"), bad.to_string())?;
             assert!(list_all_assets(dir.path()).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn cache_detects_single_byte_change_with_same_size_and_mtime() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let metadata = dir.path().join("metadata");
+        fs::create_dir(&metadata)?;
+        let file_path = metadata.join("avatars.json");
+        let original = br#"{"version":3,"data":[{"id":"a1","description":{"name":"Alpha"}}]}"#;
+        fs::write(&file_path, original)?;
+        let fixed_mtime = fs::metadata(&file_path)?.modified()?;
+
+        // Warm cache
+        let first = list_all_assets(dir.path())?;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0]["description"]["name"], "Alpha");
+
+        // Overwrite with exact same byte length and restore exact same mtime
+        let modified = br#"{"version":3,"data":[{"id":"a1","description":{"name":"Bravo"}}]}"#;
+        assert_eq!(original.len(), modified.len());
+        let file = fs::OpenOptions::new().write(true).open(&file_path)?;
+        use std::io::Write;
+        (&file).write_all(modified)?;
+        file.set_modified(fixed_mtime)?;
+        drop(file);
+
+        let second = list_all_assets(dir.path())?;
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0]["description"]["name"], "Bravo");
+
+        // Also confirm visit_assets_ref observes the same updated data
+        let mut seen = Vec::new();
+        visit_assets_ref(dir.path(), |_, asset| {
+            seen.push(
+                asset["description"]["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        })?;
+        assert_eq!(seen, vec!["Bravo"]);
         Ok(())
     }
 }

@@ -3,7 +3,7 @@
 # KonoAsset-Ext / KonoAsset+Plus 拡張ブリッジ (v0.1.0-beta.1)
 
 本家 KonoAsset 本体を一切改造せず、後から追加・併用でき、不要になれば削除しても本家がそのまま動き続ける非破壊設計の拡張ツールです。
-`KonoAsset-Ext` (`v0.1.0-beta.1`) では **Python 3 標準ライブラリのみ（外部パッケージ不要）** でローカル HTTP API ブリッジを構築し、本家 KonoAsset / `KonoAsset+Plus` およびブラウザ拡張（Chrome / Edge Manifest V3）と安全に連携します。
+`KonoAsset-Ext` (`v0.1.0-beta.1`) では Windows 向けに **Python 不要の単一バイナリ（Rust 製 `KonoAsset-Bridge.exe`）** を採用し、本家 KonoAsset / `KonoAsset+Plus` およびブラウザ拡張（Chrome / Edge Manifest V3）と安全に連携します（Python 製ネイティブプラグインを利用する場合のみ Python 3 が必要です。開発・互換テスト用の `backend/*.py` はリポジトリ内に維持しています）。
 
 ## 主な機能
 1. **バックアップ＆復元**
@@ -19,11 +19,12 @@
    - 拡張機能としても、`http://127.0.0.1:18321/` のローカル画面としても操作可能
 
 ## 起動方法
-Windows の通常利用では `Start_Windows.bat` をダブルクリックしてください。手動で起動する場合は以下を実行します。
-```bash
+Windows の通常利用では `Start_Windows.bat` をダブルクリックしてください（同階層または `rust-bridge/` の `KonoAsset-Bridge.exe` を優先起動し、`--open` でダッシュボードを自動で開きます）。手動で起動する場合は以下を実行します。
+```powershell
 cd KonoAsset-Ext
-python -m backend.server --config plugin_data/config.json
+.\KonoAsset-Bridge.exe --config plugin_data\config.json --open
 ```
+開発時に `KonoAsset-Bridge.exe` が無く `backend/server.py` がある場合のみ、Python 3（`python -m backend.server --config plugin_data/config.json`）へフォールバックします。
 起動後、ブラウザで `http://127.0.0.1:18321/` を開くか、Chrome / Edge の拡張機能ページ（デベロッパーモード）から `extension/` フォルダを読み込んでください。
 
 ## 自動テストの実行

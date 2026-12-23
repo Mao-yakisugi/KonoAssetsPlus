@@ -6,7 +6,7 @@ pub(super) fn items(db: &Connection) -> Result<Vec<Value>> {
 
 pub(super) fn enriched(ctx: &Context) -> Result<Value> {
     let mut existing = HashMap::new();
-    store::visit_assets(&ctx.library_root, |_, a| {
+    store::visit_assets_ref(&ctx.library_root, |_, a| {
         if let Some(id) = a["description"]["boothItemId"].as_i64() {
             existing.insert(id, (a["id"].clone(), a["description"]["name"].clone()));
         }

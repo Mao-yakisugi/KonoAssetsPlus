@@ -4,57 +4,168 @@ use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::sync::LazyLock;
 
+fn opt_string_val(row: &Row<'_>, idx: usize) -> rusqlite::Result<Value> {
+    Ok(match row.get::<_, Option<String>>(idx)? {
+        Some(s) => Value::String(s),
+        None => Value::Null,
+    })
+}
+
+fn extra_row_fixed(row: &Row<'_>) -> rusqlite::Result<(String, Value)> {
+    let asset_id: String = row.get(0)?;
+    let raw_tags = row.get::<_, Option<String>>(5)?.unwrap_or_default();
+    let tags_val: Value = serde_json::from_str(&raw_tags).unwrap_or_default();
+    let cleaned_tags = json!(clean(&tags_val));
+    let raw_meta = row.get::<_, Option<String>>(9)?.unwrap_or_default();
+    let parsed_meta = serde_json::from_str::<Value>(&raw_meta)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_default();
+    let sensitive_override = Value::String(row.get::<_, Option<String>>(11)?.unwrap_or_default());
+
+    let mut map = serde_json::Map::with_capacity(13);
+    map.insert("asset_id".to_owned(), Value::String(asset_id.clone()));
+    map.insert("release_date".to_owned(), opt_string_val(row, 1)?);
+    map.insert("purchase_date".to_owned(), opt_string_val(row, 2)?);
+    map.insert("booth_shop_url".to_owned(), opt_string_val(row, 3)?);
+    map.insert("manual_fit".to_owned(), Value::Bool(row.get::<_, bool>(4)?));
+    map.insert("avatar_compat_tags".to_owned(), cleaned_tags);
+    map.insert("polygon_count".to_owned(), opt_string_val(row, 6)?);
+    map.insert("material_count".to_owned(), opt_string_val(row, 7)?);
+    map.insert("spec_notes".to_owned(), opt_string_val(row, 8)?);
+    map.insert("is_adult".to_owned(), Value::Bool(row.get::<_, bool>(10)?));
+    map.insert("sensitive_override".to_owned(), sensitive_override);
+    map.insert("updated_at".to_owned(), opt_string_val(row, 12)?);
+    map.insert("meta".to_owned(), parsed_meta);
+    Ok((asset_id, Value::Object(map)))
+}
+
+fn license_row_fixed(row: &Row<'_>) -> rusqlite::Result<(String, Value)> {
+    let asset_id: String = row.get(0)?;
+    let mut map = serde_json::Map::with_capacity(8);
+    map.insert("asset_id".to_owned(), Value::String(asset_id.clone()));
+    map.insert("allow_modify".to_owned(), opt_string_val(row, 1)?);
+    map.insert("allow_redistribute".to_owned(), opt_string_val(row, 2)?);
+    map.insert("allow_commercial".to_owned(), opt_string_val(row, 3)?);
+    map.insert("require_credit".to_owned(), opt_string_val(row, 4)?);
+    map.insert("license_url".to_owned(), opt_string_val(row, 5)?);
+    map.insert("notes".to_owned(), opt_string_val(row, 6)?);
+    map.insert("updated_at".to_owned(), opt_string_val(row, 7)?);
+    Ok((asset_id, Value::Object(map)))
+}
+
 fn row_value(row: &Row<'_>) -> rusqlite::Result<Value> {
-    let mut value = json!({});
-    for (idx, name) in row.as_ref().column_names().iter().enumerate() {
-        value[*name] = if matches!(*name, "manual_fit" | "is_adult") {
-            json!(row.get::<_, bool>(idx)?)
+    let cols = row.as_ref().column_names();
+    let mut map = serde_json::Map::with_capacity(cols.len());
+    for (idx, name) in cols.iter().enumerate() {
+        let val = if matches!(*name, "manual_fit" | "is_adult") {
+            Value::Bool(row.get::<_, bool>(idx)?)
         } else {
-            json!(row.get::<_, Option<String>>(idx)?)
+            opt_string_val(row, idx)?
         };
+        map.insert((*name).to_owned(), val);
     }
-    Ok(value)
+    Ok(Value::Object(map))
 }
 
 fn extra_row(row: &Row<'_>) -> rusqlite::Result<Value> {
     let mut v = row_value(row)?;
-    let tags: Value = serde_json::from_str(string(&v["avatar_compat_tags"])).unwrap_or_default();
-    v["avatar_compat_tags"] = json!(clean(&tags));
-    let meta = v
-        .as_object_mut()
-        .unwrap()
-        .remove("meta_json")
+    let obj = v.as_object_mut().unwrap();
+    let raw_tags = obj
+        .get("avatar_compat_tags")
+        .map(string)
         .unwrap_or_default();
-    v["meta"] = serde_json::from_str::<Value>(string(&meta))
+    let tags: Value = serde_json::from_str(raw_tags).unwrap_or_default();
+    let cleaned_tags = json!(clean(&tags));
+    obj.insert("avatar_compat_tags".to_owned(), cleaned_tags);
+    let meta = obj.remove("meta_json").unwrap_or_default();
+    let parsed_meta = serde_json::from_str::<Value>(string(&meta))
         .ok()
         .filter(Value::is_object)
         .unwrap_or_default();
-    if v["sensitive_override"].is_null() {
-        v["sensitive_override"] = json!("")
+    obj.insert("meta".to_owned(), parsed_meta);
+    if obj.get("sensitive_override").is_none_or(Value::is_null) {
+        obj.insert(
+            "sensitive_override".to_owned(),
+            Value::String(String::new()),
+        );
     }
     Ok(v)
 }
 
+pub(crate) fn list_box_extras(db: &Connection) -> Result<std::collections::HashMap<String, Value>> {
+    let mut stmt = db.prepare(
+        "SELECT asset_id, booth_shop_url, is_adult, sensitive_override FROM asset_extras",
+    )?;
+    let mut result = std::collections::HashMap::new();
+    let rows = stmt.query_map([], |row| {
+        let id: String = row.get(0)?;
+        let booth_shop_url = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let is_adult: bool = row.get(2)?;
+        let sensitive_override = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+        let mut map = serde_json::Map::with_capacity(3);
+        map.insert("booth_shop_url".to_owned(), Value::String(booth_shop_url));
+        map.insert("is_adult".to_owned(), Value::Bool(is_adult));
+        map.insert(
+            "sensitive_override".to_owned(),
+            Value::String(sensitive_override),
+        );
+        Ok((id, Value::Object(map)))
+    })?;
+    for row in rows {
+        let (k, v) = row?;
+        result.insert(k, v);
+    }
+    Ok(result)
+}
+
+pub(crate) fn list_extras_map(db: &Connection) -> Result<std::collections::HashMap<String, Value>> {
+    let mut stmt = db.prepare(
+        "SELECT asset_id, release_date, purchase_date, booth_shop_url, manual_fit,
+                avatar_compat_tags, polygon_count, material_count, spec_notes,
+                meta_json, is_adult, sensitive_override, updated_at
+         FROM asset_extras",
+    )?;
+    let mut result = std::collections::HashMap::new();
+    for row in stmt.query_map([], extra_row_fixed)? {
+        let (key, val) = row?;
+        result.insert(key, val);
+    }
+    Ok(result)
+}
+
 pub(crate) fn list_extras(db: &Connection) -> Result<Value> {
-    let mut stmt = db.prepare("SELECT * FROM asset_extras")?;
-    let mut result = json!({});
-    for row in stmt.query_map([], extra_row)? {
-        let v = row?;
-        let key = string(&v["asset_id"]).to_owned();
-        result[key] = v;
+    let map = list_extras_map(db)?;
+    let mut obj = serde_json::Map::with_capacity(map.len());
+    for (k, v) in map {
+        obj.insert(k, v);
+    }
+    Ok(Value::Object(obj))
+}
+
+pub(super) fn list_licenses_map(
+    db: &Connection,
+) -> Result<std::collections::HashMap<String, Value>> {
+    let mut stmt = db.prepare(
+        "SELECT asset_id, allow_modify, allow_redistribute, allow_commercial,
+                require_credit, license_url, notes, updated_at
+         FROM asset_licenses",
+    )?;
+    let mut result = std::collections::HashMap::new();
+    for row in stmt.query_map([], license_row_fixed)? {
+        let (key, val) = row?;
+        result.insert(key, val);
     }
     Ok(result)
 }
 
 pub(super) fn list_licenses(db: &Connection) -> Result<Value> {
-    let mut stmt = db.prepare("SELECT * FROM asset_licenses")?;
-    let mut result = json!({});
-    for row in stmt.query_map([], row_value)? {
-        let v = row?;
-        let key = string(&v["asset_id"]).to_owned();
-        result[key] = v;
+    let map = list_licenses_map(db)?;
+    let mut obj = serde_json::Map::with_capacity(map.len());
+    for (k, v) in map {
+        obj.insert(k, v);
     }
-    Ok(result)
+    Ok(Value::Object(obj))
 }
 
 pub(super) fn empty_extra() -> Value {

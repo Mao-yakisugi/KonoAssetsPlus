@@ -10,7 +10,7 @@
 ## 1. 运行要求与准备工作
 
 - **操作系统**：Windows 10 / 11（64 位）
-- **Python**：Python 3.x（源码启动本地桥接时需要；仅依赖标准库，无需额外安装第三方包）
+- **Python**：无需安装（Windows 分发版内置独立二进制 `KonoAsset-Bridge.exe`，免 Python 即可运行。仅在使用 Python 原生插件或开发源码启动时需要 Python 3.x）
 - **浏览器扩展**：Google Chrome 或 Microsoft Edge（支持 Manifest V3）
 - **提前备份（重要）**：在与原版 KonoAsset 共享数据或测试前，请务必将原版库文件夹完整复制到其他目录做备份。
 

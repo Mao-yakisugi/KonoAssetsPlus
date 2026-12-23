@@ -4,7 +4,9 @@
 
 ■ 起動と認証
 通常起動は Start_KonoAsset_Plus.bat、開発起動は Start_KonoAsset_Dev.bat を使います。
-通常のブリッジはポート18321です。ブラウザ拡張にはダッシュボード設定の API Token を登録してください。
+通常のブリッジは同梱の KonoAsset-Bridge.exe（Python 不要）でポート18321に起動します。
+Python 製ネイティブプラグインを利用する場合のみ Python 3 が必要です。
+ブラウザ拡張にはダッシュボード設定の API Token を登録してください。
 テスト用の KonoAsset-Ext/Start_Windows_Test.bat はポート18322の専用ダッシュボードを開きます。
 通常の本体とブラウザ拡張はテスト用ブリッジには接続しません。
 保存先の共有と動作確認については docs/compatibility.md を参照してください。

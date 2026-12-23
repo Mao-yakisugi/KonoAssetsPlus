@@ -33,7 +33,7 @@
       "../../../LICENSE": "LICENSE",
       "../../LICENSE (icon)": "LICENSE (icon)",
       "../../../README.md": "README.md",
-      "../../../KonoAsset-Ext/backend/*.py": "KonoAsset-Ext/backend/",
+      "../../../KonoAsset-Ext/KonoAsset-Bridge.exe": "KonoAsset-Ext/KonoAsset-Bridge.exe",
       "../../../KonoAsset-Ext/bundled_plugins": "KonoAsset-Ext/bundled_plugins",
       "../../../KonoAsset-Ext/extension": "KonoAsset-Ext/extension",
       "../../../KonoAsset-Ext/sample_plugins": "KonoAsset-Ext/sample_plugins",

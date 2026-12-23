@@ -11,10 +11,12 @@ pub(super) const LINK: &str =
 
 pub(crate) fn list_boxes(db: &Connection) -> Result<Vec<Value>> {
     let mut q = db.prepare(
-        "SELECT b.id,name,coalesce(icon,''),sort_order,ai_hidden,is_r18_default,updated_at,
-        (SELECT count(*) FROM asset_boxes WHERE box_id=b.id),
-        (SELECT count(*) FROM shared_box_items WHERE box_id=b.id)
-        FROM boxes b ORDER BY is_r18_default,sort_order,id",
+        "SELECT b.id, b.name, coalesce(b.icon, ''), b.sort_order, b.ai_hidden, b.is_r18_default, b.updated_at,
+                coalesce(ac.cnt, 0), coalesce(sc.cnt, 0)
+         FROM boxes b
+         LEFT JOIN (SELECT box_id, count(*) AS cnt FROM asset_boxes GROUP BY box_id) ac ON ac.box_id = b.id
+         LEFT JOIN (SELECT box_id, count(*) AS cnt FROM shared_box_items GROUP BY box_id) sc ON sc.box_id = b.id
+         ORDER BY b.is_r18_default, b.sort_order, b.id",
     )?;
     Ok(q.query_map([],|r|Ok(json!({
         "id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"icon":r.get::<_,String>(2)?,

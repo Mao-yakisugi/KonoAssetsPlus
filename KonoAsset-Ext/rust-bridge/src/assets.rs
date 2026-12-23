@@ -72,11 +72,13 @@ fn missing(asset: &Value) -> Vec<&'static str> {
 }
 
 pub(crate) fn box_assets(ctx: &Context) -> Result<Vec<Value>> {
-    let extras = list_extras(ctx.conn()?)?;
+    let mut extras = sidecar::list_box_extras(ctx.conn()?)?;
     let mut items = store::list_all_assets(&ctx.library_root)?;
     for item in &mut items {
         let id = string(&item["id"]);
-        item["extra"] = extras.get(id).cloned().unwrap_or_else(|| json!({}));
+        if let Some(extra) = extras.remove(id) {
+            item["extra"] = extra;
+        }
     }
     Ok(items)
 }
@@ -85,13 +87,14 @@ pub(crate) fn list_enriched_assets(ctx: &Context) -> Result<Vec<Value>> {
     static SHOP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"https?://[a-zA-Z0-9-]+\.booth\.pm/(?:[a-z]{2}/)?items/\d+").unwrap()
     });
-    let licenses = sidecar::list_licenses(ctx.conn()?)?;
-    let extras = list_extras(ctx.conn()?)?;
+    let mut licenses = sidecar::list_licenses_map(ctx.conn()?)?;
+    let mut extras = sidecar::list_extras_map(ctx.conn()?)?;
     let groups = load_groups(&config::plugin(&ctx.config))?;
     let mut items = store::list_all_assets(&ctx.library_root)?;
     for item in &mut items {
         let id = string(&item["id"]);
-        let mut extra = extras.get(id).cloned().unwrap_or_else(sidecar::empty_extra);
+        let mut extra = extras.remove(id).unwrap_or_else(sidecar::empty_extra);
+        let license = licenses.remove(id).unwrap_or(Value::Null);
         let desc = &item["description"];
         if !flag(&extra, "booth_shop_url", false) {
             if let Some(url) = SHOP.find(string(&desc["memo"])) {
@@ -100,7 +103,7 @@ pub(crate) fn list_enriched_assets(ctx: &Context) -> Result<Vec<Value>> {
                 extra["booth_shop_url"] = json!(format!("https://booth.pm/ja/items/{id}"));
             }
         }
-        item["license"] = licenses[id].clone();
+        item["license"] = license;
         item["missingFields"] = json!(missing(item));
         item["meta"] = extra["meta"].clone();
         item["extra"] = extra;

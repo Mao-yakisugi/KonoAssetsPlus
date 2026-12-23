@@ -122,7 +122,7 @@ pub(super) fn check(ctx: &Context, body: &Value) -> Result<Value> {
     let filter = selection(body)?;
     let mut seen = HashSet::new();
     let mut targets = vec![];
-    store::visit_assets(&ctx.library_root, |_, asset| {
+    store::visit_assets_ref(&ctx.library_root, |_, asset| {
         let desc = &asset["description"];
         if let Some(id) = desc["boothItemId"].as_i64()
             && filter.as_ref().is_none_or(|f| f.contains(&id))

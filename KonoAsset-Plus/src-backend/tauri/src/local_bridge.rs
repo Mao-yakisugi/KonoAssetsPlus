@@ -106,6 +106,20 @@ fn config_path(dir: &Path, local_data: Option<PathBuf>) -> PathBuf {
     }
 }
 
+fn bridge_commands(
+    dir: &Path,
+    exe: bool,
+    source: bool,
+    usable: impl FnMut(&str, &[&str]) -> bool,
+) -> Vec<Command> {
+    let native = exe.then(|| Command::new(dir.join(BRIDGE_EXE)));
+    let python = source
+        .then(|| python_commands(usable))
+        .into_iter()
+        .flatten();
+    native.into_iter().chain(python).collect()
+}
+
 pub fn run(resources: Option<PathBuf>, local_data: Option<PathBuf>) {
     if TcpStream::connect_timeout(&([127, 0, 0, 1], 18321).into(), Duration::from_millis(150))
         .is_ok()
@@ -126,12 +140,7 @@ pub fn run(resources: Option<PathBuf>, local_data: Option<PathBuf>) {
         return;
     };
     let config = config_path(&dir, local_data);
-    let native = exe.then(|| Command::new(dir.join(BRIDGE_EXE)));
-    let python = source
-        .then(|| python_commands(python_usable))
-        .into_iter()
-        .flatten();
-    for mut command in native.into_iter().chain(python) {
+    for mut command in bridge_commands(&dir, exe, source, python_usable) {
         command.env_remove("KAP_DEV_SERVER");
         #[cfg(debug_assertions)]
         command.env("KAP_DEV_SERVER", "1");
@@ -243,5 +252,37 @@ mod tests {
         assert_eq!(config_path(dir, local.clone()), fallback);
         fs::write(&portable, "{}").unwrap();
         assert_eq!(config_path(dir, local), portable);
+    }
+
+    #[test]
+    fn finds_standalone_bridge_exe_without_python_backend() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("KonoAsset-Ext");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(BRIDGE_EXE), "").unwrap();
+        let bridge = find_bridge([root.path().to_owned()]).unwrap();
+        assert_eq!(bridge.dir, dir);
+        assert!(bridge.exe);
+        assert!(!bridge.source);
+    }
+
+    #[test]
+    fn prefers_bridge_exe_when_both_exe_and_python_exist() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("KonoAsset-Ext");
+        fs::create_dir_all(dir.join("backend")).unwrap();
+        fs::write(dir.join(BRIDGE_EXE), "").unwrap();
+        fs::write(dir.join("backend/__init__.py"), "").unwrap();
+        fs::write(dir.join("backend/server.py"), "").unwrap();
+        let bridge = find_bridge([root.path().to_owned()]).unwrap();
+        assert!(bridge.exe);
+        assert!(bridge.source);
+        let cmds = bridge_commands(&bridge.dir, bridge.exe, bridge.source, |bin, _| bin == "python");
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds[0].get_program(), dir.join(BRIDGE_EXE).as_os_str());
+        assert_eq!(cmds[1].get_program(), "python");
+        let solo = bridge_commands(&bridge.dir, true, false, |_, _| true);
+        assert_eq!(solo.len(), 1);
+        assert_eq!(solo[0].get_program(), dir.join(BRIDGE_EXE).as_os_str());
     }
 }
