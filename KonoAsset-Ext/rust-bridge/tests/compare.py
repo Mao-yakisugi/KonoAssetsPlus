@@ -61,8 +61,8 @@ def command(path):
 
 
 @contextmanager
-def running(path):
-    with subprocess.Popen(command(path), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+def running(path, env=None):
+    with subprocess.Popen(command(path), stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as proc:
         try:
             lines = Queue()
             threading.Thread(target=lambda: lines.put(proc.stdout.readline()), daemon=True).start()
@@ -238,6 +238,7 @@ def isolation(root, path):
         assert request(port, "/api/config", AUTH)[2]["environment"] == "TEST"
         assert request(port, "/api/config", AUTH, {"watch_dirs": [str(root)]})[0] == 400
         assert request(port, "/api/config", AUTH, {"projectPath": str(root)})[0] == 400
+        assert request(port, "/api/boxes", AUTH, {"projectPath": str(root)})[0] == 400
         assert request(port, "/api/config", AUTH, {"plugin_data_dir": str(root)})[0] == 400
         assert request(port, "/", {})[1]["content-security-policy"] == "frame-ancestors 'self'"
 
@@ -267,5 +268,11 @@ with TemporaryDirectory() as tmp:
     path = root / "plugin/config.json"
     PluginConfig(str(root / "data"), str(path.parent), api_token="fixture",
                  mcp_token="private", mcp_local_full_token="private-full").save(path)
-    {"http": http, "lifecycle": lifecycle, "managed": managed,
-     "isolation": isolation, "settings": settings}[CASE](root, path)
+    if CASE in {"assets", "boxes", "storage", "migration", "guards"}:
+        from paired import paired
+        from importlib import import_module
+        with paired(root, running, request) as api:
+            import_module(CASE).run(root, path, api)
+    else:
+        {"http": http, "lifecycle": lifecycle, "managed": managed,
+         "isolation": isolation, "settings": settings}[CASE](root, path)

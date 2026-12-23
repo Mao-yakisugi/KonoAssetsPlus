@@ -29,6 +29,7 @@ struct Server {
 struct Policy {
     clients: Vec<&'static str>,
     origins: Vec<String>,
+    extra: std::sync::RwLock<Vec<String>>,
     test_mode: bool,
     frame_policy: String,
     token: String,
@@ -51,7 +52,7 @@ impl Policy {
     fn new(config: &Value, port: u16, dev: bool) -> Self {
         let test_mode = config["port"] == 18322;
         let mut clients = Vec::new();
-        let mut origins = vec![
+        let origins = vec![
             format!("http://127.0.0.1:{port}"),
             format!("http://localhost:{port}"),
         ];
@@ -64,9 +65,6 @@ impl Policy {
             if dev {
                 clients.push("http://localhost:1420");
             }
-            if let Some(extra) = config["allowed_origins"].as_array() {
-                origins.extend(extra.iter().filter_map(Value::as_str).map(str::to_owned));
-            }
         }
         let frame_policy = std::iter::once("frame-ancestors 'self'")
             .chain(clients.iter().copied())
@@ -75,6 +73,7 @@ impl Policy {
         Self {
             clients,
             origins,
+            extra: std::sync::RwLock::new(Self::extra_origins(config)),
             test_mode,
             frame_policy,
             token: config["api_token"].as_str().unwrap_or_default().to_owned(),
@@ -82,12 +81,26 @@ impl Policy {
         }
     }
 
+    fn extra_origins(config: &Value) -> Vec<String> {
+        config["allowed_origins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn allows(&self, origin: &str) -> bool {
         !matches!(origin, "" | "null")
             && (self.origins.iter().any(|s| s == origin)
                 || self.clients.contains(&origin)
                 || (!self.test_mode
-                    && (origin.starts_with("chrome-extension://")
+                    && (self
+                        .extra
+                        .read()
+                        .is_ok_and(|list| list.iter().any(|o| o == origin))
+                        || origin.starts_with("chrome-extension://")
                         || origin.starts_with("moz-extension://"))))
     }
 
@@ -218,18 +231,30 @@ async fn dispatch(server: Arc<Server>, parts: Parts, body: Body) -> Response {
     let Ok(worker) = server.workers.clone().acquire_owned().await else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Server shutting down");
     };
+    let path = parts.uri.path();
+    let scoped = parts.method == Method::POST && !global(path);
+    let before = if scoped {
+        let app = server.app.clone();
+        tokio::task::spawn_blocking(move || app.lock().ok()?.library_id.clone())
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let payload = if parts.method == Method::POST {
-        if parts.uri.path() != "/api/config" {
-            return unknown_endpoint(parts.uri.path());
-        }
+        let limit = match path {
+            "/api/migration/preview" | "/api/migration/import" => 16 * 1024 * 1024,
+            _ => MAX_BODY,
+        };
         let length = single(&parts.headers, "content-length").and_then(|v| v.parse::<u64>().ok());
-        if let Some(length) = length.filter(|&n| n > MAX_BODY as u64) {
+        if let Some(length) = length.filter(|&n| n > limit as u64) {
             return error(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                format!("Request body too large ({length} bytes > {MAX_BODY} bytes)"),
+                format!("Request body too large ({length} bytes > {limit} bytes)"),
             );
         }
-        match tokio::time::timeout(Duration::from_secs(15), to_bytes(body, MAX_BODY)).await {
+        match tokio::time::timeout(Duration::from_secs(15), to_bytes(body, limit)).await {
             Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "Request timeout"),
             Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
             Ok(Ok(bytes)) => Some(bytes),
@@ -241,7 +266,7 @@ async fn dispatch(server: Arc<Server>, parts: Parts, body: Body) -> Response {
     };
     match tokio::task::spawn_blocking(move || {
         let _worker = worker;
-        handle(&server, parts, payload.as_deref())
+        handle(&server, parts, payload.as_deref(), before.as_deref())
     })
     .await
     {
@@ -258,7 +283,41 @@ fn connection_view(query: Option<&str>) -> bool {
         .eq(["connection"])
 }
 
-fn handle(server: &Server, parts: Parts, payload: Option<&[u8]>) -> anyhow::Result<Response> {
+fn global(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/config" | "/api/shared-bodies" | "/api/categorize/rules"
+    ) || path.starts_with("/api/migration/")
+        || path.starts_with("/api/boxes")
+        || (path.starts_with("/api/assets/")
+            && (path.ends_with("/boxes") || path.ends_with("/sensitive")))
+}
+
+fn api_error(err: anyhow::Error, post: bool) -> Response {
+    let status = if !post {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else if err.is::<crate::protection::Running>() {
+        StatusCode::CONFLICT
+    } else if let Some(io) = err.downcast_ref::<std::io::Error>() {
+        if io.kind() == std::io::ErrorKind::NotFound {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    } else if err.is::<rusqlite::Error>() || err.is::<tempfile::PersistError>() {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    error(status, err)
+}
+
+fn handle(
+    server: &Server,
+    parts: Parts,
+    payload: Option<&[u8]>,
+    before: Option<&str>,
+) -> anyhow::Result<Response> {
     let mut patch = match payload {
         None => None,
         Some([]) => Some(json!({})),
@@ -305,8 +364,15 @@ fn handle(server: &Server, parts: Parts, payload: Option<&[u8]>) -> anyhow::Resu
         .as_mut()
         .and_then(Value::as_object_mut)
         .and_then(|m| m.remove("libraryId"));
-    if (parts.headers.contains_key(LIBRARY)
-        && (shown.is_none() || shown != ctx.library_id.as_deref()))
+    let scoped = payload.is_some() && !global(path);
+    let identified = shown.is_some_and(|s| !s.is_empty())
+        || requested
+            .as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+    if (scoped && (!identified || before != ctx.library_id.as_deref()))
+        || (parts.headers.contains_key(LIBRARY)
+            && (shown.is_none() || shown != ctx.library_id.as_deref()))
         || requested.is_some_and(|id| {
             !id.is_null() && (id.as_str().is_none() || id.as_str() != ctx.library_id.as_deref())
         })
@@ -318,26 +384,25 @@ fn handle(server: &Server, parts: Parts, payload: Option<&[u8]>) -> anyhow::Resu
             }),
         ));
     }
+    if scoped && ctx.check_identity().is_err() {
+        return Ok(respond(
+            StatusCode::CONFLICT,
+            json!({
+                "code":"target_mismatch","error":"Plus本体で保存先と共有承認を確認し、画面を再読み込みしてください"
+            }),
+        ));
+    }
+    if let Some(body) = &patch
+        && let Err(err) = crate::config::check_project_path(&ctx.config, body)
+    {
+        return Ok(api_error(err, true));
+    }
     let value = match path {
         "/api/config" => {
             if let Some(patch) = patch {
                 match ctx.update_config(patch) {
                     Ok(config) => config,
-                    Err(e) => {
-                        let status = match e.downcast_ref::<std::io::Error>() {
-                            Some(io) if io.kind() == std::io::ErrorKind::NotFound => {
-                                StatusCode::NOT_FOUND
-                            }
-                            Some(_) => StatusCode::INTERNAL_SERVER_ERROR,
-                            None if e.is::<rusqlite::Error>()
-                                || e.is::<tempfile::PersistError>() =>
-                            {
-                                StatusCode::INTERNAL_SERVER_ERROR
-                            }
-                            None => StatusCode::BAD_REQUEST,
-                        };
-                        return Ok(error(status, e));
-                    }
+                    Err(e) => return Ok(api_error(e, true)),
                 }
             } else if connection_view(parts.uri.query()) {
                 ctx.connection_config()
@@ -345,7 +410,40 @@ fn handle(server: &Server, parts: Parts, payload: Option<&[u8]>) -> anyhow::Resu
                 ctx.public_config()?
             }
         }
-        "/api/stats" => ctx.stats()?,
+        "/api/stats" if patch.is_none() => ctx.stats()?,
+        _ if path.starts_with("/api/") => {
+            let query = parts.uri.query().unwrap_or_default();
+            let body = patch.as_ref();
+            let result = if path.starts_with("/api/migration/") {
+                let res = crate::migration::route(&mut ctx, path, body);
+                if path == "/api/migration/import" && matches!(res, Ok(Some((200, _)))) {
+                    *server
+                        .policy
+                        .extra
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner()) = Policy::extra_origins(&ctx.config);
+                }
+                res
+            } else if path.starts_with("/api/boxes")
+                || (path.starts_with("/api/assets/")
+                    && (path.ends_with("/boxes") || path.ends_with("/sensitive")))
+            {
+                crate::boxes::route(&ctx, path, query, body)
+            } else if path.starts_with("/api/assets")
+                || path.starts_with("/api/licenses")
+                || path.starts_with("/api/categorize/")
+                || path == "/api/shared-bodies"
+            {
+                crate::assets::route(&ctx, path, query, body)
+            } else {
+                crate::storage::route(&ctx, path, query, body)
+            };
+            return Ok(match result {
+                Ok(Some((status, value))) => respond(StatusCode::from_u16(status)?, value),
+                Ok(None) => unknown_endpoint(path),
+                Err(e) => api_error(e, body.is_some()),
+            });
+        }
         _ => {
             drop(ctx);
             return assets::get(

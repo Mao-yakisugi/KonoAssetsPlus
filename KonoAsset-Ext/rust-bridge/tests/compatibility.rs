@@ -40,3 +40,24 @@ fn test_environment_isolation() {
 fn concurrent_updates_and_failed_save() {
     compare("settings");
 }
+
+#[test]
+fn boxes() {
+    compare("boxes");
+}
+#[test]
+fn assets() {
+    compare("assets");
+}
+#[test]
+fn storage() {
+    compare("storage");
+}
+#[test]
+fn migration() {
+    compare("migration");
+}
+#[test]
+fn guards() {
+    compare("guards");
+}

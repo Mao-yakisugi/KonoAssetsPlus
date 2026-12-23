@@ -191,6 +191,7 @@ fn inherit_uuid(records: &mut Records, key: &str, root: &Path, local: &Path) -> 
 
 fn plan(root: &Path, plugin: &Path, mode: &str) -> Result<Plan> {
     let registry = plugin.join("libraries").join("identities.json");
+    crate::protection::check_path(plugin, &registry)?;
     let previous = optional_bytes(&registry)?;
     let mut records: Records = serde_json::from_slice(previous.as_deref().unwrap_or(b"{}"))
         .context("ライブラリ識別情報が不正です")?;
@@ -324,6 +325,7 @@ pub fn activate(
     let _guard = IDENTITY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = resolve(root)?;
     let dir = plugin.join("libraries");
+    crate::protection::check_path(plugin, &dir.join(".identities.lock"))?;
     fs::create_dir_all(&dir)?;
     // ほかのプロセスが別のライブラリを開く場合も台帳の更新が衝突しないようにする。
     let registry_lock = fs::File::options()
@@ -335,7 +337,16 @@ pub fn activate(
         .try_lock()
         .context("識別台帳のロックを取得できません")?;
     let plan = plan(&root, plugin, mode)?;
-    let mut db = db::connect(&dir.join(&plan.id).join("sidecar.sqlite3"))?;
+    let owner = dir.join(&plan.id);
+    for name in [
+        "sidecar.sqlite3",
+        "sidecar.sqlite3-wal",
+        "sidecar.sqlite3-shm",
+        "sidecar.sqlite3-journal",
+    ] {
+        crate::protection::check_path(plugin, &owner.join(name))?;
+    }
+    let mut db = db::connect(&owner.join("sidecar.sqlite3"))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     db::initialize(&tx)?;
     claim_owner(&tx, &plan.id, &root, mode)?;

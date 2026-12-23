@@ -16,7 +16,7 @@ mod shortcuts;
 #[cfg(test)]
 mod tests;
 
-fn defaults() -> Value {
+pub(crate) fn defaults() -> Value {
     json!({
         "konoasset_data_dir": "",
         "plugin_data_dir": "",
@@ -199,8 +199,7 @@ pub fn save(path: &Path, cfg: &Value) -> Result<()> {
     Ok(())
 }
 
-// API では接続先やトークンなどを直接書き換えられないようにする。
-pub fn patch(cfg: &Value, patch: &Value) -> Result<(Value, bool)> {
+pub(crate) fn check_project_path(cfg: &Value, patch: &Value) -> Result<()> {
     if cfg["port"] == 18322
         && let Some(path) = patch["projectPath"].as_str().filter(|s| !s.is_empty())
     {
@@ -211,6 +210,11 @@ pub fn patch(cfg: &Value, patch: &Value) -> Result<(Value, bool)> {
             "テスト環境外のパスは使用できません"
         );
     }
+    Ok(())
+}
+
+// API では接続先やトークンなどを直接書き換えられないようにする。
+pub fn patch(cfg: &Value, patch: &Value) -> Result<(Value, bool)> {
     let mut next = cfg.clone();
     let mut rebuild = false;
     if let Some(mode) = patch.get("share_original") {

@@ -1,8 +1,93 @@
 //! 本体のメタデータは読み取り専用。欠けているファイルやディレクトリは作成しない。
+use crate::protection::{check_path, validate};
 use crate::protection::{library_lock, validate_header};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{fs, io::ErrorKind, path::Path};
+
+pub(crate) struct Snapshot {
+    pub data: Value,
+    source: Option<Vec<u8>>,
+}
+
+fn metadata_file(root: &Path, kind: &str) -> Result<(&'static str, std::path::PathBuf)> {
+    let filename = ASSET_TYPE_FILES
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .context("未対応のアセット種別です")?
+        .1;
+    let path = root.join("metadata").join(filename);
+    check_path(root, &path)?;
+    Ok((filename, path))
+}
+
+fn read_source(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        result => Ok(Some(result?)),
+    }
+}
+
+pub(crate) fn load_raw(root: &Path, kind: &str) -> Result<Snapshot> {
+    let (name, path) = metadata_file(root, kind)?;
+    let source = read_source(&path)?;
+    let data = match &source {
+        Some(bytes) => serde_json::from_slice(bytes)?,
+        None => serde_json::json!({"version":3,"data":[]}),
+    };
+    validate_header(&data, name)?;
+    Ok(Snapshot { data, source })
+}
+
+impl crate::Context {
+    pub(crate) fn save_raw(
+        &self,
+        kind: &str,
+        snapshot: &Snapshot,
+        reason: &str,
+        allow: bool,
+        create_backup: bool,
+    ) -> Result<Value> {
+        use std::io::Write;
+        let root = &self.library_root;
+        let lock = library_lock(root)?;
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.check_write(allow)?;
+        let (name, path) = metadata_file(root, kind)?;
+        let current = load_raw(root, kind)?;
+        validate(&current.data, name)?;
+        ensure!(
+            current.source == snapshot.source,
+            "外部で変更されました。再読み込みしてください"
+        );
+        drop(current);
+        validate(&snapshot.data, name)?;
+        let info = if create_backup {
+            crate::storage::create_backup(self, reason, true)?
+        } else {
+            Value::Null
+        };
+        let parent = path.parent().context("保存先が不正です")?;
+        fs::create_dir_all(parent)?;
+        check_path(root, &path)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(&mut tmp, &snapshot.data)?;
+        tmp.write_all(b"\n")?;
+        tmp.as_file().sync_all()?;
+        self.check_write(allow)?;
+        check_path(root, &path)?;
+        ensure!(
+            read_source(&path)? == snapshot.source,
+            "保存中に外部で変更されました"
+        );
+        if snapshot.source.is_some() {
+            tmp.persist(path)?;
+        } else {
+            tmp.persist_noclobber(path)?;
+        }
+        Ok(info)
+    }
+}
 
 pub const ASSET_TYPE_FILES: [(&str, &str); 4] = [
     ("Avatar", "avatars.json"),
@@ -25,7 +110,9 @@ pub(crate) fn visit_assets(root: &Path, mut visit: impl FnMut(&str, Value)) -> R
     let lock = library_lock(root)?;
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     for (kind, filename) in ASSET_TYPE_FILES {
-        let bytes = match fs::read(root.join("metadata").join(filename)) {
+        let path = root.join("metadata").join(filename);
+        check_path(root, &path)?;
+        let bytes = match fs::read(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             result => result.with_context(|| format!("読み込めません {filename}"))?,
         };

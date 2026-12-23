@@ -6,16 +6,30 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod assets;
+mod boxes;
 pub mod config;
 pub mod db;
 pub mod http;
 pub mod identity;
+mod migration;
 pub mod protection;
 mod stats;
+mod storage;
 pub mod store;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub type App = Arc<Mutex<Context>>;
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false)
+}
+
+fn percent_decode(value: &str) -> String {
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8_lossy()
+        .into_owned()
+}
 
 /// Path.resolve(strict=False) と同様、まだ存在しない末尾部分を保持する。
 pub fn resolve(path: &Path) -> Result<PathBuf> {
@@ -56,6 +70,49 @@ pub struct Context {
 }
 
 impl Context {
+    fn conn(&self) -> Result<&Connection> {
+        self.db.as_ref().context("SQLite未接続")
+    }
+
+    fn backups_dir(&self) -> Result<PathBuf> {
+        let base = config::plugin(&self.config);
+        let dir = base
+            .join("libraries")
+            .join(self.library_id.as_ref().context("ライブラリ未接続")?)
+            .join("backups");
+        protection::check_path(&base, &dir)?;
+        Ok(dir)
+    }
+
+    fn check_identity(&self) -> Result<()> {
+        if self.config["port"] != 18322 && (self.managed || identity::managed_files()) {
+            ensure!(
+                identity::selection()?.is_some(),
+                "Plus本体の保存先と共有承認を確認してください"
+            );
+            config::verify_target(&self.config, &self.library_root)?;
+        }
+        ensure!(
+            self.library_id.as_ref() == Some(&self.current_id(&self.config)?),
+            "ライブラリが入れ替わりました。再読み込みしてください"
+        );
+        Ok(())
+    }
+
+    fn check_write(&self, allow: bool) -> Result<()> {
+        self.check_identity()?;
+        ensure!(
+            self.library_root.is_dir(),
+            std::io::Error::new(std::io::ErrorKind::NotFound, "保存先に再接続してください")
+        );
+        config::verify_target(&self.config, &self.library_root)?;
+        protection::permit_write(
+            store::is_konoasset_running(),
+            self.config["share_original"] == true,
+            allow,
+        )
+    }
+
     pub fn open(path: PathBuf) -> Result<Self> {
         let mut ctx = Self {
             config: config::load(&path)?,

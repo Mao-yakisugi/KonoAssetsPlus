@@ -8,6 +8,86 @@ use std::{
 };
 use uuid::Uuid;
 
+#[derive(Debug)]
+pub(crate) struct Running;
+
+impl std::fmt::Display for Running {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("本体の停止を確認できないため書き込みを保留しました")
+    }
+}
+impl std::error::Error for Running {}
+
+pub(crate) fn permit_write(running: Option<bool>, shared: bool, allow: bool) -> Result<()> {
+    ensure!(
+        running == Some(false) || (running == Some(true) && allow && !shared),
+        Running
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+fn multiple_links(path: &Path, _: &std::fs::Metadata) -> std::io::Result<bool> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
+    };
+    let file = std::fs::File::options()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file は呼び出しの間有効であり、info は対応する出力構造体。
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks > 1)
+}
+
+#[cfg(unix)]
+fn multiple_links(_: &Path, meta: &std::fs::Metadata) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(meta.nlink() > 1)
+}
+
+/// 基点は設定・承認済みのディレクトリ。未作成の末尾も親参照なしで検証する。
+pub(crate) fn check_path(base: &Path, path: &Path) -> Result<()> {
+    use std::{io::ErrorKind, path::Component};
+    const INVALID: &str = "許可された保存先の範囲外です";
+    let suffix = path
+        .strip_prefix(base)
+        .map_err(|_| anyhow::anyhow!(INVALID))?;
+    let mut current = base.to_path_buf();
+    for part in std::iter::once(None).chain(suffix.components().map(Some)) {
+        if let Some(component) = part {
+            let Component::Normal(name) = component else {
+                anyhow::bail!(INVALID)
+            };
+            ensure!(!name.to_string_lossy().contains(':'), INVALID);
+            current.push(name);
+        }
+        let meta = match current.symlink_metadata() {
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        ensure!(!meta.is_symlink(), INVALID);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            ensure!(
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                INVALID
+            );
+        }
+        ensure!(
+            meta.is_dir() || (meta.is_file() && !multiple_links(&current, &meta)?),
+            INVALID
+        );
+    }
+    Ok(())
+}
+
 type LibraryLocks = HashMap<PathBuf, Weak<Mutex<()>>>;
 static LOCKS: LazyLock<Mutex<LibraryLocks>> = LazyLock::new(Mutex::default);
 
@@ -26,7 +106,7 @@ pub fn library_lock(path: &Path) -> Result<Arc<Mutex<()>>> {
 pub fn validate_header(raw: &Value, filename: &str) -> Result<()> {
     ensure!(
         raw["version"].as_u64() == Some(3) && raw["data"].is_array(),
-        "未対応のメタデータ形式です {filename}"
+        "Unsupported metadata: {filename}"
     );
     Ok(())
 }
@@ -63,7 +143,7 @@ pub fn validate(raw: &Value, filename: &str) -> Result<()> {
                 && (desc["publishedAt"].is_null() || desc["publishedAt"].is_i64())
                 && (filename == "avatars.json" || item["category"].is_string())
                 && (filename != "avatarWearables.json" || strings(&item["supportedAvatars"])),
-            "v3 レコードが不正です {filename}"
+            "Invalid v3 record: {filename}"
         );
     }
     Ok(())
@@ -71,6 +151,32 @@ pub fn validate(raw: &Value, filename: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_or_unknown_state_cannot_be_overridden() {
+        for (running, shared, allow, ok) in [
+            (None, false, true, false),
+            (Some(true), true, true, false),
+            (Some(true), false, false, false),
+            (Some(true), false, true, true),
+            (Some(false), true, false, true),
+        ] {
+            assert_eq!(super::permit_write(running, shared, allow).is_ok(), ok);
+        }
+    }
+
+    #[test]
+    fn no_parent_or_hard_link() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path();
+        let file = base.join("origin");
+        std::fs::write(&file, "test")?;
+        super::check_path(base, &file)?;
+        std::fs::hard_link(&file, base.join("link"))?;
+        assert!(super::check_path(base, &file).is_err());
+        assert!(super::check_path(base, &base.join("none/../outside")).is_err());
+        Ok(())
+    }
+
     use super::*;
     use serde_json::json;
 
