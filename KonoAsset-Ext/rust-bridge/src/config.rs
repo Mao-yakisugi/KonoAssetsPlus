@@ -57,7 +57,8 @@ pub(crate) fn defaults() -> Value {
         "unity_toggle_hotkey": "F9",
         "app_shortcuts_enabled": true,
         "app_shortcut_bindings": {},
-        "bundled_plugins_initialized": false
+        "bundled_plugins_initialized": false,
+        "bundled_plugins_seeded_ids": []
     })
 }
 
@@ -162,6 +163,9 @@ pub fn load(path: &Path) -> Result<Value> {
     }
     cfg["ui_lang"] = json!(language(&cfg["ui_lang"]).unwrap_or("ja"));
     cfg["app_shortcut_bindings"] = shortcuts::clean(&cfg["app_shortcut_bindings"]);
+    if !cfg["bundled_plugins_seeded_ids"].is_array() {
+        cfg["bundled_plugins_seeded_ids"] = json!([]);
+    }
     if parent(path)
         .file_name()
         .is_some_and(|s| s == "plugin_data_test")

@@ -193,9 +193,12 @@ class PluginConfig:
     app_shortcuts_enabled: bool = True
     app_shortcut_bindings: Dict[str, str] = field(default_factory=dict)
     bundled_plugins_initialized: bool = False
+    bundled_plugins_seeded_ids: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.ui_lang = normalize_ui_lang(self.ui_lang, strict=False)
+        if not isinstance(self.bundled_plugins_seeded_ids, list):
+            self.bundled_plugins_seeded_ids = []
         if not isinstance(self.app_shortcut_bindings, dict):
             self.app_shortcut_bindings = {}
         else:

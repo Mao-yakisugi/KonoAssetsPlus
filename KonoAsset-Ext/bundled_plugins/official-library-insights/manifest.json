@@ -1,13 +1,13 @@
 {
   "id": "official-library-insights",
   "name": "ライブラリ整理チェッカー",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "KonoAsset+Plus Official",
-  "description": "アセット種別内訳・タグ未設定・カテゴリ未設定・メモ未記入を安全に読み取り専用で集計します。",
+  "description": "アセット種別内訳・タグ未設定・カテゴリ未設定・メモ未記入を読み取り専用で集計します（おまけ：VRChat 改変チェックリスト付き）。",
   "minAppVersion": "0.1.0",
   "injects": {
     "renderer": "renderer.js",
     "css": "style.css"
   },
-  "permissions": ["ui:settings", "assets:read", "toast", "i18n"]
+  "permissions": ["ui:settings", "assets:read", "storage", "toast", "i18n"]
 }

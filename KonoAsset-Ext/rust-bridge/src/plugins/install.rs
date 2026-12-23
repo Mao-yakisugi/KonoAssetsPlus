@@ -319,6 +319,10 @@ pub(super) fn official(bundled: Option<&Path>) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn is_retired(meta: &Value, pid: &str) -> bool {
+    meta["plugins"][pid]["retired"] == true
+}
+
 pub(super) fn bundled_list(dir: &Path, bundled: &Path) -> Result<Value> {
     let (root, meta) = pack(bundled)?;
     let data = state(dir)?;
@@ -333,6 +337,9 @@ pub(super) fn bundled_list(dir: &Path, bundled: &Path) -> Result<Value> {
             continue;
         };
         let pid = text(&m["id"]);
+        if is_retired(&meta, pid) {
+            continue;
+        }
         let extra = &meta["plugins"][pid];
         let inst = installed.get(pid);
         let version = inst.map(|v| text(&v["version"])).unwrap_or_default();
@@ -374,7 +381,11 @@ pub(super) fn bundled_install(dir: &Path, bundled: &Path, body: &Value) -> Resul
         );
     }
     let ids = if body["pluginIds"].is_null() {
-        available.keys().map(String::as_str).collect::<Vec<_>>()
+        available
+            .keys()
+            .map(String::as_str)
+            .filter(|pid| !is_retired(&meta, pid))
+            .collect::<Vec<_>>()
     } else {
         body["pluginIds"]
             .as_array()
@@ -407,4 +418,84 @@ pub(super) fn bundled_install(dir: &Path, bundled: &Path, body: &Value) -> Resul
         installed.push(item);
     }
     Ok(json!({"ok":true,"installed":installed,"installedCount":installed.len(),"skipped":skipped}))
+}
+
+/// 初回導入・アップデート時の増分公式プラグイン配布を行う。
+/// ユーザーが手動で削除した過去配布済みプラグインは復活させず、
+/// 未配布の新規公式プラグイン追加と、既存インストール済み公式プラグインのバージョン更新のみ実行する。
+pub(super) fn bundled_sync(
+    dir: &Path,
+    bundled: &Path,
+    already_initialized: bool,
+    seeded_ids: &[String],
+) -> Result<(Vec<String>, bool)> {
+    let (root, meta) = pack(bundled)?;
+    if !root.is_dir() {
+        return Ok((seeded_ids.to_vec(), false));
+    }
+    let mut prev: std::collections::BTreeSet<String> = seeded_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut seeded = prev.clone();
+    if already_initialized && seeded.is_empty() {
+        if let Some(plugins) = meta["plugins"].as_object() {
+            for (pid, info) in plugins {
+                if info["legacyInitial"] == true {
+                    seeded.insert(pid.clone());
+                }
+            }
+        }
+        for p in dirs(dir)? {
+            if let Ok((m, _)) = parse(&p) {
+                let pid = text(&m["id"]);
+                if !pid.is_empty() {
+                    seeded.insert(pid.to_owned());
+                }
+            }
+        }
+    }
+    let mut touched = false;
+    for p in dirs(&root)? {
+        if !p.join("manifest.json").is_file() {
+            continue;
+        }
+        let Ok((m, _)) = parse(&p) else {
+            continue;
+        };
+        let pid = text(&m["id"]);
+        if pid.is_empty() {
+            continue;
+        }
+        if is_retired(&meta, pid) {
+            seeded.insert(pid.to_owned());
+            continue;
+        }
+        let dest = dir.join(pid);
+        if dest.is_dir() {
+            seeded.insert(pid.to_owned());
+            if let Ok((inst_m, _)) = parse(&dest)
+                && text(&inst_m["version"]) != text(&m["version"])
+            {
+                commit(dir, &p, true, false)?;
+                touched = true;
+            }
+            continue;
+        }
+        if !seeded.contains(pid) {
+            commit(dir, &p, false, false)?;
+            if meta["plugins"][pid]["defaultEnabled"] != false {
+                enable(dir, pid, true, false)?;
+            }
+            seeded.insert(pid.to_owned());
+            touched = true;
+        }
+    }
+    if !already_initialized {
+        prev.clear();
+    }
+    let changed = !already_initialized || touched || seeded != prev;
+    Ok((seeded.into_iter().collect(), changed))
 }

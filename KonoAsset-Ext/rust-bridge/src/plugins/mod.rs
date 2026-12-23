@@ -91,16 +91,24 @@ fn root(ctx: &crate::Context) -> Result<PathBuf> {
 }
 
 pub(crate) fn initialize(ctx: &mut crate::Context, bundled: &Path) -> Result<()> {
-    if ctx.config["bundled_plugins_initialized"] == true || !bundled.is_dir() {
+    if !bundled.is_dir() {
         return Ok(());
     }
-    let result = install::bundled_install(&root(ctx)?, bundled, &json!({"overwrite":false}))?;
-    if ["installed", "skipped"]
-        .iter()
-        .any(|k| result[k].as_array().is_some_and(|a| !a.is_empty()))
-    {
+    let already_initialized = ctx.config["bundled_plugins_initialized"] == true;
+    let seeded_ids: Vec<String> = ctx.config["bundled_plugins_seeded_ids"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let (next_seeded, changed) =
+        install::bundled_sync(&root(ctx)?, bundled, already_initialized, &seeded_ids)?;
+    if changed || !already_initialized || next_seeded != seeded_ids {
         let mut config = ctx.config.clone();
         config["bundled_plugins_initialized"] = json!(true);
+        config["bundled_plugins_seeded_ids"] = json!(next_seeded);
         ctx.save_settings(config)?;
     }
     Ok(())
@@ -453,6 +461,76 @@ mod tests {
             list(&dir, false, Some(&pack))?["plugins"][0]["provenance"]["official"],
             false
         );
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_sync_adds_new_plugins_without_restoring_removed_and_updates_version() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("plugins");
+        let pack = tmp.path().join("bundled_plugins");
+        fs::create_dir(&dir)?;
+
+        // 既存環境（v0.1 相当）: legacy-kept(v1.0.0) のみ導入済み＆ON＆データあり、legacy-removed は手動削除済み
+        fixture(
+            &dir,
+            json!({"id":"legacy-kept","name":"既存","version":"1.0.0","permissions":["storage"]}),
+        )?;
+        enable(&dir, "legacy-kept", true, false)?;
+        let mut st = state(&dir)?;
+        st["legacy-kept"]["storage"] = json!({"note":"keep-me"});
+        save(&dir, &st)?;
+
+        // 新パック（v0.2 相当）: legacy-kept が v1.1.0 に更新、new-plugin 追加、retired-plugin 引退
+        fixture(
+            &pack,
+            json!({"id":"legacy-kept","name":"既存","version":"1.1.0","permissions":["storage"]}),
+        )?;
+        fixture(
+            &pack,
+            json!({"id":"legacy-removed","name":"削除済み","version":"1.0.0"}),
+        )?;
+        fixture(
+            &pack,
+            json!({"id":"retired-plugin","name":"引退","version":"1.0.0"}),
+        )?;
+        fixture(
+            &pack,
+            json!({"id":"new-plugin","name":"新規","version":"1.0.0"}),
+        )?;
+        fs::write(
+            pack.join("pack.json"),
+            r#"{
+              "version": "1.3.0",
+              "plugins": {
+                "legacy-kept": { "defaultEnabled": true, "legacyInitial": true },
+                "legacy-removed": { "defaultEnabled": true, "legacyInitial": true },
+                "retired-plugin": { "defaultEnabled": false, "legacyInitial": true, "retired": true },
+                "new-plugin": { "defaultEnabled": false }
+              }
+            }"#,
+        )?;
+
+        let (seeded, changed) = install::bundled_sync(&dir, &pack, true, &[])?;
+        assert!(changed);
+        assert!(dir.join("new-plugin").is_dir());
+        assert!(!dir.join("legacy-removed").exists());
+        assert!(!dir.join("retired-plugin").exists());
+        assert_eq!(parse(&dir.join("legacy-kept"))?.0["version"], "1.1.0");
+        let st_after = state(&dir)?;
+        assert_eq!(st_after["legacy-kept"]["enabled"], true);
+        assert_eq!(st_after["legacy-kept"]["storage"]["note"], "keep-me");
+        assert_eq!(st_after["new-plugin"]["enabled"], false);
+        assert_eq!(install::bundled_list(&dir, &pack)?["totalCount"], 3);
+
+        // 2回目は差分なし、かつユーザーが new-plugin を削除しても復活しない
+        let (seeded2, changed2) = install::bundled_sync(&dir, &pack, true, &seeded)?;
+        assert!(!changed2);
+        assert_eq!(seeded, seeded2);
+        fs::remove_dir_all(dir.join("new-plugin"))?;
+        let (_, changed3) = install::bundled_sync(&dir, &pack, true, &seeded2)?;
+        assert!(!changed3);
+        assert!(!dir.join("new-plugin").exists());
         Ok(())
     }
 }

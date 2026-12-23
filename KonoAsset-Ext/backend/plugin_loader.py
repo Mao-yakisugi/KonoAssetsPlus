@@ -1735,6 +1735,8 @@ def list_bundled_plugins(bundled_dir: Path, plugins_dir: Path) -> Dict[str, Any]
                 continue
             pid = manifest["id"]
             extra = meta_by_id.get(pid) if isinstance(meta_by_id.get(pid), dict) else {}
+            if extra.get("retired") is True:
+                continue
             inst = installed_manifests.get(pid)
             st = state.get(pid) or {}
             storage_info = _summarize_storage(st.get("storage"))
@@ -1809,7 +1811,15 @@ def install_bundled_plugins(
             raise PluginError(f"Duplicate bundled plugin ID: {manifest['id']}")
         available_dirs[manifest["id"]] = (entry, manifest)
 
-    target_ids = sorted(available_dirs.keys()) if wanted is None else [pid for pid in plugin_ids or []]
+    target_ids = (
+        [
+            pid
+            for pid in sorted(available_dirs.keys())
+            if not (isinstance(meta_by_id.get(pid), dict) and meta_by_id[pid].get("retired") is True)
+        ]
+        if wanted is None
+        else [pid for pid in plugin_ids or []]
+    )
     installed: List[Dict[str, Any]] = []
     skipped: List[str] = []
 

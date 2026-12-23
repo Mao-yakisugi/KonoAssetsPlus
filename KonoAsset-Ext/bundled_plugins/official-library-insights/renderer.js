@@ -90,7 +90,114 @@
         api.toast("ライブラリ集計を更新しました", "ok");
       });
 
-      wrap.append(refreshBtn, statsEl, missingListEl);
+      const bonusDetails = document.createElement("details");
+      bonusDetails.className = "oli-bonus";
+      const bonusSummary = document.createElement("summary");
+      bonusSummary.className = "oli-bonus-summary";
+      bonusSummary.textContent = "おまけ：VRChat 改変チェックリスト（必要なときだけ開く）";
+      bonusDetails.appendChild(bonusSummary);
+
+      const CHECKLIST_KEY = "bonus_vrc_checklist_v1";
+      const DEFAULT_CHECK_ITEMS = [
+        { id: "pb", text: "PhysBone / Collider の設定・干渉を確認", done: false },
+        { id: "shader", text: "lilToon / シェーダーの影・リムライト設定を確認", done: false },
+        { id: "tex", text: "テクスチャサイズ・VRAM 容量を確認", done: false },
+        { id: "expr", text: "表情・衣装トグルの動作確認（Gesture Manager）", done: false },
+        { id: "credit", text: "使用アセットの規約・クレジット表記を確認", done: false },
+      ];
+
+      const bonusBody = document.createElement("div");
+      bonusBody.className = "oli-bonus-body";
+
+      const checkRow = document.createElement("div");
+      checkRow.className = "oli-check-controls";
+      const checkInput = document.createElement("input");
+      checkInput.className = "oli-check-input";
+      checkInput.placeholder = "独自のチェック項目を追加...";
+      const checkAddBtn = document.createElement("button");
+      checkAddBtn.type = "button";
+      checkAddBtn.className = "oli-btn oli-btn-sub";
+      checkAddBtn.textContent = "追加";
+      const checkResetBtn = document.createElement("button");
+      checkResetBtn.type = "button";
+      checkResetBtn.className = "oli-btn oli-btn-sub";
+      checkResetBtn.textContent = "全解除";
+      checkRow.append(checkInput, checkAddBtn, checkResetBtn);
+
+      const checkListEl = document.createElement("div");
+      checkListEl.className = "oli-list";
+
+      let checkItems = [];
+      try {
+        const stored = api.storage ? await api.storage.get(CHECKLIST_KEY) : null;
+        checkItems = Array.isArray(stored) && stored.length
+          ? stored
+          : DEFAULT_CHECK_ITEMS.map((x) => ({ ...x }));
+      } catch (_) {
+        checkItems = DEFAULT_CHECK_ITEMS.map((x) => ({ ...x }));
+      }
+
+      async function saveAndDrawChecklist() {
+        if (api.storage) {
+          await api.storage.set(CHECKLIST_KEY, checkItems);
+        }
+        drawChecklist();
+      }
+
+      function drawChecklist() {
+        checkListEl.innerHTML = "";
+        checkItems.forEach((it) => {
+          const row = document.createElement("div");
+          row.className = "oli-check-item";
+
+          const lbl = document.createElement("label");
+          lbl.className = "oli-check-label";
+          const chk = document.createElement("input");
+          chk.type = "checkbox";
+          chk.checked = Boolean(it.done);
+          chk.addEventListener("change", async () => {
+            it.done = chk.checked;
+            await saveAndDrawChecklist();
+          });
+          const span = document.createElement("span");
+          span.textContent = it.text;
+          if (it.done) span.className = "oli-check-done";
+          lbl.append(chk, span);
+
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "oli-btn oli-btn-sub";
+          del.textContent = "×";
+          del.addEventListener("click", async () => {
+            checkItems = checkItems.filter((x) => x.id !== it.id);
+            await saveAndDrawChecklist();
+          });
+
+          row.append(lbl, del);
+          checkListEl.appendChild(row);
+        });
+      }
+
+      checkAddBtn.addEventListener("click", async () => {
+        const text = checkInput.value.trim();
+        if (!text) return;
+        checkItems.push({ id: `custom-${Date.now()}`, text, done: false });
+        checkInput.value = "";
+        await saveAndDrawChecklist();
+        api.toast("チェック項目を追加しました", "ok");
+      });
+
+      checkResetBtn.addEventListener("click", async () => {
+        checkItems = checkItems.map((x) => ({ ...x, done: false }));
+        await saveAndDrawChecklist();
+        api.toast("チェックを全解除しました", "info");
+      });
+
+      bonusBody.append(checkRow, checkListEl);
+      bonusDetails.appendChild(bonusBody);
+      drawChecklist();
+
+      wrap.append(refreshBtn, statsEl, missingListEl, bonusDetails);
       container.innerHTML = "";
       container.appendChild(wrap);
       await load();
