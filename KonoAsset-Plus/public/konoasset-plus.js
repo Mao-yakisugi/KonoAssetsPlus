@@ -1683,7 +1683,7 @@
         ? `color-mix(in srgb, ${tint} ${sidePct}%, transparent)`
         : `color-mix(in srgb, var(--sidebar, var(--card, #ffffff)) ${sidePct}%, transparent)`;
       extraCss.push(
-        `.bg-card, [data-slot="card"], .kp-card, [role="dialog"], .bg-popover { background-color: ${cardColor} !important; ${blurRule} }`,
+        `.bg-card, [data-slot="card"], .kp-card, [role="dialog"]:not(#kap-tutorial-modal):not(#kap-tut-card), .bg-popover { background-color: ${cardColor} !important; ${blurRule} }`,
         `aside, [data-sidebar], .bg-sidebar { background-color: ${sideColor} !important; ${blurRule} }`
       );
     }
@@ -4306,12 +4306,11 @@
 
     const overlay = document.createElement("div");
     overlay.id = "kap-tutorial-modal";
-    overlay.setAttribute("role", "dialog");
-    overlay.setAttribute("aria-labelledby", "kap-tut-title");
     overlay.style.cssText = `
       position:fixed; inset:0; z-index:2147483647; pointer-events:none;
       display:flex; align-items:center; justify-content:center; padding:16px;
-      font-family:inherit;
+      font-family:inherit; background:transparent !important;
+      backdrop-filter:none !important; -webkit-backdrop-filter:none !important;
     `;
     const maskCss = `position:fixed; background:rgba(15,23,42,0.44); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px); pointer-events:auto; transition:all 140ms ease;`;
     overlay.innerHTML = `
@@ -4320,7 +4319,7 @@
       <div id="kap-tut-mask-left" style="${maskCss} left:0; top:0; width:0; height:0;"></div>
       <div id="kap-tut-mask-right" style="${maskCss} left:0; top:0; width:0; height:0;"></div>
       <div id="kap-tut-spotlight-ring" style="position:fixed; display:none; pointer-events:none; border:2px solid ${primary}; border-radius:10px; box-shadow:0 0 0 3px rgba(14,165,233,0.22); transition:all 140ms ease;"></div>
-      <div id="kap-tut-card" style="position:relative; z-index:2; pointer-events:auto; background:${bg};color:${fg};width:100%;max-width:460px;border-radius:14px;border:1px solid ${border};padding:20px 22px;box-shadow:0 20px 50px rgba(0,0,0,0.32);">
+      <div id="kap-tut-card" role="dialog" aria-modal="true" aria-labelledby="kap-tut-title" style="position:relative; z-index:2; pointer-events:auto; background:${bg};color:${fg};width:100%;max-width:460px;border-radius:14px;border:1px solid ${border};padding:20px 22px;box-shadow:0 20px 50px rgba(0,0,0,0.32);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
           <span id="kap-tut-step" style="font-size:11px;font-weight:600;color:${primary};"></span>
           <div style="display:flex;align-items:center;gap:8px;">
@@ -5221,17 +5220,17 @@
         display: flex;
         flex-direction: column;
         flex: 1 1 0;
-        gap: 6px;
-        padding: 8px 8px 0;
-        margin-top: 4px;
-        min-height: 92px;
+        gap: 4px;
+        padding: 4px 8px 0;
+        margin-top: 2px;
+        min-height: 120px;
         overflow: hidden;
       }
       .kp-sidebar-plugins-heading {
         font-size: 12px;
         font-weight: 500;
         color: var(--muted-foreground, hsl(240 3.8% 46.1%));
-        padding: 10px 8px 2px;
+        padding: 6px 8px 2px;
         border-top: 1px solid var(--sidebar-border, var(--border, hsl(240 5.9% 90%)));
         user-select: none;
         flex-shrink: 0;
@@ -5240,10 +5239,10 @@
         display: flex;
         flex-direction: column;
         flex: 1 1 0;
-        gap: 8px;
+        gap: 6px;
         min-height: 0;
         overflow-y: auto;
-        padding: 4px 2px 8px 0;
+        padding: 2px 2px 6px 0;
         scrollbar-width: thin;
       }
       .kp-sidebar-plugins-list::-webkit-scrollbar { width: 5px; }

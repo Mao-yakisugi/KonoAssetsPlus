@@ -28,7 +28,7 @@ type Props = {
 
 export const PreferenceSidebar: FC<Props> = ({ activeTab, setActiveTab }) => {
   const { t } = useLocalization()
-  const { version, backToTopPage, onVersionClick } = usePreferenceSidebar()
+  const { backToTopPage } = usePreferenceSidebar()
 
   return (
     <Sidebar
@@ -48,7 +48,7 @@ export const PreferenceSidebar: FC<Props> = ({ activeTab, setActiveTab }) => {
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupContent className="p-2">
+          <SidebarGroupContent className="px-2 py-1">
             <PreferenceSidebarButton
               id="settings"
               activeTab={activeTab}
@@ -58,7 +58,7 @@ export const PreferenceSidebar: FC<Props> = ({ activeTab, setActiveTab }) => {
               {t('preference:settings')}
             </PreferenceSidebarButton>
           </SidebarGroupContent>
-          <SidebarGroupContent className="p-2">
+          <SidebarGroupContent className="px-2 py-1">
             <PreferenceSidebarButton
               id="adapter"
               activeTab={activeTab}
@@ -68,7 +68,7 @@ export const PreferenceSidebar: FC<Props> = ({ activeTab, setActiveTab }) => {
               {t('preference:adapter')}
             </PreferenceSidebarButton>
           </SidebarGroupContent>
-          <SidebarGroupContent className="p-2">
+          <SidebarGroupContent className="px-2 py-1">
             <PreferenceSidebarButton
               id="statistics"
               activeTab={activeTab}
@@ -78,7 +78,7 @@ export const PreferenceSidebar: FC<Props> = ({ activeTab, setActiveTab }) => {
               {t('preference:statistics')}
             </PreferenceSidebarButton>
           </SidebarGroupContent>
-          <SidebarGroupContent className="p-2">
+          <SidebarGroupContent className="px-2 py-1">
             <PreferenceSidebarButton
               id="logs"
               activeTab={activeTab}
@@ -90,8 +90,8 @@ export const PreferenceSidebar: FC<Props> = ({ activeTab, setActiveTab }) => {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="p-2">
-        <div className="p-2">
+      <SidebarFooter className="p-2 pt-1">
+        <div className="px-2 py-1">
           <PreferenceSidebarButton
             id="about"
             activeTab={activeTab}
@@ -100,12 +100,6 @@ export const PreferenceSidebar: FC<Props> = ({ activeTab, setActiveTab }) => {
             <Info />
             {t('preference:about')}
           </PreferenceSidebarButton>
-        </div>
-        <div
-          className="flex justify-center text-muted-foreground select-none cursor-pointer"
-          onClick={onVersionClick}
-        >
-          KonoAsset+Plus v{version} (Base v1.2.7-rc.1)
         </div>
       </SidebarFooter>
     </Sidebar>

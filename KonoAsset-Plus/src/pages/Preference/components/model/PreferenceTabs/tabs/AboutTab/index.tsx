@@ -8,6 +8,7 @@ import { SiDiscord, SiGithub } from '@icons-pack/react-simple-icons'
 import { Button } from '@/components/ui/button'
 import { ExternalLink } from 'lucide-react'
 import { useLocalization } from '@/hooks/use-localization'
+import { useToast } from '@/hooks/use-toast'
 
 type Props = {
   id: PreferenceTabIDs
@@ -15,6 +16,7 @@ type Props = {
 
 export const AboutTab: FC<Props> = ({ id }) => {
   const { t } = useLocalization()
+  const { toast } = useToast()
   const [version, setVersion] = useState('X.X.X')
 
   useEffect(() => {
@@ -26,6 +28,15 @@ export const AboutTab: FC<Props> = ({ id }) => {
     getAndSetVersion()
   }, [])
 
+  const onVersionClick = async () => {
+    await navigator.clipboard.writeText(`KonoAsset+Plus v${version} (Base v1.2.7-rc.1)`)
+
+    toast({
+      title: t('preference:toast-version-copied'),
+      duration: 1500,
+    })
+  }
+
   return (
     <TabsContent value={id} className="mt-0 w-full h-screen overflow-y-auto">
       <div className="w-full py-8 px-4 flex flex-col items-center">
@@ -35,12 +46,23 @@ export const AboutTab: FC<Props> = ({ id }) => {
             <img src="/logo.png" className="w-12 h-12 select-none" />
             <h1 className="text-4xl ml-2 flex items-center gap-2">
               KonoAsset+Plus
-              <span className="text-base text-muted-foreground">
+              <span
+                className="text-base text-muted-foreground select-none cursor-pointer hover:text-foreground transition-colors"
+                onClick={onVersionClick}
+                title="Click to copy version"
+              >
                 v{version}
               </span>
             </h1>
           </div>
           <div className="col-span-1" />
+        </div>
+        <div
+          className="mt-1 text-xs text-muted-foreground select-none cursor-pointer hover:text-foreground transition-colors"
+          onClick={onVersionClick}
+          title="Click to copy version"
+        >
+          KonoAsset+Plus v{version} (Base v1.2.7-rc.1)
         </div>
         <div className="mt-2">
           <span className="inline-flex items-center rounded-full border border-border bg-muted px-3 py-0.5 text-xs font-medium text-muted-foreground">
