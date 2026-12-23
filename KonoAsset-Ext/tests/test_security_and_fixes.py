@@ -772,6 +772,40 @@ class SecurityAndFixesTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_offline_init_does_not_crash_on_cp1252_stdout(self) -> None:
+        import io
+        import sys
+        from backend.server import AppContext, _safe_print
+
+        local_dir = self.root / "localappdata" / "dev.konoassets.plus.app"
+        local_dir.mkdir(parents=True, exist_ok=True)
+        (local_dir / "library-selection.json").write_text(
+            json.dumps({"dataDirPath": str(self.data_dir), "shared": False}),
+            encoding="utf-8",
+        )
+        (local_dir / "preference.json").write_text(
+            json.dumps({"data": {"dataDirPath": str(self.root / "other_dir")}}),
+            encoding="utf-8",
+        )
+        cfg_path = self.plugin_dir / "config_cp1252.json"
+        cfg = PluginConfig(
+            konoasset_data_dir=str(self.data_dir),
+            plugin_data_dir=str(self.plugin_dir),
+            api_token="cp1252-token",
+            require_auth_token=True,
+        )
+        cfg.save(cfg_path)
+
+        raw_buf = io.BytesIO()
+        cp1252_out = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
+        with patch.object(sys, "stdout", cp1252_out):
+            _safe_print("[konoasset-ext] テスト日本語ログ")
+            ctx = AppContext(cfg_path, self.ext_dir, allow_offline=True)
+            cp1252_out.flush()
+        self.assertIsNone(ctx.library_id)
+        output = raw_buf.getvalue().decode("cp1252", errors="replace")
+        self.assertIn("[konoasset-ext] library unavailable:", output)
+
 
 if __name__ == "__main__":
     unittest.main()

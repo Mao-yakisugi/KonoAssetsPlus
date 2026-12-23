@@ -66,6 +66,19 @@ _CONFIG_WRITABLE_KEYS = (
 class PayloadTooLargeError(ValueError):
     """HTTP 413 Request Entity Too Large."""
 
+
+def _safe_print(text: str) -> None:
+    """非UTF-8標準出力（英語Windowsのcp1252等）でもUnicodeEncodeErrorで落とさず出力する。"""
+    stream = sys.stdout
+    if stream is None:
+        return
+    try:
+        print(text, file=stream)
+    except UnicodeEncodeError:
+        enc = getattr(stream, "encoding", None) or "ascii"
+        safe_text = str(text).encode(enc, errors="replace").decode(enc, errors="replace")
+        print(safe_text, file=stream)
+
 from .auto_categorizer import (
     CategoryRulesStore,
     apply_category_assignments,
@@ -289,7 +302,7 @@ class AppContext:
         except (ValueError, OSError, KeyError, TypeError, AttributeError, sqlite3.Error) as exc:
             if not allow_offline:
                 raise
-            print(f"[konoasset-ext] library unavailable: {exc}")
+            _safe_print(f"[konoasset-ext] library unavailable: {exc}")
         self._exit_watch_stop = threading.Event()
         self._exit_watch_thread: threading.Thread | None = None
         self._was_konoasset_running = False
@@ -456,7 +469,7 @@ class AppContext:
                     self.snapshot()
                     self.on_process_state(is_konoasset_running())
                 except Exception as exc:
-                    print(f"[konoasset-ext] exit watcher error: {exc}")
+                    _safe_print(f"[konoasset-ext] exit watcher error: {exc}")
 
         self._exit_watch_thread = threading.Thread(target=_loop, daemon=True)
         self._exit_watch_thread.start()
@@ -952,7 +965,7 @@ def make_handler(ctx: AppContext):
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
-            print(f"[konoasset-ext] {self.command} {self.path} - {fmt % args}")
+            _safe_print(f"[konoasset-ext] {self.command} {self.path} - {fmt % args}")
 
         def _server_port(self) -> int:
             try:
@@ -3662,6 +3675,12 @@ def create_server(
 
 def main() -> None:
     import sys
+    for _stream in (sys.stdout, sys.stderr):
+        if _stream is not None and hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     root = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
             else Path(__file__).resolve().parent.parent)
     parser = argparse.ArgumentParser(description=f"KonoAsset-Ext ローカルブリッジ v{APP_VERSION}")
@@ -3698,7 +3717,7 @@ def main() -> None:
         try:
             ctx.ensure_initial_bundled_plugins()
         except Exception as exc:
-            print(f"[konoasset-ext] bundled plugins init warning: {exc}")
+            _safe_print(f"[konoasset-ext] bundled plugins init warning: {exc}")
     if not args.no_watch and port != 18322:
         ctx.hotkey_manager.start()
     if ctx.config.allow_native_plugins:
@@ -3707,9 +3726,9 @@ def main() -> None:
             allow_native_plugins=True,
             bridge_url=f"http://{host}:{port}",
         )
-    print(f"KonoAsset-Ext Bridge v{APP_VERSION} running at http://{host}:{port}/")
-    print(f"  KonoAsset Data Dir : {ctx.config.konoasset_path}")
-    print(f"  Plugin Sidecar Dir : {ctx.config.plugin_path}")
+    _safe_print(f"KonoAsset-Ext Bridge v{APP_VERSION} running at http://{host}:{port}/")
+    _safe_print(f"  KonoAsset Data Dir : {ctx.config.konoasset_path}")
+    _safe_print(f"  Plugin Sidecar Dir : {ctx.config.plugin_path}")
     if args.parent_stdin:
         # 自動起動したアプリがパイプを閉じたときだけ、通常の終了処理へ進む。
         def wait_for_parent() -> None:
@@ -3734,7 +3753,7 @@ def main() -> None:
                 ctx.snapshot()
                 ctx.on_process_state(is_konoasset_running())
             except Exception as exc:
-                print(f"[konoasset-ext] final exit watcher error: {exc}")
+                _safe_print(f"[konoasset-ext] final exit watcher error: {exc}")
         ctx.hotkey_manager.stop()
         ctx.stop_all_native_plugins()
         if ctx.watcher:
