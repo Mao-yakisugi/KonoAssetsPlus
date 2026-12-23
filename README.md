@@ -1,4 +1,4 @@
-# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.1`)
+# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.2`)
 
 **日本語** | [English](docs/README.en.md) | [한국어](docs/README.ko.md) | [简体中文](docs/README.zh-CN.md) | [繁體中文](docs/README.zh-TW.md)
 
@@ -10,7 +10,7 @@
 
 ---
 
-## βテスト版（`v0.1.0-beta.1`）のご注意
+## βテスト版（`v0.1.0-beta.2`）のご注意
 
 - 本バージョンはテスト公開中の β 版です。本家データと併用・共有する前に、必ず本家フォルダの**バックアップを別の場所へ作成**してください。
 - **標準推奨（本番利用）は「本家 KonoAsset ＋ ドッキング拡張（`KonoAsset-Ext`）」**です。改変済み本体を同梱する **Portable ZIP / NSIS 版（`KonoAsset+Plus`）はテスト・検証環境向け**の位置づけとなります。

@@ -721,7 +721,7 @@ REST_API_ENDPOINTS: List[Dict[str, Any]] = [
 ]
 
 
-def build_openapi_spec(rest_base_url: str, app_version: str = "0.1.0-beta.1") -> Dict[str, Any]:
+def build_openapi_spec(rest_base_url: str, app_version: str = "0.1.0-beta.2") -> Dict[str, Any]:
     """Generate an OpenAPI 3.1.0 specification document for KonoAsset+Plus External REST API."""
     base = rest_base_url.rstrip("/")
     bearer_sec = [{"bearerAuth": []}]
@@ -866,7 +866,7 @@ def build_client_snippets(
     *,
     rest_base_url: str = "",
     local_full_token: str = "",
-    app_version: str = "0.1.0-beta.1",
+    app_version: str = "0.1.0-beta.2",
 ) -> Dict[str, Any]:
     """Generate copy-ready MCP and REST API client configurations."""
     bridge_script = str((Path(__file__).resolve().parent / "mcp_stdio_bridge.py").resolve())

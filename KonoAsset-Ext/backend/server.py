@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.0-beta.1"
+APP_VERSION = "0.1.0-beta.2"
 MAX_JSON_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB
 _SERVICE_REBUILD_KEYS = frozenset(
     {

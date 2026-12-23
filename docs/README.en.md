@@ -1,4 +1,4 @@
-# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.1`)
+# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.2`)
 
 [日本語](../README.md) | **English** | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md)
 
@@ -10,7 +10,7 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 
 ---
 
-## Beta Notice (`v0.1.0-beta.1`)
+## Beta Notice (`v0.1.0-beta.2`)
 
 - This is a beta release. Always **create a separate backup** of your upstream KonoAsset folder before sharing or testing with real data.
 - **Recommended for daily use**: **Upstream KonoAsset + docked `KonoAsset-Ext` (Addon ZIP)**. The bundled modified desktop app builds (**Portable ZIP / NSIS installer** for `KonoAsset+Plus`) are positioned for **testing and evaluation environments**.

@@ -98,7 +98,7 @@ def _resolve_asset_ref(
 def export_migration_bundle(
     ctx: Any,
     *,
-    app_version: str = "0.1.0-beta.1",
+    app_version: str = "0.1.0-beta.2",
     client_prefs: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Export non-secret KonoAsset+Plus settings, boxes, outfits, extras, licenses, and plugin KV."""

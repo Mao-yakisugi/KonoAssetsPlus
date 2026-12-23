@@ -1,4 +1,4 @@
-# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.1`)
+# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.2`)
 
 [日本語](../README.md) | [English](README.en.md) | [한국어](README.ko.md) | **简体中文** | [繁體中文](README.zh-TW.md)
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Beta 测试版（`v0.1.0-beta.1`）注意事项
+## Beta 测试版（`v0.1.0-beta.2`）注意事项
 
 - 当前为公开测试中的 Beta 版本。在与原版共享数据或测试前，请务必先将原版文件夹**备份到其他位置**。
 - **默认推荐（日常正式使用）为「原版 KonoAsset + 外挂对接扩展（`KonoAsset-Ext` / Addon ZIP）」**。内置修改版主程序的 **Portable ZIP / NSIS 安装包（`KonoAsset+Plus`）定位于测试与验证环境**。

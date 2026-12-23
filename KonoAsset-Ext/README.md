@@ -1,9 +1,9 @@
 保存先、認証、通常環境とテスト環境の区別は[互換性確認手順](../docs/compatibility.md)を参照してください。
 
-# KonoAsset-Ext / KonoAsset+Plus 拡張ブリッジ (v0.1.0-beta.1)
+# KonoAsset-Ext / KonoAsset+Plus 拡張ブリッジ (v0.1.0-beta.2)
 
 本家 KonoAsset 本体を一切改造せず、後から追加・併用でき、不要になれば削除しても本家がそのまま動き続ける非破壊設計の拡張ツールです。
-`KonoAsset-Ext` (`v0.1.0-beta.1`) では Windows 向けに **Python 不要の単一バイナリ（Rust 製 `KonoAsset-Bridge.exe`）** を採用し、本家 KonoAsset / `KonoAsset+Plus` およびブラウザ拡張（Chrome / Edge Manifest V3）と安全に連携します（Python 製ネイティブプラグインを利用する場合のみ Python 3 が必要です。開発・互換テスト用の `backend/*.py` はリポジトリ内に維持しています）。
+`KonoAsset-Ext` (`v0.1.0-beta.2`) では Windows 向けに **Python 不要の単一バイナリ（Rust 製 `KonoAsset-Bridge.exe`）** を採用し、本家 KonoAsset / `KonoAsset+Plus` およびブラウザ拡張（Chrome / Edge Manifest V3）と安全に連携します（Python 製ネイティブプラグインを利用する場合のみ Python 3 が必要です。開発・互換テスト用の `backend/*.py` はリポジトリ内に維持しています）。
 
 ## 主な機能
 1. **バックアップ＆復元**

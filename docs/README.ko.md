@@ -1,4 +1,4 @@
-# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.1`)
+# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.2`)
 
 [日本語](../README.md) | [English](README.en.md) | **한국어** | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md)
 
@@ -10,7 +10,7 @@
 
 ---
 
-## β 테스트 버전 (`v0.1.0-beta.1`) 안내
+## β 테스트 버전 (`v0.1.0-beta.2`) 안내
 
 - 현재 베타 테스트 버전입니다. 원본 데이터와 공유하거나 테스트하기 전에 반드시 원본 폴더의 **백업을 다른 위치에 생성**하세요.
 - **기본 권장(일상 사용) 구성은 「원본 KonoAsset + 도킹 확장(`KonoAsset-Ext` / Addon ZIP)」**입니다. 개조된 본체가 포함된 **Portable ZIP / NSIS 설치판(`KonoAsset+Plus`)은 테스트·검증 환경 전용**으로 분리되어 있습니다.
