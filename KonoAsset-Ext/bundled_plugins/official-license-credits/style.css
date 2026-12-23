@@ -1,0 +1,13 @@
+.olc-wrap { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.olc-title { margin: 0; font-size: 15px; font-weight: 700; }
+.olc-sub { margin: 0; opacity: 0.78; font-size: 12px; }
+.olc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.olc-flags { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.olc-check { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.olc-badge { margin-left: auto; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: rgba(16, 185, 129, 0.14); color: #059669; }
+.olc-field { display: flex; flex-direction: column; gap: 4px; }
+.olc-input, .olc-select, .olc-textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.45); background: transparent; color: inherit; font-family: inherit; }
+.olc-textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; min-height: 180px; resize: vertical; }
+.olc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.olc-btn { padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.5); background: rgba(148, 163, 184, 0.12); color: inherit; cursor: pointer; font-size: 12px; font-weight: 600; }
+.olc-btn.primary { background: var(--kp-accent, #10b981); border-color: var(--kp-accent, #059669); color: #fff; }

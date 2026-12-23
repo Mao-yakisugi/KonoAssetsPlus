@@ -10,6 +10,8 @@ mod categorize;
 pub(crate) mod compat;
 mod defaults;
 mod edit;
+mod health;
+mod search;
 mod settings;
 mod sidecar;
 
@@ -52,6 +54,14 @@ pub(crate) fn flag(row: &Value, key: &str, default: bool) -> bool {
     }
 }
 
+fn is_blank_value(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.trim().is_empty(),
+        Some(other) => text(other).trim().is_empty(),
+    }
+}
+
 fn missing(asset: &Value) -> Vec<&'static str> {
     let kind = string(&asset["assetType"]);
     let mut fields = vec![];
@@ -59,9 +69,7 @@ fn missing(asset: &Value) -> Vec<&'static str> {
         fields.push("tags")
     }
     if matches!(kind, "AvatarWearable" | "WorldObject" | "OtherAsset")
-        && asset
-            .get("category")
-            .is_none_or(|v| text(v).trim().is_empty())
+        && is_blank_value(asset.get("category"))
     {
         fields.push("category")
     }
@@ -152,6 +160,15 @@ pub(crate) fn route(
             let mut result = json!({});
             result["items"] = Value::Array(items);
             result
+        }
+        ("/api/assets/preview-archive", Some(body)) => {
+            return Ok(Some(health::preview_route(ctx, body)));
+        }
+        ("/api/assets/health-check", maybe_body) => {
+            return health::health_check_route(ctx, maybe_body).map(Some);
+        }
+        ("/api/assets/search", maybe_body) => {
+            return search::search_route(ctx, query, maybe_body).map(Some);
         }
         ("/api/assets/bulk-update", Some(body)) => edit::bulk(ctx, body, false)?,
         ("/api/licenses/bulk", Some(body)) => edit::licenses(ctx, body)?,

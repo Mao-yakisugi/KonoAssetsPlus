@@ -1,0 +1,13 @@
+.ogi-wrap { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.ogi-title { margin: 0; font-size: 15px; font-weight: 700; }
+.ogi-sub { margin: 0; opacity: 0.78; font-size: 12px; }
+.ogi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.ogi-field { display: flex; flex-direction: column; gap: 4px; }
+.ogi-input, .ogi-select, .ogi-textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.45); background: transparent; color: inherit; font-family: inherit; }
+.ogi-textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; min-height: 110px; resize: vertical; }
+.ogi-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ogi-btn { padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.5); background: rgba(148, 163, 184, 0.12); color: inherit; cursor: pointer; font-size: 12px; font-weight: 600; }
+.ogi-btn.primary { background: var(--kp-accent, #10b981); border-color: var(--kp-accent, #059669); color: #fff; }
+.ogi-list { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow: auto; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 6px; padding: 6px; }
+.ogi-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 3px 4px; border-bottom: 1px solid rgba(148, 163, 184, 0.18); }
+.ogi-row:last-child { border-bottom: none; }

@@ -1,0 +1,15 @@
+.oua-wrap { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.oua-title { margin: 0; font-size: 15px; font-weight: 700; }
+.oua-sub { margin: 0; opacity: 0.78; font-size: 12px; }
+.oua-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.oua-stat { padding: 8px; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.35); }
+.oua-num { font-size: 18px; font-weight: 700; }
+.oua-lbl { font-size: 11px; opacity: 0.78; }
+.oua-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.oua-input { width: 90px; padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.45); background: transparent; color: inherit; }
+.oua-btn { padding: 6px 10px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.5); background: rgba(148, 163, 184, 0.12); color: inherit; cursor: pointer; font-size: 12px; font-weight: 600; }
+.oua-btn.primary { background: var(--kp-accent, #10b981); border-color: var(--kp-accent, #059669); color: #fff; }
+.oua-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow: auto; }
+.oua-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 12px; }
+.oua-reasons { opacity: 0.8; font-size: 11px; }
+.oua-score { font-weight: 700; color: #d97706; margin-right: 6px; }

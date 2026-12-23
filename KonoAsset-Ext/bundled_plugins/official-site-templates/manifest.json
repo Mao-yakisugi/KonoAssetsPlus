@@ -1,0 +1,13 @@
+{
+  "id": "official-site-templates",
+  "name": "他サイト登録テンプレート",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io など BOOTH・VTYLE 以外の配布元テンプレートで共通登録 JSON を生成します。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "toast", "i18n", "storage"]
+}

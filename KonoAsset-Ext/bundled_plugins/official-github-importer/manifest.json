@@ -1,0 +1,13 @@
+{
+  "id": "official-github-importer",
+  "name": "GitHub アセット登録アダプタ",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "GitHub リポジトリ／Release URL や手動貼付 Release JSON をローカル解析し、KonoAsset 共通登録ペイロード JSON を生成します（外部通信なし）。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "toast", "i18n", "storage"]
+}

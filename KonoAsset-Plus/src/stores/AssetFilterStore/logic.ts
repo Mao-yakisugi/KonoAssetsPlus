@@ -54,7 +54,8 @@ const createFilterRequest = (filters: AssetFilters): FilterRequest => {
   }
 
   if (filters.text.mode === 'general') {
-    if (filters.text.generalQuery.length > 0) {
+    const trimmedGeneral = filters.text.generalQuery.trim()
+    if (trimmedGeneral.length > 0) {
       requestQuery = filters.text.generalQuery.replace(/\S+/g, (token) => {
         const extracted = extractBoothItemId(token)
         return extracted.status === 'ok' ? `${extracted.data}` : token
@@ -63,15 +64,14 @@ const createFilterRequest = (filters: AssetFilters): FilterRequest => {
       requestQuery = null
     }
   } else if (filters.text.mode === 'advanced') {
-    if (
-      filters.text.advancedNameQuery.length <= 0 &&
-      filters.text.advancedCreatorQuery.length <= 0
-    ) {
+    const trimmedAdvName = filters.text.advancedNameQuery.trim()
+    if (trimmedAdvName.length === 0) {
       requestQuery = null
     } else {
       const queries = []
-
-      for (const splitted of filters.text.advancedNameQuery.split(' ')) {
+      const parts = trimmedAdvName.split(' ')
+      for (let i = 0; i < parts.length; i++) {
+        const splitted = parts[i]
         if (splitted.length === 0) {
           continue
         }

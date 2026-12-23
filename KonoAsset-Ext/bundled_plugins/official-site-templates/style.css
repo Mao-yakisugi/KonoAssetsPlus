@@ -1,0 +1,13 @@
+.ost-wrap { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.ost-title { margin: 0; font-size: 15px; font-weight: 700; }
+.ost-sub { margin: 0; opacity: 0.78; font-size: 12px; }
+.ost-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.ost-field { display: flex; flex-direction: column; gap: 4px; }
+.ost-input, .ost-select, .ost-textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.45); background: transparent; color: inherit; font-family: inherit; }
+.ost-textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; min-height: 140px; resize: vertical; }
+.ost-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ost-btn { padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.5); background: rgba(148, 163, 184, 0.12); color: inherit; cursor: pointer; font-size: 12px; font-weight: 600; }
+.ost-btn.primary { background: var(--kp-accent, #10b981); border-color: var(--kp-accent, #059669); color: #fff; }
+.ost-btn.danger { color: #dc2626; border-color: rgba(220, 38, 38, 0.45); }
+.ost-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ost-chip { padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid rgba(148, 163, 184, 0.4); display: inline-flex; align-items: center; gap: 6px; }

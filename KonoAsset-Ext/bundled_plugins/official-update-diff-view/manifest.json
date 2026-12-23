@@ -1,0 +1,13 @@
+{
+  "id": "official-update-diff-view",
+  "name": "更新差分ビュー",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "ライブラリ構成やファイル一覧のスナップショットを世代管理付きで保存し、追加・削除・変更の差分を色分け表示・Markdown 出力します。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "assets:read", "toast", "i18n", "storage"]
+}

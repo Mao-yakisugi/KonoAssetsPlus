@@ -1,0 +1,13 @@
+{
+  "id": "official-license-credits",
+  "name": "ライセンス・クレジット出力",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "登録アセットのライセンス条件・クレジット表記を絞り込み、Markdown / テキスト / VRChat・動画概要欄 / CSV で出力します。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "assets:read", "toast", "i18n", "storage"]
+}

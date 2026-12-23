@@ -18,6 +18,22 @@ type ReturnProps = {
   background: 'NoAssets' | 'NoResults'
 }
 
+function scoreStringList(
+  list: readonly string[] | undefined,
+  tok: string,
+  exactBonus: number,
+  partialBonus: number,
+): number {
+  if (!list || list.length === 0) return 0
+  let hasPartial = false
+  for (let i = 0; i < list.length; i++) {
+    const lower = list[i].toLowerCase()
+    if (lower === tok) return exactBonus
+    if (!hasPartial && lower.includes(tok)) hasPartial = true
+  }
+  return hasPartial ? partialBonus : 0
+}
+
 function computeQueryRelevance(
   asset: AssetSummary,
   meta: AssetMetaLite | undefined,
@@ -27,12 +43,13 @@ function computeQueryRelevance(
   const name = (asset.name || '').toLowerCase()
   const creator = (asset.creator || '').toLowerCase()
   const category = (meta?.category || '').toLowerCase()
-  const tags = (meta?.tags || []).map((t) => t.toLowerCase())
-  const avatars = (meta?.supportedAvatars || []).map((a) => a.toLowerCase())
+  const tags = meta?.tags
+  const avatars = meta?.supportedAvatars
   const boothId = String(asset.boothItemId ?? meta?.boothItemId ?? '')
 
   let total = 0
-  for (const tok of tokens) {
+  for (let t = 0; t < tokens.length; t++) {
+    const tok = tokens[t]
     let score = 0
     if (name === tok) score += 120
     else if (name.startsWith(tok)) score += 90
@@ -41,11 +58,8 @@ function computeQueryRelevance(
     if (creator === tok) score += 70
     else if (creator.includes(tok)) score += 45
 
-    if (avatars.some((av) => av === tok)) score += 65
-    else if (avatars.some((av) => av.includes(tok))) score += 45
-
-    if (tags.some((tg) => tg === tok)) score += 55
-    else if (tags.some((tg) => tg.includes(tok))) score += 35
+    score += scoreStringList(avatars, tok, 65, 45)
+    score += scoreStringList(tags, tok, 55, 35)
 
     if (category && category.includes(tok)) score += 25
     if (boothId && boothId === tok) score += 100
@@ -146,6 +160,19 @@ export const useAssetView = ({ setShowingAssetCount }: Props): ReturnProps => {
     return reverseOrder ? filterApplied.reverse() : filterApplied
   }, [filteredIds, reverseOrder, sortedAssetSummaries])
 
+  const sensitiveAssetIdSet = useMemo(
+    () => (sensitiveAssetIds.length > 0 ? new Set(sensitiveAssetIds) : null),
+    [sensitiveAssetIds],
+  )
+
+  const anchorSummary = useMemo(
+    () =>
+      relatedAnchorAssetId
+        ? sortedAssetSummaries.find((a) => a.id === relatedAnchorAssetId)
+        : undefined,
+    [relatedAnchorAssetId, sortedAssetSummaries],
+  )
+
   const filterAppliedSortedAssetSummaries = useMemo(() => {
     let list = baseFilteredSortedAssetSummaries
 
@@ -156,21 +183,16 @@ export const useAssetView = ({ setShowingAssetCount }: Props): ReturnProps => {
           const boxes = assetBoxMap[asset.id] || []
           return boxes.includes(activeBoxId)
         })
-      } else if (hideR18InAll && sensitiveAssetIds.length > 0) {
-        const hiddenSet = new Set(sensitiveAssetIds)
-        list = list.filter((asset) => !hiddenSet.has(asset.id))
+      } else if (hideR18InAll && sensitiveAssetIdSet !== null) {
+        list = list.filter((asset) => !sensitiveAssetIdSet.has(asset.id))
       }
     }
 
     // 2. 全ボックス共通：関連検索キーワード & 基準アセット関連絞り込み
-    const tokens = boxSearchQuery
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean)
-    const anchorSummary = relatedAnchorAssetId
-      ? sortedAssetSummaries.find((a) => a.id === relatedAnchorAssetId)
-      : undefined
+    const trimmedQuery = boxSearchQuery.trim()
+    const tokens = trimmedQuery
+      ? trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean)
+      : []
     const anchorMeta = relatedAnchorAssetId
       ? assetMetaMap[relatedAnchorAssetId]
       : undefined
@@ -222,11 +244,11 @@ export const useAssetView = ({ setShowingAssetCount }: Props): ReturnProps => {
     boxAssetAddedMap,
     assetMetaMap,
     hideR18InAll,
-    sensitiveAssetIds,
+    sensitiveAssetIdSet,
     boxSortMode,
     boxSearchQuery,
     relatedAnchorAssetId,
-    sortedAssetSummaries,
+    anchorSummary,
     baseFilteredSortedAssetSummaries,
   ])
 

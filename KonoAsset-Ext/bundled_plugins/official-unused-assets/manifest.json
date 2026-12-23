@@ -1,0 +1,13 @@
+{
+  "id": "official-unused-assets",
+  "name": "未使用・整理候補診断",
+  "version": "1.0.0",
+  "author": "KonoAsset+Plus Official",
+  "description": "未設定項目・類似名/同一 BOOTH ID 重複候補・長期未メモ放置アセットを読み取り専用で診断し、優先度付きレポートを出力します。",
+  "minAppVersion": "0.1.0",
+  "injects": {
+    "renderer": "renderer.js",
+    "css": "style.css"
+  },
+  "permissions": ["ui:settings", "assets:read", "toast", "i18n", "storage"]
+}

@@ -1,0 +1,15 @@
+.oud-wrap { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.oud-title { margin: 0; font-size: 15px; font-weight: 700; }
+.oud-sub { margin: 0; opacity: 0.78; font-size: 12px; }
+.oud-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.oud-field { display: flex; flex-direction: column; gap: 4px; }
+.oud-input, .oud-select, .oud-textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.45); background: transparent; color: inherit; font-family: inherit; }
+.oud-textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; min-height: 90px; resize: vertical; }
+.oud-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.oud-btn { padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.5); background: rgba(148, 163, 184, 0.12); color: inherit; cursor: pointer; font-size: 12px; font-weight: 600; }
+.oud-btn.primary { background: var(--kp-accent, #10b981); border-color: var(--kp-accent, #059669); color: #fff; }
+.oud-diff { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.oud-row { padding: 4px 8px; border-radius: 5px; }
+.oud-add { background: rgba(16, 185, 129, 0.14); color: #047857; }
+.oud-del { background: rgba(239, 68, 68, 0.14); color: #b91c1c; }
+.oud-mod { background: rgba(245, 158, 11, 0.14); color: #b45309; }
