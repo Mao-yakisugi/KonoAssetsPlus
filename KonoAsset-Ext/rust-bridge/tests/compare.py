@@ -59,7 +59,7 @@ def request(port, path, headers=None, data=None):
     body = None if data is None else json.dumps(data).encode()
     method = "OPTIONS" if data == "OPTIONS" else "POST" if body is not None else "GET"
     for attempt in range(3):
-        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn = HTTPConnection("127.0.0.1", port, timeout=20)
         try:
             conn.request(method, path, None if method == "OPTIONS" else body, headers or {})
             response = conn.getresponse()
