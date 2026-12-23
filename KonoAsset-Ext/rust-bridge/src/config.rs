@@ -12,7 +12,7 @@ use tempfile::NamedTempFile;
 
 use crate::resolve;
 
-mod shortcuts;
+pub(crate) mod shortcuts;
 #[cfg(test)]
 mod tests;
 

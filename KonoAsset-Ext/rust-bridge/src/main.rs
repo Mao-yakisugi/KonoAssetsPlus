@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result, ensure};
 use clap::Parser;
-use konoasset_bridge::{Context, http};
+use konoasset_bridge::{Context, background::Background, http};
 use std::{
     env, io,
     path::PathBuf,
@@ -16,7 +16,7 @@ struct Args {
     host: Option<String>,
     #[arg(long)]
     port: Option<u16>,
-    /// Phase 1 では監視処理を起動しません。
+    /// フォルダー監視、終了時の自動登録、グローバルホットキーを無効にします。
     #[arg(long)]
     no_watch: bool,
     #[arg(long, hide = true)]
@@ -88,11 +88,16 @@ async fn main() -> Result<()> {
     );
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
     let addr = listener.local_addr()?;
-    let app = http::router(
-        Arc::new(Mutex::new(ctx)),
-        root.join("extension"),
-        addr.port(),
-    );
+    let state = Arc::new(Mutex::new(ctx));
+    let mut extension = root.join("extension");
+    if !extension.exists()
+        && root.ends_with("rust-bridge")
+        && let Some(parent) = root.parent()
+    {
+        extension = parent.join("extension");
+    }
+    let app = http::router(state.clone(), extension, addr.port());
+    let background = (!args.no_watch).then(|| Background::start(state.clone()));
     println!(
         "KonoAsset-Ext Bridge v{} running at http://{addr}/",
         konoasset_bridge::VERSION
@@ -104,16 +109,18 @@ async fn main() -> Result<()> {
         })
         .into_future();
     tokio::pin!(server);
-    tokio::select! {
-        result = &mut server => result?,
+    let result = tokio::select! {
+        result = &mut server => result,
         _ = shutdown(args.parent_stdin) => {
             let _ = stop.send(());
             // 読みかけの HTTP 本文で終了が止まらないようにする。
             // 開始済みの同期保存はランタイムの破棄時に完了を待つ。
-            if let Ok(result) = tokio::time::timeout(std::time::Duration::from_secs(2), server).await {
-                result?;
-            }
+            tokio::time::timeout(std::time::Duration::from_secs(2), server).await.unwrap_or(Ok(()))
         }
+    };
+    if let Some(background) = background {
+        background.stop(state, args.parent_stdin).await?;
     }
+    result?;
     Ok(())
 }

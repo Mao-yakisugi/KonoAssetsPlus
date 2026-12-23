@@ -20,7 +20,20 @@ from backend.config import PluginConfig
 from backend.hash_index import SidecarDB
 from backend.server import create_server
 
-EXE, CASE = sys.argv[1:]
+EXE, CASE = sys.argv[1:3]
+MOCK_STOPPED = sys.argv[3:] == ["--mock-stopped"]
+if MOCK_STOPPED:
+    from backend import konoasset_store, server
+    konoasset_store.is_konoasset_running = server.is_konoasset_running = lambda: False
+    os.environ["KAP_MOCK_STOPPED"] = "1"
+else:
+    os.environ.pop("KAP_MOCK_STOPPED", None)
+    if CASE in {"assets", "storage", "booth", "downloads"}:
+        # 並列実行中の tasklist の一時的な失敗で同一試験内の前提が変動しないようにする。
+        # 起動を確認した場合だけ稼働状態を固定。停止・判定不能時は実装の再検査を維持する。
+        from backend import konoasset_store
+        if konoasset_store.is_konoasset_running() is True:
+            konoasset_store.is_konoasset_running = lambda: True
 CLIENT = {"Origin": "http://tauri.localhost"}
 AUTH = {"X-KonoAsset-Token": "fixture"}
 HEADERS = {
@@ -29,6 +42,16 @@ HEADERS = {
     "access-control-allow-methods", "access-control-allow-headers",
     "access-control-expose-headers", "vary",
 }
+
+
+def offline(event, args):
+    if (event == "socket.connect" and args[1][0] not in ("127.0.0.1", "::1")) or (
+        event == "socket.getaddrinfo" and args[0] not in (None, "localhost", "127.0.0.1", "::1")
+    ):
+        raise AssertionError("テストでは外部通信禁止")
+
+
+sys.addaudithook(offline)
 
 
 def request(port, path, headers=None, data=None):
@@ -61,11 +84,24 @@ def command(path):
 
 
 @contextmanager
-def running(path, env=None):
-    with subprocess.Popen(command(path), stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as proc:
+def running(path, env=None, watch=False):
+    args = command(path)
+    if watch:
+        args.remove("--no-watch")
+    if MOCK_STOPPED:
+        env = dict(os.environ if env is None else env, KAP_TEST_CONFIG=str(path),
+                   KAP_TEST_WATCH="1" if watch else "0")
+        args = [EXE, "--exact", "stopped_tests::serve", "--nocapture", "--quiet"]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as proc:
         try:
             lines = Queue()
-            threading.Thread(target=lambda: lines.put(proc.stdout.readline()), daemon=True).start()
+            def startup():
+                for line in proc.stdout:
+                    if b"127.0.0.1:" in line:
+                        lines.put(line)
+                        return
+                lines.put(b"")
+            threading.Thread(target=startup, daemon=True).start()
             line = lines.get(timeout=10)
             port = re.search(rb'127\.0\.0\.1:(\d+)/', line)
             assert port, line
@@ -240,6 +276,17 @@ def isolation(root, path):
         assert request(port, "/api/config", AUTH, {"projectPath": str(root)})[0] == 400
         assert request(port, "/api/boxes", AUTH, {"projectPath": str(root)})[0] == 400
         assert request(port, "/api/config", AUTH, {"plugin_data_dir": str(root)})[0] == 400
+        library = request(port, "/api/config", AUTH)[2]["libraryId"]
+        scoped = AUTH | {"X-KonoAsset-Library-Id": library}
+        assert request(port, "/api/unity/projects", AUTH, {"projects": [{"path": str(root)}]})[0] == 400
+        assert request(port, "/api/unity/send", scoped, {"mode": "open_in_unity"})[0] == 400
+        assert request(port, "/api/extension/ping", AUTH, {"browser": "x" * 16384})[0] == 413
+        fixture = root / "web/booth-54321.json"
+        with fixture.open("wb") as response:
+            response.write(b"{}")
+            response.truncate(4 * 1024 * 1024 + 1)
+        code, _, tags = request(port, "/api/booth/tags/fetch", AUTH, {"boothItemId": 54321})
+        assert code == 200 and tags["errorCount"] == 1 and "上限" in tags["errors"][0]["error"]
         assert request(port, "/", {})[1]["content-security-policy"] == "frame-ancestors 'self'"
 
 
@@ -261,14 +308,73 @@ def settings(root, path):
         assert request(port, "/api/config", AUTH)[2]["ui_lang"] == "ko"
 
 
+def auto_flush(root):
+    from contextlib import closing
+    from paired import Pair
+
+    base = Pair(root, request).rs_root
+    config = base / "plugin/config.json"
+    env = dict(os.environ, LOCALAPPDATA=str(base / "local"))
+    metadata = base / "data/metadata/avatarWearables.json"
+    before = metadata.read_bytes()
+    with running(config, env) as port:
+        cfg = request(port, "/api/config", AUTH, {
+            "auto_flush_on_exit": True, "booth_auto_register_purchased": True})[2]
+        library = cfg["libraryId"]
+    db = base / "plugin/libraries" / library / "sidecar.sqlite3"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("""INSERT INTO booth_crawl_list
+            (booth_item_id, url, title, list_type, status, added_at)
+            VALUES (87654, 'https://booth.pm/ja/items/87654', 'Test', 'purchased', 'pending', '2026-01-01')""")
+
+    def pending(watch, **patch):
+        with running(config, env, watch=watch) as port:
+            status, _, cfg = request(port, "/api/config", AUTH, patch or None)
+            assert status == 200 and cfg["libraryId"] == library, cfg
+            return cfg["pendingCount"]
+
+    assert pending(False, auto_flush_on_exit=False) == 1
+    assert pending(True) == 1
+    assert pending(False, auto_flush_on_exit=True) == 1
+    assert metadata.read_bytes() == before
+    assert pending(True) == 1
+    assert pending(False) == 0
+    items = json.loads(metadata.read_bytes())["data"]
+    assert [a["description"]["boothItemId"] for a in items] == [10002, 87654]
+
+    # 停止中でも共有保存先への新規登録や終了時の反映はしない。
+    shared = root / "plugin_data_test"
+    shared_config = shared / "config.json"
+    data = root / "test_konoasset_data"
+    PluginConfig(str(data), str(shared), api_token="fixture", share_original=True,
+                 booth_auto_register_purchased=True).save(shared_config)
+    with running(shared_config, dict(env, KONOASSET_TEST_ROOT=str(root)), watch=True) as port:
+        cfg = request(port, "/api/config", AUTH)[2]
+        auth = AUTH | {"X-KonoAsset-Library-Id": cfg["libraryId"]}
+        body = {"boothItemId": 55555, "purchased": True, "allowIfRunning": True}
+        response = request(port, "/api/booth/auto-capture", auth, body)
+        assert response[0] == 200 and response[2]["deferredBecauseRunning"]
+        for endpoint in ("booth/flush-purchased", "booth/crawl/register", "vtyle/register", "downloads/import"):
+            assert request(port, "/api/" + endpoint, auth, body)[0] == 409, endpoint
+        assert request(port, "/api/config", AUTH)[2]["pendingCount"] == 1
+    assert not (data / "metadata/avatarWearables.json").exists()
+
+
 with TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
     os.environ.update(LOCALAPPDATA=str(root / "local"), KAP_DEV_SERVER="0",
                       KONOASSET_DATA_DIR=str(root / "data"), KONOASSET_EXT_DATA_DIR=str(root / "plugin"))
+    (root / "web").mkdir()
+    os.environ.update(KAP_TEST_WEB_FIXTURES=str(root / "web"), KONOASSET_DISABLE_OS_OPEN="1")
     path = root / "plugin/config.json"
     PluginConfig(str(root / "data"), str(path.parent), api_token="fixture",
                  mcp_token="private", mcp_local_full_token="private-full").save(path)
-    if CASE in {"assets", "boxes", "storage", "migration", "guards"}:
+    if CASE == "auto_flush":
+        auto_flush(root)
+    elif CASE in {"booth", "desktop", "downloads"}:
+        from importlib import import_module
+        import_module(CASE).compare(root, running, request)
+    elif CASE in {"assets", "boxes", "storage", "migration", "guards"}:
         from paired import paired
         from importlib import import_module
         with paired(root, running, request) as api:

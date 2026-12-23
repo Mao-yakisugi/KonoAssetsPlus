@@ -13,13 +13,15 @@ mod edit;
 mod settings;
 mod sidecar;
 
+pub(crate) use archive::{allowed, copy_unique, hash, local};
+pub(crate) use categorize::suggest_import;
 pub(crate) use settings::{load_groups, load_rules};
-pub(crate) use sidecar::{list_extras, upsert_extra, upsert_license};
+pub(crate) use sidecar::{list_extras, normalize_meta, upsert_extra, upsert_license};
 
-fn string(v: &Value) -> &str {
+pub(crate) fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
-fn text(v: &Value) -> String {
+pub(crate) fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => "None".into(),
@@ -28,17 +30,17 @@ fn text(v: &Value) -> String {
         _ => v.to_string(),
     }
 }
-fn values(v: &Value) -> &[Value] {
+pub(crate) fn values(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
-fn clean(v: &Value) -> Vec<String> {
+pub(crate) fn clean(v: &Value) -> Vec<String> {
     values(v)
         .iter()
         .map(|v| text(v).trim().to_owned())
         .filter(|s| !s.is_empty())
         .collect()
 }
-fn flag(row: &Value, key: &str, default: bool) -> bool {
+pub(crate) fn flag(row: &Value, key: &str, default: bool) -> bool {
     match row.get(key) {
         None => default,
         Some(Value::Bool(b)) => *b,

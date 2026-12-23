@@ -1,7 +1,7 @@
 //! 容量集計、重複検出、バックアップとコーデの内部 API。
 mod backups;
 mod hashes;
-mod outfits;
+pub(crate) mod outfits;
 
 pub(crate) use backups::create_backup;
 pub(crate) use outfits::{list_outfits, save_outfit};

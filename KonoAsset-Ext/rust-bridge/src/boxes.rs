@@ -13,7 +13,19 @@ use std::collections::HashSet;
 use storage::{LIMIT, LINK};
 pub(crate) use storage::{add_shared, create_box, list_boxes, list_shared};
 
-const R18: &str = "box-10";
+pub(crate) use filter::Filter;
+pub(crate) fn visible_assets(ctx: &Context) -> Result<Vec<Value>> {
+    // 保護判定と Unity への送信には同じ読み取り結果を使う。
+    let mut lib = filter::Library::from_assets(ctx, assets::list_enriched_assets(ctx)?)?;
+    lib.assets.retain(|a| !lib.sensitive.contains(s(&a["id"])));
+    Ok(lib.assets)
+}
+
+pub(crate) fn sensitive_ids(ctx: &Context) -> Result<std::collections::BTreeSet<String>> {
+    Ok(filter::Library::read(ctx)?.sensitive)
+}
+
+pub(crate) const R18: &str = "box-10";
 type Reply = (u16, Value);
 fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_default()

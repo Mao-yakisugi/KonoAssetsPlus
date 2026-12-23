@@ -75,7 +75,7 @@ pub(crate) fn save_outfit(db: &Connection, outfit: &Value) -> Result<Value> {
     )?)
 }
 
-pub(super) fn credits(outfit: &Value, assets: Vec<Value>) -> Value {
+pub(crate) fn credits(outfit: &Value, assets: Vec<Value>) -> Value {
     let by_id: HashMap<_, _> = assets
         .iter()
         .filter_map(|a| Some((a["id"].as_str()?, a)))

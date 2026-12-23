@@ -7,16 +7,23 @@ use std::{
 };
 
 mod assets;
+pub mod background;
+mod booth;
 mod boxes;
 pub mod config;
 pub mod db;
+mod desktop;
+mod downloads;
 pub mod http;
 pub mod identity;
 mod migration;
 pub mod protection;
 mod stats;
+#[cfg(test)]
+mod stopped_tests;
 mod storage;
 pub mod store;
+mod web;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub type App = Arc<Mutex<Context>>;
@@ -67,6 +74,9 @@ pub struct Context {
     path: PathBuf,
     db: Option<Connection>,
     library_root: PathBuf,
+    desktop: desktop::Desktop,
+    watch_cache: downloads::Cache,
+    settings_changed: tokio::sync::watch::Sender<()>,
 }
 
 impl Context {
@@ -113,6 +123,12 @@ impl Context {
         )
     }
 
+    // Phase 3 の取り込みでは、稼働時の上書き許可や本家との共有承認があっても登録しない。
+    fn check_import(&self) -> Result<()> {
+        ensure!(self.config["share_original"] != true, protection::Running);
+        self.check_write(false)
+    }
+
     pub fn open(path: PathBuf) -> Result<Self> {
         let mut ctx = Self {
             config: config::load(&path)?,
@@ -120,6 +136,9 @@ impl Context {
             library_id: None,
             managed: false,
             db: None,
+            desktop: desktop::Desktop::default(),
+            watch_cache: Default::default(),
+            settings_changed: tokio::sync::watch::channel(()).0,
             library_root: PathBuf::new(),
         };
         // 保存先が一時的に切断されていても、起動確認と再接続を受け付ける。
@@ -158,10 +177,12 @@ impl Context {
             config::environment(&cfg),
             save,
         )?;
+        self.watch_cache = Default::default();
         self.db = Some(db);
         self.library_id = Some(id);
         self.library_root = root;
         self.config = cfg;
+        self.settings_changed.send_replace(());
         Ok(())
     }
 
@@ -242,7 +263,9 @@ impl Context {
         } else if self.config != candidate {
             config::save(&self.path, &candidate)?;
             self.config = candidate;
+            self.settings_changed.send_replace(());
         }
+        self.configure_desktop();
         self.public_config()
     }
 }

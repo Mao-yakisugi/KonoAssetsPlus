@@ -110,7 +110,7 @@ fn parse_price(raw: &Value) -> (Value, Value) {
     (price, currency)
 }
 
-fn normalize_meta(meta: &Value) -> Value {
+pub(crate) fn normalize_meta(meta: &Value) -> Value {
     let source: String = string(&meta["source"])
         .trim()
         .to_lowercase()

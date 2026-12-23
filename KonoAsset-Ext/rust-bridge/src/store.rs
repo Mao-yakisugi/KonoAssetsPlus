@@ -1,4 +1,4 @@
-//! 本体のメタデータは読み取り専用。欠けているファイルやディレクトリは作成しない。
+//! 本体のメタデータを検証し、保存直前に読み込み元と照合する。
 use crate::protection::{check_path, validate};
 use crate::protection::{library_lock, validate_header};
 use anyhow::{Context, Result, ensure};
@@ -40,6 +40,39 @@ pub(crate) fn load_raw(root: &Path, kind: &str) -> Result<Snapshot> {
 }
 
 impl crate::Context {
+    // SQLite の確定が失敗したときだけ、今回保存したバイト列と一致する場合に復旧する。
+    pub(crate) fn rollback_raw(&self, kind: &str, snapshot: &Snapshot) -> Result<()> {
+        use std::io::Write;
+        let root = &self.library_root;
+        let lock = library_lock(root)?;
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.check_write(false)?;
+        let (_, path) = metadata_file(root, kind)?;
+        let mut expected = serde_json::to_vec_pretty(&snapshot.data)?;
+        expected.push(b'\n');
+        let restore = if let Some(source) = &snapshot.source {
+            let mut file =
+                tempfile::NamedTempFile::new_in(path.parent().context("保存先が不正です")?)?;
+            file.write_all(source)?;
+            file.as_file().sync_all()?;
+            Some(file)
+        } else {
+            None
+        };
+        self.check_write(false)?;
+        check_path(root, &path)?;
+        ensure!(
+            fs::read(&path)? == expected,
+            "外部で変更されたため復旧を中止しました"
+        );
+        if let Some(file) = restore {
+            file.persist(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_raw(
         &self,
         kind: &str,
@@ -129,6 +162,10 @@ pub(crate) fn visit_assets(root: &Path, mut visit: impl FnMut(&str, Value)) -> R
 
 #[cfg(windows)]
 pub fn is_konoasset_running() -> Option<bool> {
+    #[cfg(test)]
+    if std::env::var_os("KAP_MOCK_STOPPED").is_some() {
+        return Some(false);
+    }
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::{ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE},

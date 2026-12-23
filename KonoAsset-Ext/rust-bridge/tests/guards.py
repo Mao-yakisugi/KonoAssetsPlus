@@ -11,6 +11,11 @@ def run(root, path, api):
         ("/api/boxes", None), ("/api/boxes", {"name": "unused"}),
         ("/api/assets", None), ("/api/assets/bulk-update", {}),
         ("/api/migration/export", None), ("/api/migration/import", {}),
+        ("/api/booth/crawl", None), ("/api/booth/crawl/add", {}),
+        ("/api/vtyle/register", {}), ("/api/updates/check", {}),
+        ("/api/watcher/scan", {}), ("/api/downloads/import", {}),
+        ("/api/unity/send", {}), ("/api/outfits/missing/send-unity", {}),
+        ("/api/shortcuts/config", {}), ("/api/booth/tags/fetch", {}),
         ("/api/outfits", {}), ("/api/backups", {}), ("/api/hashes/scan", {}),
     ]:
         for header in ({}, valid | {"Origin": "https://outside.test"},

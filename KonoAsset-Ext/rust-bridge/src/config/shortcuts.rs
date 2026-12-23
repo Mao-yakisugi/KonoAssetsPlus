@@ -10,7 +10,7 @@ const ACTIONS: &[&str] = &[
 ];
 
 // 設定には上書き分だけを保存する。空文字は個別の無効化として有効。
-pub(super) fn clean(raw: &Value) -> Value {
+pub(crate) fn clean(raw: &Value) -> Value {
     let mut result = json!({});
     for &action in ACTIONS {
         let key = match &raw[action] {

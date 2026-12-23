@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn local(value: &str) -> PathBuf {
+pub(crate) fn local(value: &str) -> PathBuf {
     let s = value.trim();
     #[cfg(not(windows))]
     if let [drive, b':', b'/' | b'\\', ..] = s.as_bytes()
@@ -22,7 +22,7 @@ fn local(value: &str) -> PathBuf {
     PathBuf::from(if s.is_empty() { "." } else { s })
 }
 
-fn allowed(ctx: &Context, path: &Path) -> bool {
+pub(crate) fn allowed(ctx: &Context, path: &Path) -> bool {
     let plugin = config::plugin(&ctx.config);
     let mut dirs = vec![plugin];
     if ctx.config["port"] == 18322 {
@@ -42,13 +42,13 @@ fn allowed(ctx: &Context, path: &Path) -> bool {
     dirs.iter().any(|dir| check_path(dir, path).is_ok())
 }
 
-fn hash(path: &Path) -> Result<String> {
+pub(crate) fn hash(path: &Path) -> Result<String> {
     let mut digest = Sha256::new();
     io::copy(&mut fs::File::open(path)?, &mut digest)?;
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn copy_unique(src: &Path, dir: &Path) -> Result<PathBuf> {
+pub(crate) fn copy_unique(src: &Path, dir: &Path) -> Result<PathBuf> {
     let name = src.file_name().unwrap();
     let stem = src.file_stem().unwrap().to_string_lossy();
     let suffix = src

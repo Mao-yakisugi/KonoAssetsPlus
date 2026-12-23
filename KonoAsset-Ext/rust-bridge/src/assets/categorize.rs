@@ -97,6 +97,15 @@ fn score<'a>(rule: &'a Value, name: &str, context: &[String], files: &Hints) -> 
     (hit.score > 0).then_some(hit)
 }
 
+pub(crate) fn suggest_import(
+    asset: &Value,
+    rules: &[Value],
+    known: &[&str],
+    groups: &[Value],
+) -> Value {
+    suggest(asset, &Hints::default(), rules, known, groups)
+}
+
 fn suggest(
     asset: &Value,
     files: &Hints,

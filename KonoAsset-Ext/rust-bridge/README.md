@@ -1,4 +1,4 @@
-# KonoAsset-Bridge　Phase 2
+# KonoAsset-Bridge　Phase 3
 
 Windows x64 用の検証版です。既存の Python 版と起動先を分けています。Tauri は実行ファイルを優先するため、`KonoAsset-Ext` 直下への配置は保留しています。通常起動と NSIS の配布内容は従来どおりです。
 
@@ -11,9 +11,9 @@ Windows x64 用の検証版です。既存の Python 版と起動先を分けて
 ```
 
 - 既定の設定先は実行ファイル横の `plugin_data/config.json`、通常の待受先は `127.0.0.1:18321` です。`--config` で変更できます。別プロセスと併用するときは設定パス、プラグイン保存先、ポートを分けてください。Windows では Python 版と同じ設定パスの多重起動を拒否します。
-- 手動起動は Ctrl+C で終了します。親がパイプを保持する場合は `--parent-stdin` を指定し、終了時にパイプを閉じます。監視、終了時登録、ホットキー、プラグイン起動は後続フェーズです。`--no-watch` は互換用に受け付けます。
+- 手動起動は Ctrl+C で終了します。親がパイプを保持する場合は `--parent-stdin` を指定し、終了時にパイプを閉じます。`--no-watch` を省略すると、フォルダー監視、本体の終了検出、グローバルホットキーが有効になります。指定すると手動スキャンなどの HTTP API のみ利用できます。
 - `KAP_DEV_SERVER=1` のときだけ通常環境で開発用の `http://localhost:1420` を許可します。テスト用の 18322 は保存先検証と接続元の制限が独立しています。
-- 既存設定を指定すると、認証移行、SQLite の初期化、所有者や識別台帳の更新が発生します。Phase 2 はメタデータの更新・復元も行うため、検証には一時データを使います。下記の互換試験は設定・保存先を自動で隔離します。
+- 既存設定を指定すると、認証移行、SQLite の初期化、所有者や識別台帳の更新が発生します。商品登録と取り込みはメタデータを更新するため、検証には一時データを使います。下記の互換試験は設定・保存先を自動で隔離します。
 
 ## 実装範囲
 
@@ -45,6 +45,33 @@ Windows x64 用の検証版です。既存の Python 版と起動先を分けて
 - 共有コードはローカルで変換します。Discord への送信や URL の取得は行いません。センシティブ判定と非表示設定に対応し、年齢制限の解除や制限対象の共有は対象外です。
 - 移行は `merge` と `replace` に対応します。認証トークンとネイティブ実行の承認は移しません。復元前のバックアップに失敗した場合も処理を中止します。SQLite の確定に失敗したときは設定ファイルも復旧し、他のプロセスによる変更を検出したファイルは上書きしません。
 
+## Phase 3 で追加したローカル API
+
+表中のパスの先頭に `/api/` を付けます。
+
+| 対象 | GET | POST |
+| --- | --- | --- |
+| BOOTH | `booth/crawl` | `booth/tags/fetch`、`booth/crawl/add`、`booth/crawl/fetch`、`booth/crawl/register`、`booth/auto-capture`、`booth/flush-purchased`、`booth/crawl/{id}/delete` |
+| VTYLE・更新確認 | `updates` | `vtyle/register`、`updates/check`、`updates/{id}/dismiss` |
+| 監視 | `watcher/queue` | `watcher/scan`、`watcher/queue/{id}/status` |
+| ダウンロード | `downloads/history-dbs` | `downloads/scan`、`downloads/import`、`downloads/auto-link` |
+| Unity | `unity/projects`、`unity/assets/{id}/files`、`unity/history` | `unity/projects`、`unity/send`、`outfits/{id}/send-unity` |
+| ショートカット | `shortcuts/status` | `shortcuts/config`、`shortcuts/toggle-unity` |
+| 拡張機能 | `extension/setup-info` | `extension/ping`、`extension/open-folder`、`extension/open-guide` |
+
+### 監視と自動反映
+
+- 監視先は `watch_dirs`、対象は `watch_extensions`、間隔は設定ファイルの `watch_interval_sec` で指定します。監視先や対象拡張子を API で更新すると監視を切り替えます。変更のないファイルはサイズ・更新日時からハッシュを再利用します。重複索引の変化は次の走査で反映します。
+- `booth_auto_register_purchased` と `auto_flush_on_exit` が両方有効なとき、本体の終了を4秒ごとに確認します。起動時の購入済み保留分も対象です。`--parent-stdin` の EOF でも最終確認します。ライブラリの変更、停止を確認できない場合、共有保存先では自動登録しません。
+- 登録やダウンロード取り込みは `allowIfRunning` が指定されても本体稼働中と共有保存先で拒否します。保存直前にライブラリとメタデータの外部変更を再検証します。センシティブなアセットは Unity 送信や送信履歴から除きます。
+
+### 通信と外部連携
+
+- WinHTTP を使い、HTTPS の `booth.pm`、そのサブドメイン、`shop.vtyle.com` に用途別に限定します。転送先を毎回検査し、最大3回まで追跡します。タイムアウトは10秒、応答の上限は JSON・HTML が4 MiB、画像が10 MiB です。認証情報や Cookie は転送しません。
+- Chrome と Edge は本人のプロファイルから履歴を検出します。手動指定は本人の履歴、監視先や Downloads に置いた `History`、`History.sqlite`、`History.sqlite3`、`History.db`、`History_copy.sqlite` に限定します。一時コピーを読み取り専用で開きます。18322 では実プロファイルを探索せず、監視先と Unity プロジェクトもテスト領域内に限ります。
+- Windows のホットキーは設定変更時に再登録し、終了時に解除します。18322 では登録や Unity 起動を行いません。拡張フォルダーとガイドを開く操作はローカル UI に制限します。`KONOASSET_DISABLE_OS_OPEN=1` で OS の起動操作を抑止できます。
+- 検証用 EXE は隣に `extension` がなければ `rust-bridge` の一つ上の `extension` を参照します。拡張の導入には実際の `manifest.json`、`/extension-setup-guide.html` の配信には既存のガイドファイルが必要です。
+
 ## ビルドと検証
 
 Rust 安定版、MSVC の C++ ビルドツールと Windows SDK を使います。既存実装を呼ぶ結合テストには Python 3.12 が必要です。実行時には Python と SQLite の別途インストールは不要です。
@@ -63,6 +90,8 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 
 Phase 2 では `tests/paired.py` が Python と Rust に独立した一時ライブラリを用意します。両者で SQLite、標準・短縮共有コード、移行バンドルを相互に読み込みます。実機で本体が起動しているときはオリジナル保存の拒否を検証します。
 
-## Phase 3 への引き継ぎ
+Phase 3 の `tests/booth.py`、`tests/downloads.py`、`tests/desktop.py` は、ローカルの応答データと一時 DB を使います。外部サイトへの実通信、実際の Unity の起動や画面切替は行いません。通常の比較に加え、テストハーネスだけに組み込む停止状態の模擬サーバーで登録・復旧・親の終了時の反映を確認します。実行用 EXE に本体の稼働判定を無効にする設定はありません。
 
-プラグイン基盤、MCP、外部 REST、BOOTH・VTYLE 通信、履歴取り込み、フォルダー監視、Unity 送信、ホットキー、拡張セットアップは Python 版で引き続き提供します。自動起動先と NSIS の切り替えは、これらの移植と WebView での互換確認後に判断します。
+## Phase 4 以降への引き継ぎ
+
+プラグイン基盤（`/api/plugins/*`）、MCP（`/api/mcp/*`、stdio）、外部 REST（`/api/v1/*`）は Python 版で引き続き提供します。実サイト、Unity の前面切替、ブラウザ拡張、WebView の実機確認を経て、Tauri 起動先と NSIS 配布構成の変更を別途判断します。

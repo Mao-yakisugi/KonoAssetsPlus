@@ -17,7 +17,7 @@ const DEFAULTS: &[&str] = &[
     "hentai",
     "センシティブ",
 ];
-pub(super) struct Filter(Vec<String>);
+pub(crate) struct Filter(Vec<String>);
 
 impl Filter {
     pub fn new(config: &Value) -> Self {
@@ -74,6 +74,10 @@ pub(super) struct Library {
 }
 impl Library {
     pub fn read(ctx: &Context) -> Result<Self> {
+        Self::from_assets(ctx, assets::box_assets(ctx)?)
+    }
+
+    pub(super) fn from_assets(ctx: &Context, assets: Vec<Value>) -> Result<Self> {
         let db = ctx.conn()?;
         let boxes = storage::list_boxes(db)?;
         let hidden: BTreeSet<_> = boxes
@@ -83,7 +87,6 @@ impl Library {
             .chain([R18.into()])
             .collect();
         let links = storage::links(db)?;
-        let assets = assets::box_assets(ctx)?;
         let filter = Filter::new(&ctx.config);
         let mut sensitive = BTreeSet::new();
         let mut restricted = BTreeSet::new();

@@ -61,3 +61,18 @@ fn migration() {
 fn guards() {
     compare("guards");
 }
+
+#[test]
+fn booth_vtyle_updates() {
+    compare("booth");
+}
+
+#[test]
+fn downloads_watcher() {
+    compare("downloads");
+}
+
+#[test]
+fn unity_shortcuts_extension() {
+    compare("desktop");
+}

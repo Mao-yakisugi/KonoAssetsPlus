@@ -23,6 +23,7 @@ struct Server {
     app: App,
     extension: PathBuf,
     policy: Policy,
+    port: u16,
     workers: Arc<tokio::sync::Semaphore>,
 }
 
@@ -44,6 +45,7 @@ pub fn router(app: App, extension: PathBuf, port: u16) -> Router {
         app,
         extension,
         policy,
+        port,
         workers: Arc::new(tokio::sync::Semaphore::new(4)),
     }))
 }
@@ -130,6 +132,17 @@ impl Policy {
                     return Err("Invalid or missing X-KonoAsset-Token".into());
                 }
             }
+        }
+        if method == Method::POST
+            && matches!(
+                path,
+                "/api/extension/open-folder" | "/api/extension/open-guide"
+            )
+            && !origin.is_empty()
+            && !self.clients.contains(&origin)
+            && !self.origins.iter().any(|o| o == origin)
+        {
+            return Err(format!("Origin not allowed for local action: {origin}"));
         }
         Ok(())
     }
@@ -245,6 +258,9 @@ async fn dispatch(server: Arc<Server>, parts: Parts, body: Body) -> Response {
     let payload = if parts.method == Method::POST {
         let limit = match path {
             "/api/migration/preview" | "/api/migration/import" => 16 * 1024 * 1024,
+            "/api/extension/ping" | "/api/extension/open-folder" | "/api/extension/open-guide" => {
+                16 * 1024
+            }
             _ => MAX_BODY,
         };
         let length = single(&parts.headers, "content-length").and_then(|v| v.parse::<u64>().ok());
@@ -286,8 +302,16 @@ fn connection_view(query: Option<&str>) -> bool {
 fn global(path: &str) -> bool {
     matches!(
         path,
-        "/api/config" | "/api/shared-bodies" | "/api/categorize/rules"
-    ) || path.starts_with("/api/migration/")
+        "/api/config"
+            | "/api/shared-bodies"
+            | "/api/categorize/rules"
+            | "/api/unity/projects"
+            | "/api/booth/tags/fetch"
+            | "/api/extension/ping"
+            | "/api/extension/open-folder"
+            | "/api/extension/open-guide"
+    ) || path.starts_with("/api/shortcuts/")
+        || path.starts_with("/api/migration/")
         || path.starts_with("/api/boxes")
         || (path.starts_with("/api/assets/")
             && (path.ends_with("/boxes") || path.ends_with("/sensitive")))
@@ -346,7 +370,7 @@ fn handle(
             && ctx.library_id.is_none()
             && payload.is_none()
             && matches!(path, "/api/config" | "/api/session");
-        if path.starts_with("/api/") && !offline {
+        if path.starts_with("/api/") && !offline && !path.starts_with("/api/extension/") {
             return Ok(respond(
                 StatusCode::CONFLICT,
                 json!({"code":"target_mismatch", "error":e.to_string()}),
@@ -397,6 +421,16 @@ fn handle(
     {
         return Ok(api_error(err, true));
     }
+    if path == "/api/booth/tags/fetch"
+        && let Some(body) = &patch
+    {
+        // 認証と libraryId の検査後、この読み取り専用の外部取得では DB ロックを保持しない。
+        drop(ctx);
+        return Ok(match crate::booth::tags(body) {
+            Ok(value) => respond(StatusCode::OK, value),
+            Err(e) => api_error(e, true),
+        });
+    }
     let value = match path {
         "/api/config" => {
             if let Some(patch) = patch {
@@ -417,6 +451,8 @@ fn handle(
             let result = if path.starts_with("/api/migration/") {
                 let res = crate::migration::route(&mut ctx, path, body);
                 if path == "/api/migration/import" && matches!(res, Ok(Some((200, _)))) {
+                    ctx.settings_changed.send_replace(());
+                    ctx.configure_desktop();
                     *server
                         .policy
                         .extra
@@ -424,6 +460,19 @@ fn handle(
                         .unwrap_or_else(|e| e.into_inner()) = Policy::extra_origins(&ctx.config);
                 }
                 res
+            } else if path.starts_with("/api/booth/")
+                || path.starts_with("/api/updates")
+                || path == "/api/vtyle/register"
+            {
+                crate::booth::route(&mut ctx, path, query, body)
+            } else if path.starts_with("/api/downloads/") || path.starts_with("/api/watcher/") {
+                crate::downloads::route(&mut ctx, path, query, body)
+            } else if path.starts_with("/api/unity/")
+                || path.starts_with("/api/shortcuts/")
+                || path.starts_with("/api/extension/")
+                || (path.starts_with("/api/outfits/") && path.ends_with("/send-unity"))
+            {
+                crate::desktop::route(&mut ctx, path, query, body, &server.extension, server.port)
             } else if path.starts_with("/api/boxes")
                 || (path.starts_with("/api/assets/")
                     && (path.ends_with("/boxes") || path.ends_with("/sensitive")))

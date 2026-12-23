@@ -66,6 +66,18 @@ pub(super) fn get(
     token: &str,
     frame_policy: &str,
 ) -> anyhow::Result<Response> {
+    if path == "/extension-setup-guide.html" {
+        let Some(file) = crate::desktop::guide(extension) else {
+            return Ok(error(
+                StatusCode::NOT_FOUND,
+                "Extension setup guide not found",
+            ));
+        };
+        return Ok(([
+            (header::CONTENT_TYPE, HTML),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'"),
+        ], fs::read(file)?).into_response());
+    }
     let name = match path {
         "/" | "/dashboard.html" => "dashboard.html",
         "/dashboard.js" | "/dashboard-health.js" | "/dashboard-storage.js" | "/i18n.js" => {
