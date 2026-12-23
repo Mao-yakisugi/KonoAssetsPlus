@@ -96,7 +96,7 @@ class ThirdReview(TestCase):
         state = self.pref / "library-selection.json"
         state.write_text(json.dumps(dict(json.loads(state.read_text()), ancestors=[old])))
         new = self.ctx.snapshot()
-        self.assertEqual(new.library_root, moved)
+        self.assertEqual(new.library_root, moved.resolve())
         self.assertEqual(new.db.list_outfits()[0]["name"], "outfit")
         self.assertEqual(AppContext(self.file, self.root).library_id, new.library_id)
         self.uuid = old
@@ -121,7 +121,7 @@ class ThirdReview(TestCase):
         replace = os.replace
 
         def conflict(source, dest):
-            if dest == self.second:
+            if Path(dest).resolve() == self.second.resolve():
                 self.first.write_text("external")
                 raise OSError("second")
             replace(source, dest)
@@ -213,7 +213,7 @@ class ThirdReview(TestCase):
                 with ThreadPoolExecutor(1) as pool:
                     switch = pool.submit(self.ctx.snapshot)
                     try:
-                        self.assertEqual(switch.result(timeout=2).library_root, b)
+                        self.assertEqual(switch.result(timeout=2).library_root, b.resolve())
                     finally:
                         client.send(b"{}")
                 self.assertEqual(client.getresponse().status, 409)

@@ -109,13 +109,13 @@ class FourthReview(unittest.TestCase):
                 ctx.snapshot()
             self.assertEqual((registry.read_bytes(), self.config.read_bytes()), before)
             with ctx.db._connect() as conn:
-                self.assertEqual(conn.execute("SELECT destination FROM library_owner").fetchone()[0], str(self.a))
+                self.assertEqual(conn.execute("SELECT destination FROM library_owner").fetchone()[0], str(self.a.resolve()))
             self.assertEqual(ctx.db.list_outfits()[0]["name"], "A")
             self.assertIn("x", ctx.db.list_licenses())
             self.assertEqual(ctx.db.list_booth_crawl_items()[0]["list_type"], "purchased")
             self.assertEqual(len(ctx.backup_manager.list_backups()), 1)
         self.assertEqual(ctx.snapshot().library_id, old)
-        self.assertEqual(ctx.library_root, self.b)
+        self.assertEqual(ctx.library_root, self.b.resolve())
 
     def test_config_reads_do_not_register_or_rewrite(self):
         cfg = PluginConfig.load_or_default(self.config)
