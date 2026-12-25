@@ -1,19 +1,90 @@
-
+importScripts("port_sync.js");
 
 /* === KonoAsset+Plus Realtime Download Auto-Link & Bridge Presence === */
+const PORT_SYNC = globalThis.KapPortSync;
+const SYNC_COOLDOWN_MS = 2000;
+let syncInFlight = null;
+let lastSyncAt = 0;
+let checkedThisWake = false;
+
+async function syncBridgePort({ force = false } = {}) {
+  const now = Date.now();
+  if (syncInFlight) return syncInFlight;
+  if (!force && checkedThisWake && now - lastSyncAt < SYNC_COOLDOWN_MS) {
+    const port = await PORT_SYNC.getStoredPort();
+    return { port, healthy: false, switched: false, source: "cooldown" };
+  }
+  syncInFlight = (async () => {
+    try {
+      const res = await PORT_SYNC.resolveBridgePort();
+      lastSyncAt = Date.now();
+      checkedThisWake = true;
+      return res;
+    } finally {
+      syncInFlight = null;
+    }
+  })();
+  return syncInFlight;
+}
+
+async function getBridgeBase() {
+  if (!checkedThisWake) {
+    const res = await syncBridgePort({ force: false });
+    return `http://127.0.0.1:${res.port}`;
+  }
+  const port = await PORT_SYNC.getStoredPort();
+  return `http://127.0.0.1:${port}`;
+}
+
+const ALLOWED_DOWNLOAD_DOMAINS = ["booth.pm", "vtyle.com"];
+
+function isAllowedDownloadUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase();
+  return ALLOWED_DOWNLOAD_DOMAINS.some(
+    (domain) => host === domain || host.endsWith("." + domain)
+  );
+}
+
+function hasAllowedDownloadSource(item) {
+  return [item?.referrer, item?.finalUrl, item?.url].some(isAllowedDownloadUrl);
+}
+
+async function fetchBridgeWithResync(path, options = {}) {
+  const reqOptions = { ...options, redirect: "error" };
+  const base = await getBridgeBase();
+  try {
+    return await fetch(base + path, reqOptions);
+  } catch (err) {
+    const res = await syncBridgePort({ force: false });
+    const nextBase = `http://127.0.0.1:${res.port}`;
+    if (res.healthy && nextBase !== base) {
+      return await fetch(nextBase + path, reqOptions);
+    }
+    throw err;
+  }
+}
+
 (() => {
-  const BRIDGE_URL = "http://127.0.0.1:18321";
   const TARGET_EXT_RE = /\.(zip|unitypackage|rar|7z|psd|blend|fbx)$/i;
 
-  async function pingBridgePresence() {
+  async function pingBridgePresence({ forceSync = false } = {}) {
     try {
+      if (forceSync) await syncBridgePort({ force: true });
       const { api_token } = await chrome.storage.local.get({ api_token: "" });
       const manifest = chrome.runtime?.getManifest ? chrome.runtime.getManifest() : {};
       const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
       const browser = /\bEdg\//i.test(ua) ? "Edge" : /\bChrome\//i.test(ua) ? "Chrome" : "Chromium";
       const headers = { "Content-Type": "application/json" };
       if (api_token) headers["X-KonoAsset-Token"] = String(api_token).trim();
-      await fetch(`${BRIDGE_URL}/api/extension/ping`, {
+      await fetchBridgeWithResync("/api/extension/ping", {
         method: "POST",
         redirect: "error",
         headers,
@@ -27,9 +98,9 @@
     }
   }
 
-  chrome.runtime?.onInstalled?.addListener(() => { pingBridgePresence(); });
-  chrome.runtime?.onStartup?.addListener(() => { pingBridgePresence(); });
-  pingBridgePresence();
+  chrome.runtime?.onInstalled?.addListener(() => { void pingBridgePresence({ forceSync: true }); });
+  chrome.runtime?.onStartup?.addListener(() => { void pingBridgePresence({ forceSync: true }); });
+  void pingBridgePresence({ forceSync: false });
 
   if (!chrome.downloads || !chrome.downloads.onChanged) return;
 
@@ -37,22 +108,23 @@
   const resolving = new Map();
   const keyFor = id => "kap.download.library." + id;
   chrome.downloads.onCreated.addListener(item => {
-    if (!/(booth\.pm|vtyle\.com)/i.test([item.referrer, item.url, item.finalUrl].join(" "))) return;
+    if (!hasAllowedDownloadSource(item)) return;
     const lookup = (async () => {
-      const {api_token} = await chrome.storage.local.get({api_token:""});
-      const res = await fetch(`${BRIDGE_URL}/api/config`, {
-        headers: {"X-KonoAsset-Token": api_token.trim()}, redirect: "error",
+      const { api_token } = await chrome.storage.local.get({ api_token: "" });
+      const res = await fetchBridgeWithResync("/api/config", {
+        headers: { "X-KonoAsset-Token": api_token.trim() },
+        redirect: "error",
       });
       if (!res.ok) throw new Error(String(res.status));
       const cfg = await res.json();
       if (!cfg.libraryId || (cfg.libraryManaged && !cfg.targetMatch)) throw new Error("target");
-      await chrome.storage.session.set({[keyFor(item.id)]:cfg.libraryId});
-    })().catch(() => chrome.storage.session.set({[keyFor(item.id)]:false})).finally(() => resolving.delete(item.id));
-    resolving.set(item.id,lookup);
+      await chrome.storage.session.set({ [keyFor(item.id)]: cfg.libraryId });
+    })().catch(() => chrome.storage.session.set({ [keyFor(item.id)]: false })).finally(() => resolving.delete(item.id));
+    resolving.set(item.id, lookup);
   });
 
   chrome.downloads.onChanged.addListener(async delta => {
-    if (!["complete","interrupted"].includes(delta.state?.current)) return;
+    if (!["complete", "interrupted"].includes(delta.state?.current)) return;
     await resolving.get(delta.id);
     const key = keyFor(delta.id);
     const libraryId = (await chrome.storage.session.get(key))[key];
@@ -63,16 +135,16 @@
       const item = items && items[0];
       if (!item || !item.filename || !TARGET_EXT_RE.test(item.filename)) return;
       const ref = item.referrer || "";
-      const url = item.finalUrl || item.url || "";
-      if (!/(booth\.pm|vtyle\.com)/i.test(ref + " " + url)) return;
+      if (!hasAllowedDownloadSource(item)) return;
       try {
         if (!libraryId) throw new Error("Library unavailable");
         const st = await chrome.storage.local.get({ dl_link_mode: "copy", api_token: "" });
         const headers = { "Content-Type": "application/json" };
         if (st.api_token) headers["X-KonoAsset-Token"] = String(st.api_token).trim();
         headers["X-KonoAsset-Library-Id"] = libraryId;
-        const response = await fetch(`${BRIDGE_URL}/api/downloads/auto-link`, {
-          method: "POST", redirect: "error",
+        const response = await fetchBridgeWithResync("/api/downloads/auto-link", {
+          method: "POST",
+          redirect: "error",
           headers,
           body: JSON.stringify({
             filename: item.filename,
@@ -85,26 +157,37 @@
         }
       } catch (e) {
         console.warn("[KonoAsset+Plus] auto-link failed:", e);
-        await chrome.storage.local.set({downloadLinkFailed: true});
-        await chrome.action.setBadgeText({text: "!"});
+        await chrome.storage.local.set({ downloadLinkFailed: true });
+        await chrome.action.setBadgeText({ text: "!" });
       }
     });
   });
 })();
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || msg.type !== "kap-request") return;
+  if (sender.id !== chrome.runtime.id || !msg) return;
+  if (msg.type === "SYNC_BRIDGE_PORT") {
+    syncBridgePort({ force: Boolean(msg.force) })
+      .then((res) => respond(res))
+      .catch(() => respond({ port: PORT_SYNC.DEFAULT_PORT, healthy: false, switched: false, source: "error" }));
+    return true;
+  }
+  if (msg.type !== "kap-request") return;
   if (!["/api/config", "/api/booth/auto-capture", "/api/vtyle/register"].includes(msg.path)) return;
   const read = msg.path === "/api/config";
   (async () => {
-    const {api_token} = await chrome.storage.local.get({api_token:""});
-    const res = await fetch("http://127.0.0.1:18321" + msg.path, {
+    const { api_token } = await chrome.storage.local.get({ api_token: "" });
+    const res = await fetchBridgeWithResync(msg.path, {
       method: read ? "GET" : "POST",
-      headers: {"Content-Type":"application/json", "X-KonoAsset-Token":api_token,
-        ...(msg.libraryId ? {"X-KonoAsset-Library-Id":msg.libraryId} : {})},
+      redirect: "error",
+      headers: {
+        "Content-Type": "application/json",
+        "X-KonoAsset-Token": api_token,
+        ...(msg.libraryId ? { "X-KonoAsset-Library-Id": msg.libraryId } : {}),
+      },
       body: read ? undefined : msg.body,
     });
-    respond({status:res.status, text:await res.text()});
-  })().catch(() => respond({status:0}));
+    respond({ status: res.status, text: await res.text() });
+  })().catch(() => respond({ status: 0 }));
   return true;
 });

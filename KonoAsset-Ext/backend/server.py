@@ -490,7 +490,7 @@ class AppContext:
         action: str,
         status: int,
         token_scope: str = "none",
-        r18_blocked: bool = True,
+        r18_blocked: bool = False,
         detail: str = "",
     ) -> None:
         """Record sanitized external MCP/REST API access metadata (never logs secrets or file paths)."""
@@ -580,6 +580,7 @@ class AppContext:
         candidate.mcp_allow_write = False
         candidate.mcp_r18_allow_persistent = False
         candidate.mcp_local_full_token_enabled = False
+        candidate.allow_native_plugins = False
         self._mcp_r18_session_override = False
         if rotate_tokens:
             candidate.mcp_token = secrets.token_urlsafe(24)
@@ -587,12 +588,13 @@ class AppContext:
                 candidate.mcp_local_full_token = "kap_local_" + secrets.token_urlsafe(24)
         candidate.save(self.config_file)
         self.config = candidate
+        self.stop_all_native_plugins()
         self.record_external_audit(
             channel="system",
             action="kill_switch",
             status=200,
             token_scope="internal",
-            r18_blocked=True,
+            r18_blocked=False,
             detail="rotate_tokens=true" if rotate_tokens else "all external access disabled",
         )
         return {
@@ -980,6 +982,12 @@ def make_handler(ctx: AppContext):
             host_only = host_hdr.split(":")[0] if not host_hdr.startswith("[") else host_hdr.split("]")[0] + "]"
             return host_only in ("127.0.0.1", "localhost", "[::1]")
 
+        def _has_valid_token(self) -> bool:
+            if not ctx.config.api_token:
+                return False
+            supplied = (self.headers.get("X-KonoAsset-Token") or "").strip()
+            return bool(supplied) and secrets.compare_digest(supplied, ctx.config.api_token)
+
         def _allowed_origin(self, origin: str) -> bool:
             if not origin or origin == "null":
                 return False
@@ -992,15 +1000,21 @@ def make_handler(ctx: AppContext):
             }
             if ctx.config.port == 18322:
                 return origin in {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
-            if origin in allowed:
+            return origin in allowed
+
+        def _allowed_origin_for_request(self, origin: str) -> bool:
+            if self._allowed_origin(origin):
                 return True
-            if origin.startswith(("chrome-extension://", "moz-extension://")):
-                return True
+            if ctx.config.port != 18322 and origin.startswith(("chrome-extension://", "moz-extension://")):
+                path = urlparse(self.path).path
+                if self.command == "OPTIONS" or (self.command == "GET" and path == "/api/health"):
+                    return True
+                return self._has_valid_token()
             return False
 
         def _send_cors(self) -> None:
             origin = (self.headers.get("Origin") or "").strip()
-            if self._allowed_origin(origin):
+            if self._allowed_origin_for_request(origin):
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -1098,9 +1112,10 @@ def make_handler(ctx: AppContext):
             self.send_header("X-Content-Type-Options", "nosniff")
             if filename == "dashboard.html":
                 self.send_header("Referrer-Policy", "no-referrer")
+                base_csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'"
                 self.send_header(
                     "Content-Security-Policy",
-                    frame_policy,
+                    f"{base_csp}; {frame_policy}" if frame_policy else base_csp,
                 )
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -1125,13 +1140,12 @@ def make_handler(ctx: AppContext):
 
         def _check_auth(self) -> bool:
             origin = (self.headers.get("Origin") or "").strip()
-            if origin and not self._allowed_origin(origin):
+            if origin and not self._allowed_origin_for_request(origin):
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": f"Origin not allowed: {origin}"})
                 return False
             if ctx.config.require_auth_token and ctx.config.api_token:
-                supplied = (self.headers.get("X-KonoAsset-Token") or "").strip()
-                if not supplied or not secrets.compare_digest(supplied, ctx.config.api_token):
-                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid or missing X-KonoAsset-Token"})
+                if not self._has_valid_token():
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Invalid or missing X-KonoAsset-Token"})
                     return False
             return True
 
@@ -1140,7 +1154,7 @@ def make_handler(ctx: AppContext):
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid Host header"})
                 return
             origin = (self.headers.get("Origin") or "").strip()
-            if origin and not self._allowed_origin(origin):
+            if origin and not self._allowed_origin_for_request(origin):
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": f"Origin not allowed: {origin}"})
                 return
             self.send_response(HTTPStatus.NO_CONTENT)
@@ -1160,19 +1174,17 @@ def make_handler(ctx: AppContext):
             path = urlparse(self.path).path
             if path == "/api/health":
                 origin = (self.headers.get("Origin") or "").strip()
-                if origin and not self._allowed_origin(origin):
+                if origin and not self._allowed_origin_for_request(origin):
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": f"Origin not allowed: {origin}"})
                     return
-                self._send_json(HTTPStatus.OK, {"ok": True, "version": APP_VERSION})
+                self._send_json(HTTPStatus.OK, {"ok": True, "service": "konoasset-bridge", "version": APP_VERSION})
                 return
             if path.startswith("/api/v1/"):
                 self._handle_external_rest_get(path)
                 return
             if path == "/api/session":
-                origin = self.headers.get("Origin")
-                if ctx.config.port == 18322 or origin not in app_origins:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Client origin required"})
-                    return
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Session endpoint disabled; use Tauri IPC"})
+                return
             elif path.startswith("/api/") and not self._check_auth():
                 return
             # ダウンロード中に保存先が変わっても、同じサービス一式で応答する。
@@ -1180,7 +1192,7 @@ def make_handler(ctx: AppContext):
                 current = ctx.snapshot()
             except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
                 if (not path.startswith("/api/")) or path == "/api/extension/setup-info" or (
-                    ctx.managed and not ctx.library_id and path in {"/api/config", "/api/session"}
+                    ctx.managed and not ctx.library_id and path == "/api/config"
                 ):
                     return self._get_snapshot(ctx)
                 self._send_json(HTTPStatus.CONFLICT, {"code": "target_mismatch", "error": str(exc)})
@@ -1194,7 +1206,7 @@ def make_handler(ctx: AppContext):
 
             try:
                 if path == "/api/session":
-                    self._send_json(HTTPStatus.OK, {"token": ctx.config.api_token})
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Session endpoint disabled; use Tauri IPC"})
                     return
                 shown = self.headers.get("X-KonoAsset-Library-Id")
                 if shown is not None and shown != ctx.library_id:
@@ -1224,9 +1236,10 @@ def make_handler(ctx: AppContext):
                     self.send_response(HTTPStatus.OK)
                     self._send_cors()
                     self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Referrer-Policy", "no-referrer")
                     self.send_header(
                         "Content-Security-Policy",
-                        "default-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'",
+                        "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
                     )
                     self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("Cache-Control", "no-store")
@@ -1242,6 +1255,9 @@ def make_handler(ctx: AppContext):
                     return
                 if path == "/i18n.js":
                     self._send_static("i18n.js", "application/javascript; charset=utf-8")
+                    return
+                if path == "/icons/icon-32.png":
+                    self._send_static("icons/icon-32.png", "image/png")
                     return
                 if path.startswith("/locales/"):
                     raw_rel = path[len("/locales/") :]
@@ -1526,6 +1542,55 @@ def make_handler(ctx: AppContext):
 
                 if path == "/api/assets":
                     self._send_json(HTTPStatus.OK, {"items": ctx.list_enriched_assets()})
+                    return
+
+                if path.startswith("/api/assets/") and path.endswith("/thumbnail"):
+                    raw_id = path[len("/api/assets/") : -len("/thumbnail")].strip("/")
+                    asset_id = unquote(raw_id)
+                    all_assets = ctx.store.list_all_assets()
+                    target_asset = next((a for a in all_assets if a.get("id") == asset_id), None)
+                    image_name = str(((target_asset or {}).get("description") or {}).get("imageFilename") or "").strip()
+                    mime_map = {
+                        ".png": "image/png",
+                        ".jpg": "image/jpeg",
+                        ".jpeg": "image/jpeg",
+                        ".webp": "image/webp",
+                        ".gif": "image/gif",
+                        ".avif": "image/avif",
+                    }
+                    ext = Path(image_name).suffix.lower() if image_name else ""
+                    if (
+                        not image_name
+                        or "/" in image_name
+                        or "\\" in image_name
+                        or ".." in image_name
+                        or ext not in mime_map
+                    ):
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Thumbnail not found"})
+                        return
+                    images_dir = ctx.store.data_dir / "images"
+                    img_path = images_dir / image_name
+                    try:
+                        resolved_dir = images_dir.resolve(strict=True)
+                        resolved_img = img_path.resolve(strict=True)
+                        if img_path.is_symlink() or not resolved_img.is_relative_to(resolved_dir) or not resolved_img.is_file():
+                            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Thumbnail not found"})
+                            return
+                        if resolved_img.stat().st_size > 20 * 1024 * 1024:
+                            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Thumbnail too large"})
+                            return
+                        img_bytes = resolved_img.read_bytes()
+                    except OSError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Thumbnail not found"})
+                        return
+                    self.send_response(HTTPStatus.OK)
+                    self._send_cors()
+                    self.send_header("Content-Type", mime_map[ext])
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Cache-Control", "private, max-age=300")
+                    self.send_header("Content-Length", str(len(img_bytes)))
+                    self.end_headers()
+                    self.wfile.write(img_bytes)
                     return
 
                 if path.startswith("/api/assets/") and path.endswith("/compatible"):

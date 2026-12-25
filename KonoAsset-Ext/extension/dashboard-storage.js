@@ -5,7 +5,7 @@ async function loadStorageAnalysis() {
   try {
     const s = await api("/api/storage/analyze?topN=30");
     cards.innerHTML = `
-      <div class="subpanel" style="margin:0;"><div class="muted">${esc(_t("dash.storage.total"))}</div><strong style="font-size:18px;">${esc(formatBytesHuman(s.totalBytes))}</strong><div class="muted">${s.assetCount}</div></div>
+      <div class="subpanel" style="margin:0;"><div class="muted">${esc(_t("dash.storage.total"))}</div><strong style="font-size:18px;">${esc(formatBytesHuman(s.totalBytes))}</strong><div class="muted">${esc(s.assetCount)}</div></div>
       <div class="subpanel" style="margin:0;"><div class="muted">${esc(_t("dash.storage.extracted"))}</div><strong style="font-size:18px;">${esc(formatBytesHuman(s.extractedBytes))}</strong></div>
       <div class="subpanel" style="margin:0;"><div class="muted">${esc(_t("dash.storage.originals"))}</div><strong style="font-size:18px;">${esc(formatBytesHuman(s.originalsBytes))}</strong></div>
       <div class="subpanel" style="margin:0;"><div class="muted">${esc(_t("dash.storage.psd"))}</div><strong style="font-size:18px;">${esc(formatBytesHuman(s.psdBytes))}</strong></div>
@@ -26,9 +26,9 @@ async function loadStorageAnalysis() {
           <tr>
             <td>
               <span class="clickable-title storage-open-modal" data-id="${esc(r.assetId)}"><strong>${esc(r.name)}</strong></span>
-              <div class="muted">${esc(r.category || r.assetType)} / ${esc(r.creator)}</div>
+              <div class="muted">${esc(r.category || (typeof formatAssetType === "function" ? formatAssetType(r.assetType) : r.assetType))} / ${esc(r.creator)}</div>
             </td>
-            <td><strong>${esc(formatBytesHuman(r.totalBytes))}</strong><div class="muted">${r.fileCount} files</div></td>
+            <td><strong>${esc(formatBytesHuman(r.totalBytes))}</strong><div class="muted">${esc(r.fileCount)} files</div></td>
             <td class="muted">
               ${esc(_t("dash.storage.extracted"))}: ${esc(formatBytesHuman(r.extractedBytes))}<br/>
               ${esc(_t("dash.storage.originals"))}: ${esc(formatBytesHuman(r.originalsBytes))} / PSD: ${esc(formatBytesHuman(r.psdBytes))}

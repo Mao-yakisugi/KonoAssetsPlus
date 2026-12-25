@@ -157,7 +157,9 @@
       /\bR-?18G?\b|18禁|成人向け/i.test(title)
     );
 
-    return {
+    const license = extractLicenseFromPage(description, descEl);
+
+    const payload = {
       boothItemId,
       url: location.href.split("?")[0],
       title,
@@ -171,6 +173,138 @@
       source: "auto_page",
       meta: buildItemMeta("booth", price),
     };
+    if (license) payload.license = license;
+    return payload;
+  }
+
+  function trimTrailingUrlPunct(url) {
+    return String(url || "")
+      .trim()
+      .replace(/[)）\]］}｝>＞.,。、！!？?;；:：'"」』】〉》]+$/g, "");
+  }
+
+  function normalizeForLicenseMatch(raw) {
+    return String(raw || "")
+      .replace(/\u3000/g, " ")
+      .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+      .replace(/（/g, "(")
+      .replace(/）/g, ")")
+      .replace(/：/g, ":");
+  }
+
+  function maskModifyFalsePositives(text) {
+    return text
+      .replace(
+        /改変(?:後|済|済み|データ|版|した(?:もの|データ|ファイル|アセット|モデル)?|して|時)?(?:データ|版|ファイル|アセット|モデル)?(?:の|を)?(?:再配布|二次配布|再頒布)/gi,
+        "[MASK_MOD_REDIST]"
+      )
+      .replace(/(?:再配布|二次配布|再頒布).{0,4}改変/gi, "[MASK_MOD_REDIST]")
+      .replace(
+        /(?:redistribution\s+of\s+modified|redistributing\s+modified|re-?distribute\s+modified)/gi,
+        "[MASK_MOD_REDIST]"
+      )
+      .replace(
+        /(?:R-?18|成人向け|センシティブ|NSFW)(?:向け|用)?(?:の)?(?:改変|modification|modify).{0,6}(?:禁止|NG|不可|お断り|prohibited|not\s+allowed)/gi,
+        "[MASK_MOD_R18]"
+      );
+  }
+
+  function extractLicenseFromPage(description, descEl) {
+    const norm = normalizeForLicenseMatch(description);
+    const lic = {
+      allow_modify: "unknown",
+      allow_redistribute: "unknown",
+      allow_commercial: "unknown",
+      require_credit: "unknown",
+      license_url: "",
+      notes: "",
+    };
+
+    // 1. ライセンス / 利用規約 URL の検出（VN3 優先・末尾句読点除去）
+    const linkCandidates = [];
+    const scope = descEl && descEl.tagName !== "META" ? descEl : document.querySelector("main") || document.body;
+    if (scope) {
+      scope.querySelectorAll("a[href]").forEach((a) => {
+        const href = trimTrailingUrlPunct(a.href || "");
+        if (!/^https?:\/\//i.test(href)) return;
+        const label = (a.textContent || "").trim();
+        linkCandidates.push({ href, label });
+      });
+    }
+    const rawUrls = norm.match(/https?:\/\/[^\s<>"')）\]］}｝>＞。、，,]+/g) || [];
+    rawUrls.forEach((href) => {
+      const cleaned = trimTrailingUrlPunct(href);
+      if (cleaned) linkCandidates.push({ href: cleaned, label: "" });
+    });
+
+    const vn3Link = linkCandidates.find(
+      (c) => /vn3\.org|uvn3/i.test(c.href) || /\bVN3\b/i.test(c.label)
+    );
+    const termsLink =
+      vn3Link ||
+      linkCandidates.find(
+        (c) =>
+          /license|terms|kiyaku|tos|rule|agreement/i.test(c.href) ||
+          /利用規約|ライセンス|規約|VN3|license|terms/i.test(c.label)
+      );
+    if (termsLink) {
+      lic.license_url = termsLink.href.slice(0, 500);
+    }
+
+    // 2. 改変 (allow_modify) — 「改変後の再配布禁止」「R-18改変禁止」の誤爆をマスクして判定
+    const mText = maskModifyFalsePositives(norm);
+    if (/改変.{0,6}(?:条件付|条件|要相談|相談|要連絡|一部可|一部|応相談|制限)|一部改変|modification.{0,12}(?:conditional|ask|contact)/i.test(mText)) {
+      lic.allow_modify = "conditional";
+    } else if (/通常改変.{0,4}(?:OK|可|可能|許可|自由)/i.test(mText)) {
+      lic.allow_modify = "ok";
+    } else if (/(?:改変.{0,4}(?:禁止|NG|不可|お断り)|no\s+modif|modifications?\s+(?:not\s+allowed|prohibited|forbidden)|do\s+not\s+modify)/i.test(mText)) {
+      lic.allow_modify = "ng";
+    } else if (/(?:改変.{0,4}(?:OK|可|可能|自由|歓迎|許可)|modifications?\s*(?:ok|allowed|permitted)|modifiable)/i.test(mText)) {
+      lic.allow_modify = "ok";
+    }
+
+    // 3. 再配布 (allow_redistribute)
+    if (/(?:再配布|二次配布|再頒布).{0,6}(?:条件付|条件|要相談|相談|要連絡|応相談|一部|限定|許可を得)|redistribution.{0,12}(?:conditional|ask|contact)/i.test(norm)) {
+      lic.allow_redistribute = "conditional";
+    } else if (/(?:再配布|二次配布|再頒布|無断転載).{0,6}(?:禁止|NG|不可|お断り)|no\s+redistribut|redistribution\s+(?:not\s+allowed|prohibited|forbidden)|do\s+not\s+redistribute/i.test(norm)) {
+      lic.allow_redistribute = "ng";
+    } else if (/(?:再配布|二次配布|再頒布).{0,4}(?:OK|可|可能|自由|許可)|redistribution\s*(?:ok|allowed|permitted)/i.test(norm)) {
+      lic.allow_redistribute = "ok";
+    }
+
+    // 4. 商用利用 (allow_commercial) — 「商用利用不可（個人配信はOK）」等を conditional 優先判定
+    if (
+      /商用(?:利用)?.{0,10}(?:不可|禁止|NG).{0,6}(?:\(|,|、|但し|ただし|※).{0,24}(?:個人|VTuber|配信|収益化|動画).{0,12}(?:OK|可|可能|許可)/i.test(norm) ||
+      /商用(?:利用)?[はの]?(?:条件付|条件|要相談|相談|要連絡|応相談|個人.{0,4}可|一部)|個人(?:利用|の?収益化|VTuber)?.{0,8}(?:のみ|限定).{0,6}(?:OK|可|可能)|commercial.{0,12}(?:conditional|ask|contact|personal\s+streaming\s+ok)/i.test(norm)
+    ) {
+      lic.allow_commercial = "conditional";
+    } else if (/(?:商用(?:利用)?.{0,4}(?:禁止|NG|不可|お断り)|非商用|non-?commercial|no\s+commercial|commercial\s+use\s+(?:not\s+allowed|prohibited|forbidden))/i.test(norm)) {
+      lic.allow_commercial = "ng";
+    } else if (/(?:商用(?:利用)?.{0,4}(?:OK|可|可能|自由|許可)|commercial(?:\s+use)?\s*(?:ok|allowed|permitted))/i.test(norm)) {
+      lic.allow_commercial = "ok";
+    }
+
+    // 5. クレジット表記 (require_credit)
+    if (/(?:クレジット(?:表記)?(?:は|も)?.{0,4}(?:不要|なし|無し|いりません)|no\s+credit|credit\s+(?:is\s+)?not\s+required)/i.test(norm)) {
+      lic.require_credit = "not_required";
+    } else if (/(?:クレジット(?:表記)?(?:は|も)?.{0,4}(?:任意|お好みで)|credit\s*(?:is\s+)?optional)/i.test(norm)) {
+      lic.require_credit = "optional";
+    } else if (/(?:クレジット(?:表記)?(?:は|も)?.{0,4}(?:必須|必要|明記|お願い)|credit\s*(?:is\s+)?required|must\s+credit|attribution\s+required)/i.test(norm)) {
+      lic.require_credit = "required";
+    }
+
+    const isVn3 = Boolean(vn3Link) || /\bVN3\b|VN3ライセンス/i.test(norm);
+    const hasSignal =
+      lic.license_url !== "" ||
+      lic.allow_modify !== "unknown" ||
+      lic.allow_redistribute !== "unknown" ||
+      lic.allow_commercial !== "unknown" ||
+      lic.require_credit !== "unknown" ||
+      isVn3;
+
+    if (!hasSignal) return null;
+    lic.notes = isVn3 ? "VN3ライセンス (BOOTH自動取得)" : "BOOTH自動取得";
+    return lic;
   }
 
   async function handleItemPage(cfg) {
@@ -208,6 +342,76 @@
     }
   }
 
+  function normalizeThumbnailUrl(raw) {
+    if (!raw || typeof raw !== "string") return "";
+    let url = raw.trim();
+    if (!url) return "";
+    if (url.startsWith("//")) url = `https:${url}`;
+    if (!url.startsWith("https://")) return "";
+    return url;
+  }
+
+  function extractUrlFromStyle(styleText) {
+    if (!styleText) return "";
+    const m = styleText.match(/background-image\s*:\s*url\(\s*(['"]?)(.*?)\1\s*\)/i);
+    return m ? normalizeThumbnailUrl(m[2]) : "";
+  }
+
+  function extractFirstSrcsetUrl(srcset) {
+    if (!srcset || typeof srcset !== "string") return "";
+    const first = srcset.split(",")[0]?.trim().split(/\s+/)[0] || "";
+    return normalizeThumbnailUrl(first);
+  }
+
+  function scoreThumbnailCandidate(url, el) {
+    if (!url) return -1;
+    let score = 0;
+    if (url.includes("booth.pximg.net")) score += 10;
+    else if (url.includes("booth.pm")) score += 4;
+    const cls = `${el?.className || ""} ${url}`.toLowerCase();
+    if (/(avatar|shop[_-]?icon|user[_-]?icon|circle)/.test(cls)) score -= 20;
+    if (/\/c\/\d+x\d+\//.test(url)) score += 2;
+    return score;
+  }
+
+  function extractCardThumbnailUrl(card) {
+    if (!card) return "";
+    let bestUrl = "";
+    let bestScore = -1;
+
+    for (const img of Array.from(card.querySelectorAll("img"))) {
+      const rawCandidates = [
+        img.getAttribute("data-original"),
+        img.getAttribute("data-src"),
+        img.getAttribute("data-lazy-src"),
+        img.getAttribute("src"),
+        extractFirstSrcsetUrl(img.getAttribute("data-srcset")),
+        extractFirstSrcsetUrl(img.getAttribute("srcset")),
+      ];
+      for (const raw of rawCandidates) {
+        const url = normalizeThumbnailUrl(raw);
+        if (!url) continue;
+        const score = scoreThumbnailCandidate(url, img);
+        if (score > bestScore) {
+          bestScore = score;
+          bestUrl = url;
+        }
+      }
+    }
+    if (bestUrl && bestScore >= 0) return bestUrl;
+
+    for (const node of [card, ...card.querySelectorAll('[style*="background-image"]')]) {
+      const url = extractUrlFromStyle(node.getAttribute?.("style") || "");
+      if (!url) continue;
+      const score = scoreThumbnailCandidate(url, node);
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = url;
+      }
+    }
+    return bestScore >= 0 ? bestUrl : "";
+  }
+
   // --- 2. ライブラリ / 購入履歴ページのスキャンパネル ---
   function scanLibraryOrOrdersPage() {
     const map = new Map();
@@ -232,8 +436,7 @@
 
       const shopLink = card?.querySelector('a[href*=".booth.pm"]:not([href*="/items/"])');
       const creator = shopLink?.textContent?.trim() || "";
-      const img = card?.querySelector("img");
-      const thumbnailUrl = img?.src || "";
+      const thumbnailUrl = extractCardThumbnailUrl(card);
 
       map.set(bid, {
         boothItemId: bid,

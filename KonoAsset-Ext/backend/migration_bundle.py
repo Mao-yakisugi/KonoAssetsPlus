@@ -34,7 +34,6 @@ SAFE_CONFIG_KEYS = (
     "unity_toggle_hotkey_enabled",
     "unity_toggle_hotkey",
     "app_shortcuts_enabled",
-    "allowed_origins",
 )
 
 
@@ -340,7 +339,7 @@ def import_migration_bundle(
         if k == "sensitive_keywords" and isinstance(val, list):
             candidate.sensitive_keywords = _sensitive_filter.normalize_keywords(val)
             restored_cfg_keys.append(k)
-        elif k in ("watch_extensions", "allowed_origins") and isinstance(val, list):
+        elif k == "watch_extensions" and isinstance(val, list):
             setattr(candidate, k, [str(x).strip() for x in val if str(x).strip()])
             restored_cfg_keys.append(k)
         elif k in (

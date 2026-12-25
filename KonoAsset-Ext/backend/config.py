@@ -161,6 +161,7 @@ class PluginConfig:
     max_backups: int = 30
     watch_interval_sec: float = 5.0
     allowed_origins: List[str] = field(default_factory=list)
+    allowed_extension_ids: List[str] = field(default_factory=list)
     api_token: str = ""
     require_auth_token: bool = True
     mcp_enabled: bool = False
@@ -171,6 +172,7 @@ class PluginConfig:
     mcp_r18_allow_persistent: bool = False
     mcp_local_full_token_enabled: bool = False
     mcp_local_full_token: str = ""
+    mcp_trusted_native_readonly_tools: List[str] = field(default_factory=list)
     sensitive_keywords: List[str] = field(
         default_factory=lambda: [
             "r-18",

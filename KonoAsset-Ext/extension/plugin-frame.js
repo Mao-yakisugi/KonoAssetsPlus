@@ -1,15 +1,29 @@
 // This script runs only in an opaque-origin sandbox.
 (() => {
   const nonce = document.currentScript.nonce;
-  window.addEventListener("message", async event => {
+  const rawHash = (typeof location !== "undefined" && location && typeof location.hash === "string") ? location.hash : "";
+  const expectedToken = decodeURIComponent(rawHash.replace(/^#/, ""));
+  let activePort = null;
+  const onInitMessage = async event => {
     if (event.source !== parent || !event.ports[0]) return;
+    if (!event.data || typeof event.data !== "object") return;
+    if (!expectedToken || typeof event.data.handshakeToken !== "string" || event.data.handshakeToken !== expectedToken) return;
+    if (activePort) {
+      try { activePort.close(); } catch {}
+    }
     const port = event.ports[0];
+    activePort = port;
+    if (typeof window.removeEventListener === "function") {
+      window.removeEventListener("message", onInitMessage);
+    }
     const {id, version, permissions, renderer, css} = event.data;
     let lang = event.data.lang;
     const pending = new Map(), listeners = new Set(), cleanup = new Set();
+    const allowedPermissions = new Set(Array.isArray(permissions) ? permissions : []);
+    const hasPermission = Set.prototype.has;
     let serial = 0;
     function requirePermission(permission) {
-      if (!permissions.includes(permission)) throw new Error("Permission denied: " + permission);
+      if (!hasPermission.call(allowedPermissions, permission)) throw new Error("Permission denied: " + permission);
     }
     function request(op, ...args) {
       requirePermission({
@@ -110,7 +124,7 @@
     const style = document.createElement("style");
     style.textContent = css;
     document.head.append(style);
-    if (css && permissions.includes("theme")) {
+    if (css && hasPermission.call(allowedPermissions, "theme")) {
       const style = getComputedStyle(document.documentElement);
       const values = {};
       for (const key of ["--kap-plugin-accent", "--kap-plugin-border", "--kap-plugin-text"]) {
@@ -130,5 +144,6 @@
     } catch (err) {
       port.postMessage({op:"error",message:String(err)});
     }
-  }, {once:true});
+  };
+  window.addEventListener("message", onInitMessage);
 })();

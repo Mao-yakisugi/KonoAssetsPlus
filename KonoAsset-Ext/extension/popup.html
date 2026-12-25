@@ -135,16 +135,16 @@
       <span data-i18n="popup.optAutoFlush">KonoAsset終了時に自動で一括登録（安全）</span>
       <label class="switch"><input type="checkbox" id="opt-auto-flush" /><span class="slider"></span></label>
     </div>
-    <div class="toggle-row" style="margin-bottom:2px;">
+    <div class="toggle-row" style="margin-bottom:2px;opacity:0.65;">
       <span data-i18n="popup.optAllowRunning">起動中でも強制自動登録（要Ctrl+R）</span>
-      <label class="switch"><input type="checkbox" id="opt-allow-running" /><span class="slider"></span></label>
+      <label class="switch"><input type="checkbox" id="opt-allow-running" disabled /><span class="slider"></span></label>
     </div>
   </div>
   <button class="booth hidden" id="btn-add-booth-tab" data-i18n="popup.addBoothTab">この BOOTH 商品を巡回リストに追加</button>
-  <label>API Token <input type="password" id="api-token" autocomplete="off"></label>
   <button id="open-dashboard" data-i18n="popup.openDashboard">管理ダッシュボードを開く</button>
   <button class="secondary" id="btn-backup" data-i18n="popup.createBackup">今すぐバックアップ作成</button>
   <button class="secondary" id="btn-scan" data-i18n="popup.scanWatcher">監視フォルダ＆重複をスキャン</button>
+  <button class="secondary" id="btn-backfill-thumbnails" data-i18n="booth_backfill_thumbnails_btn">No Image サムネイル一括補完</button>
   <div id="msg"></div>
   <div style="margin-top:8px;padding:8px 10px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;font-size:12px;">
     <div style="font-weight:600;margin-bottom:4px;" data-i18n="popup.dlModeTitle">DL自動配置モード</div>
@@ -153,7 +153,16 @@
       <span id="kap-dl-mode-label" data-i18n="popup.dlModeCopy">コピー（元ファイル残す）</span>
     </label>
   </div>
+  <div style="margin-top:8px;padding:8px 10px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;font-size:12px;">
+    <div style="font-weight:600;margin-bottom:6px;" data-i18n="popup.bridgePortTitle">ローカルブリッジ ポート</div>
+    <div style="display:flex;align-items:center;gap:6px;">
+      <input type="number" id="kap-bridge-port" min="1024" max="65535" step="1" value="18321" style="width:92px;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:ui-monospace,Consolas,monospace;font-size:12px;" />
+      <button type="button" id="kap-bridge-port-save" class="secondary" style="width:auto;margin-top:0;padding:4px 10px;font-size:12px;" data-i18n="popup.bridgePortSave">保存</button>
+      <button type="button" id="kap-bridge-port-reset" class="secondary" style="width:auto;margin-top:0;padding:4px 8px;font-size:11px;" data-i18n="popup.bridgePortReset">既定</button>
+    </div>
+  </div>
   <script src="i18n.js"></script>
+  <script src="port_sync.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

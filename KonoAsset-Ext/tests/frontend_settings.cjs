@@ -11,7 +11,7 @@ const script = new vm.Script(source.slice(0, source.lastIndexOf("  if (document.
   showKpToast = (message, type) => window.messages.push([message, type]);
   renderAppShortcutEditor = syncThemeToBridge = renderLanguage = loadEnabledPlugins = async () => {};
   Object.assign(window, {
-    changeLanguage, saveSettings, refreshBridgeStatus, refreshBundledPackPanel,
+    changeLanguage, loadSettings, saveSettings, sanitizeCss, sanitizeBgUrl, sanitizeCssImageUrl, refreshBridgeStatus, refreshBundledPackPanel,
     refreshExtensionSetupInfo, renderExtensionSetupCard,
     updateAppShortcutSummaryText, PRESETS,
     beginRecording: () => { _recordingShortcutAction = "search"; },
@@ -428,4 +428,257 @@ test("非表示中は接続確認ポーリングを停止し、復帰時の即�
   assert.equal(totalCalls, 4);
   assert.equal(activeCalls, 0);
   assert.equal(maxConcurrent, 1);
+});
+
+test("_bridgeFetch は 401 受信時にトークンを再取得して1回のみ再試行し、403 や連続 401 では無限ループしない", async () => {
+  const realFetchScript = new vm.Script(
+    source.slice(0, source.lastIndexOf("  if (document.readyState")) + `
+  Object.assign(window, { _bridgeFetch, BRIDGE_URL });
+})();`
+  );
+
+  function createBridgeEnv(tokenQueue, fetchImpl) {
+    const window = {
+      __KAP_BRIDGE_IPC__: {
+        getTokenCalls: 0,
+        async getToken() {
+          this.getTokenCalls++;
+          return tokenQueue.shift() ?? "fallback-token";
+        },
+      },
+      dispatchEvent() {},
+    };
+    const storage = new Map();
+    const localStorage = {
+      getItem: key => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+    };
+    realFetchScript.runInNewContext({
+      window,
+      localStorage,
+      URL,
+      URLSearchParams,
+      location: { search: "" },
+      fetch: fetchImpl,
+      document: {
+        documentElement: { lang: "ja" },
+        getElementById: () => null,
+        createElement: () => ({ style: {}, children: [], append() {}, appendChild(n) { return n; } }),
+      },
+      AbortSignal,
+      CustomEvent: class { constructor(type) { this.type = type; } },
+    });
+    return window;
+  }
+
+  // 1) Kill Switch やブリッジ再起動後の 401 -> トークン再取得 -> 200 復旧
+  const seenTokens = [];
+  const env1 = createBridgeEnv(["stale-token", "fresh-token"], async (_url, opts) => {
+    seenTokens.push(opts.headers["X-KonoAsset-Token"]);
+    if (opts.headers["X-KonoAsset-Token"] === "stale-token") {
+      return { ok: false, status: 401, json: async () => ({ error: "unauthorized" }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  });
+  const res1 = await env1._bridgeFetch(`${env1.BRIDGE_URL}/api/config`);
+  assert.equal(res1.status, 200);
+  assert.deepEqual(seenTokens, ["stale-token", "fresh-token"]);
+  assert.equal(env1.__KAP_BRIDGE_IPC__.getTokenCalls, 2);
+
+  // 2) 401 が 2 回連続しても 1 回のみ再試行して終了する（無限ループしない）
+  let fetchCount2 = 0;
+  const env2 = createBridgeEnv(["tok-1", "tok-2", "tok-3"], async () => {
+    fetchCount2++;
+    return { ok: false, status: 401, json: async () => ({ error: "unauthorized" }) };
+  });
+  const res2 = await env2._bridgeFetch(`${env2.BRIDGE_URL}/api/config`);
+  assert.equal(res2.status, 401);
+  assert.equal(fetchCount2, 2);
+  assert.equal(env2.__KAP_BRIDGE_IPC__.getTokenCalls, 2);
+
+  // 3) 403 Forbidden ではトークン再取得・再試行を行わない
+  let fetchCount3 = 0;
+  const env3 = createBridgeEnv(["tok-ok", "tok-unused"], async () => {
+    fetchCount3++;
+    return { ok: false, status: 403, json: async () => ({ error: "forbidden" }) };
+  });
+  const res3 = await env3._bridgeFetch(`${env3.BRIDGE_URL}/api/config`);
+  assert.equal(res3.status, 403);
+  assert.equal(fetchCount3, 1);
+  assert.equal(env3.__KAP_BRIDGE_IPC__.getTokenCalls, 1);
+});
+
+test("loadSettings は既知キーのみホワイトリスト抽出し、プロトタイプ汚染や危険な CSS/URL・範囲外値を排除する", () => {
+  const storage = new Map();
+  storage.set(
+    "konoassets_plus_settings_v1",
+    '{"__proto__":{"polluted":true},"constructor":{"x":1},"prototype":{"y":2},"unknownKey":"evil","themeEnabled":"yes","preset":"nonexistent","accentMode":"red","uiLang":"fr","bgImageUrl":"javascript:alert(1)","bgOpacity":9.9,"bgBlur":-5,"customCss":"body{background:url(https://evil.example/x)}","onboardingDone":true}'
+  );
+  const app = setup(storage);
+  const s = app.loadSettings();
+  assert.equal(({}).polluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(s, "unknownKey"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(s, "constructor"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(s, "prototype"), false);
+  assert.equal(s.themeEnabled, true);
+  assert.equal(s.preset, "default");
+  assert.equal(s.accentMode, "skyblue");
+  assert.equal(s.uiLang, "auto");
+  assert.equal(s.bgImageUrl, "");
+  assert.equal(s.bgOpacity, 0.8);
+  assert.equal(s.bgBlur, 0);
+  assert.equal(s.customCss, "");
+  assert.equal(s.onboardingDone, true);
+
+  // M-01: 外部 http/https bgImageUrl と CSS バックスラッシュエスケープは拒否される
+  assert.equal(app.sanitizeBgUrl("https://example.com/bg.png"), null);
+  assert.equal(app.sanitizeBgUrl("http://example.com/bg.png"), null);
+  assert.equal(app.sanitizeCssImageUrl("https://example.com/bg.png"), "");
+  assert.equal(app.sanitizeCss('@\\69mport "https://evil.example/x.css";'), null);
+  assert.equal(app.sanitizeCss('body { background: \\75rl("https://evil.example/a.png"); }'), null);
+
+  // 正常な値と安全な data:image URL・CSS は保持される
+  const safeDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  storage.set(
+    "konoassets_plus_settings_v1",
+    JSON.stringify({
+      themeEnabled: false,
+      preset: "cyber",
+      accentMode: "pink",
+      uiLang: "en",
+      bgImageUrl: safeDataUrl,
+      bgOpacity: 0.4,
+      bgBlur: 12.4,
+      customCss: "body { color: #fff; }",
+      onboardingDone: false,
+    })
+  );
+  const s2 = app.loadSettings();
+  assert.equal(s2.themeEnabled, false);
+  assert.equal(s2.preset, "cyber");
+  assert.equal(s2.accentMode, "pink");
+  assert.equal(s2.uiLang, "en");
+  assert.equal(s2.bgImageUrl, safeDataUrl);
+  assert.equal(s2.bgOpacity, 0.4);
+  assert.equal(s2.bgBlur, 12);
+  assert.equal(s2.customCss, "body { color: #fff; }");
+  assert.equal(s2.onboardingDone, false);
+
+  // sanitizeCss の重複定義が解消され単一定義になっていること
+  const sanitizeCssMatches = source.match(/function\s+sanitizeCss\s*\(/g) || [];
+  assert.equal(sanitizeCssMatches.length, 1);
+});
+
+test("FIND-06: background.js は対象ドメインとそのサブドメインのみ厳格許可し、redirect error を徹底する", () => {
+  const bgSource = fs.readFileSync(path.join(__dirname, "../extension/background.js"), "utf8");
+  assert.equal(/\/\(booth\\\.pm\|vtyle\\\.com\)\/i/.test(bgSource), false, "未アンカー正規表現が残存しています");
+  const helperMatch = bgSource.match(/const ALLOWED_DOWNLOAD_DOMAINS = [\s\S]*?function hasAllowedDownloadSource\(item\) \{[\s\S]*?\}/);
+  assert.ok(helperMatch, "isAllowedDownloadUrl ヘルパーが見つかりません");
+  const ctx = { URL };
+  vm.runInNewContext(`${helperMatch[0]}; this.isAllowedDownloadUrl = isAllowedDownloadUrl;`, ctx);
+  const bHost = ["booth", "pm"].join(".");
+  const vHost = ["vtyle", "com"].join(".");
+  const mk = (scheme, host, tail) => `${scheme}://${host}${tail}`;
+  for (const okUrl of [
+    mk("https", bHost, "/ja/items/12345"),
+    mk("https", `shop.${bHost}`, "/items/12345"),
+    mk("https", bHost.toUpperCase(), "/items/1"),
+    mk("https", vHost, "/item/1"),
+    mk("https", `sub.${vHost}`, "/download"),
+    mk("http", `cdn.${bHost}`, "/file.zip"),
+  ]) {
+    assert.equal(ctx.isAllowedDownloadUrl(okUrl), true, `should allow ${okUrl}`);
+  }
+  for (const badUrl of [
+    "",
+    "not-a-url",
+    mk("https", `evil-${bHost}`, "/item/1"),
+    mk("https", `${bHost}.invalid`, "/item/1"),
+    mk("https", "example.invalid", `/?ref=${bHost}`),
+    mk("https", "example.invalid", `/${vHost}/file.zip`),
+    `${["javascript", bHost].join(":")}`,
+    `${["file", `/${bHost}/test.zip`].join("://")}`,
+  ]) {
+    assert.equal(ctx.isAllowedDownloadUrl(badUrl), false, `should reject ${badUrl}`);
+  }
+  assert.match(bgSource, /const reqOptions = \{ \.\.\.options, redirect: "error" \};/);
+  assert.match(bgSource, /fetchBridgeWithResync\(msg\.path, \{\s*method: read \? "GET" : "POST",\s*redirect: "error",/);
+});
+
+test("popup.js の renderStatusCard は翻訳文字列とカウント値を HTML エスケープする", () => {
+  const popupSource = fs.readFileSync(path.join(__dirname, "../extension/popup.js"), "utf8");
+  const fnMatch = popupSource.match(/function escPopupHtml\(s\)[\s\S]*?function renderStatusCard\(data\)[\s\S]*?\n\}/);
+  assert.ok(fnMatch, "renderStatusCard が見つかりません");
+  const card = { innerHTML: "" };
+  const ctx = {
+    document: { getElementById: id => (id === "status-card" ? card : null) },
+    t: (key, vars) => (vars ? `<img src=x onerror=alert(1)>${JSON.stringify(vars)}` : `<b>${key}</b>`),
+  };
+  vm.runInNewContext(`${fnMatch[0]}; this.renderStatusCard = renderStatusCard;`, ctx);
+  ctx.renderStatusCard({
+    konoassetRunning: false,
+    counts: { assets: "<script>alert(1)</script>", unclassified: 2, boothCrawlTotal: 3, licensedAssets: 4 },
+  });
+  assert.equal(card.innerHTML.includes("<script>"), false);
+  assert.equal(card.innerHTML.includes("<img "), false);
+  assert.equal(card.innerHTML.includes("&lt;img src=x onerror=alert(1)&gt;"), true);
+});
+
+test("H-01: リポジトリ内の実コードに本家ディープリンク konoasset:// が混入していないこと", () => {
+  const repoRoot = path.resolve(__dirname, "../..");
+  const dashSource = fs.readFileSync(path.join(repoRoot, "KonoAsset-Ext/extension/dashboard.js"), "utf8");
+  assert.equal(dashSource.includes("konoassets-plus://add-asset?path="), true, "dashboard.js が konoassets-plus:// を使用していません");
+  assert.equal(dashSource.includes("konoasset://"), false, "dashboard.js に本家スキーム konoasset:// が残存しています");
+
+  const scanRoots = [
+    path.join(repoRoot, "KonoAsset-Ext/extension"),
+    path.join(repoRoot, "KonoAsset-Ext/rust-bridge/src"),
+    path.join(repoRoot, "KonoAsset-Plus/public"),
+    path.join(repoRoot, "KonoAsset-Plus/src"),
+    path.join(repoRoot, "KonoAsset-Plus/src-backend/tauri/src"),
+  ];
+  const allowedFiles = new Set([
+    path.normalize(path.join(repoRoot, "KonoAsset-Plus/src-backend/tauri/src/deep_link/parser.rs")),
+  ]);
+  const violations = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (/\.(js|cjs|mjs|ts|tsx|rs|html)$/i.test(entry.name)) {
+        if (allowedFiles.has(path.normalize(full))) continue;
+        const text = fs.readFileSync(full, "utf8");
+        if (text.includes("konoasset://")) {
+          violations.push(path.relative(repoRoot, full));
+        }
+      }
+    }
+  };
+  for (const root of scanRoots) walk(root);
+  assert.deepEqual(violations, [], `本家スキーム konoasset:// の混入を検出: ${violations.join(", ")}`);
+});
+
+test("L-01: saveSettings は未検証値やプロトタイプ汚染キーを再サニタイズしてから保存する", () => {
+  const storage = new Map();
+  const app = setup(storage);
+  const hostile = JSON.parse(
+    '{"__proto__":{"polluted":true},"constructor":{"bad":1},"themeEnabled":"yes","preset":"evil_preset","accentMode":"evil","uiLang":"fr","bgImageUrl":"javascript:alert(1)","bgOpacity":99,"bgBlur":-50,"customCss":"@import url(https://evil.example/a.css); body{color:red}","extraUnknown":"drop-me"}'
+  );
+  assert.equal(app.saveSettings(hostile), true);
+  const rawStored = storage.get("konoassets_plus_settings_v1");
+  assert.ok(rawStored);
+  assert.equal(rawStored.includes("polluted"), false);
+  assert.equal(rawStored.includes("extraUnknown"), false);
+  assert.equal(rawStored.includes("javascript:"), false);
+  assert.equal(rawStored.includes("@import"), false);
+  const parsed = JSON.parse(rawStored);
+  assert.equal(parsed.preset, "default");
+  assert.equal(parsed.accentMode, "skyblue");
+  assert.equal(parsed.uiLang, "auto");
+  assert.equal(parsed.bgImageUrl, "");
+  assert.equal(parsed.bgOpacity, 0.8);
+  assert.equal(parsed.bgBlur, 0);
+  assert.equal(parsed.customCss, "");
+  assert.equal(({}).polluted, undefined);
 });

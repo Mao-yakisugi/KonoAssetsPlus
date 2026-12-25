@@ -216,6 +216,7 @@ class SidecarDB:
                 ("source", "TEXT NOT NULL DEFAULT 'manual'"),
                 ("booth_tags", "TEXT DEFAULT '[]'"),
                 ("is_adult", "INTEGER NOT NULL DEFAULT 0"),
+                ("license_json", "TEXT DEFAULT ''"),
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE booth_crawl_list ADD COLUMN {col_name} {col_def}")
@@ -499,6 +500,7 @@ class SidecarDB:
         list_type: str = "wishlist",
         source: str = "auto_page",
         is_adult: bool = False,
+        license_json: str = "",
     ) -> Dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         initial_status = "fetched" if title else "queued"
@@ -513,9 +515,9 @@ class SidecarDB:
                 """
                 INSERT INTO booth_crawl_list (
                     booth_item_id, url, title, creator, category_hint, price,
-                    thumbnail_url, status, list_type, source, booth_tags, is_adult, added_at, fetched_at
+                    thumbnail_url, status, list_type, source, booth_tags, is_adult, license_json, added_at, fetched_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(booth_item_id) DO UPDATE SET
                     url = excluded.url,
                     title = CASE WHEN excluded.title != '' THEN excluded.title ELSE booth_crawl_list.title END,
@@ -525,6 +527,7 @@ class SidecarDB:
                     thumbnail_url = CASE WHEN excluded.thumbnail_url != '' THEN excluded.thumbnail_url ELSE booth_crawl_list.thumbnail_url END,
                     booth_tags = CASE WHEN excluded.booth_tags != '[]' THEN excluded.booth_tags ELSE booth_crawl_list.booth_tags END,
                     is_adult = CASE WHEN excluded.is_adult = 1 THEN 1 ELSE booth_crawl_list.is_adult END,
+                    license_json = CASE WHEN excluded.license_json != '' THEN excluded.license_json ELSE booth_crawl_list.license_json END,
                     list_type = CASE
                         WHEN excluded.list_type = 'purchased' THEN 'purchased'
                         ELSE booth_crawl_list.list_type
@@ -550,6 +553,7 @@ class SidecarDB:
                     source,
                     booth_tags_json,
                     1 if is_adult else 0,
+                    license_json,
                     now,
                     now if title else "",
                 ),

@@ -1,10 +1,43 @@
-const API_BASE = "http://127.0.0.1:18321";
+const DEFAULT_BRIDGE_PORT = 18321;
+const RESERVED_TEST_PORT = 18322;
+let API_BASE = `http://127.0.0.1:${DEFAULT_BRIDGE_PORT}`;
 const BOOTH_RE = /^https?:\/\/(?:[a-zA-Z0-9-]+\.)?booth\.pm\/(?:[a-z]{2}\/)?items\/\d+/;
 const i18n = window.KapI18n;
 const t = (k, v) => (i18n ? i18n.t(k, v) : k);
 
 let currentBoothUrl = null;
 let lastHealthData = null;
+
+function normalizeBridgePort(value) {
+  const p = Number(value);
+  if (Number.isInteger(p) && p >= 1024 && p <= 65535 && p !== RESERVED_TEST_PORT) return p;
+  return null;
+}
+
+async function loadBridgePort() {
+  let raw = DEFAULT_BRIDGE_PORT;
+  if (chrome?.storage?.local) {
+    raw = await new Promise((resolve) => {
+      chrome.storage.local.get({ bridge_port: DEFAULT_BRIDGE_PORT }, (st) => resolve(st.bridge_port));
+    });
+  } else {
+    try { raw = localStorage.getItem("kap_bridge_port") || DEFAULT_BRIDGE_PORT; } catch {}
+  }
+  const port = normalizeBridgePort(raw) || DEFAULT_BRIDGE_PORT;
+  API_BASE = `http://127.0.0.1:${port}`;
+  const input = document.getElementById("kap-bridge-port");
+  if (input) input.value = String(port);
+  return port;
+}
+
+async function saveBridgePort(port) {
+  API_BASE = `http://127.0.0.1:${port}`;
+  displayedLibraryId = undefined;
+  if (chrome?.storage?.local) {
+    await new Promise((resolve) => chrome.storage.local.set({ bridge_port: port }, resolve));
+  }
+  try { localStorage.setItem("kap_bridge_port", String(port)); } catch {}
+}
 
 async function getApiToken() {
   if (chrome?.storage?.local) {
@@ -34,22 +67,32 @@ async function bridgeFetch(url, options = {}) {
   return res;
 }
 
+function escPopupHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function renderStatusCard(data) {
   const card = document.getElementById("status-card");
   if (!card) return;
   if (!data) {
-    card.innerHTML = `<div class="status-ng">${t("popup.disconnected")}</div><div>${t("popup.startHint")}</div>`;
+    card.innerHTML = `<div class="status-ng">${escPopupHtml(t("popup.disconnected"))}</div><div>${escPopupHtml(t("popup.startHint"))}</div>`;
     return;
   }
   const runBadge = data.konoassetRunning !== false
-    ? `<span class="status-ng">${t("popup.runningLocked")}</span>`
-    : `<span class="status-ok">${t("popup.stoppedWritable")}</span>`;
+    ? `<span class="status-ng">${escPopupHtml(t("popup.runningLocked"))}</span>`
+    : `<span class="status-ok">${escPopupHtml(t("popup.stoppedWritable"))}</span>`;
+  const counts = data.counts || {};
   card.innerHTML = `
-    <div class="row"><span>${t("popup.bridge")}</span><span class="status-ok">${t("popup.connected")}</span></div>
-    <div class="row"><span>${t("popup.konoasset")}</span>${runBadge}</div>
-    <div class="row"><span>${t("popup.assets")}</span><span>${t("popup.assetsCount", { total: data.counts.assets, unclassified: data.counts.unclassified })}</span></div>
-    <div class="row"><span>${t("popup.boothList")}</span><span>${t("popup.itemsCount", { count: data.counts.boothCrawlTotal })}</span></div>
-    <div class="row"><span>${t("popup.licensed")}</span><span>${t("popup.itemsCount", { count: data.counts.licensedAssets })}</span></div>
+    <div class="row"><span>${escPopupHtml(t("popup.bridge"))}</span><span class="status-ok">${escPopupHtml(t("popup.connected"))}</span></div>
+    <div class="row"><span>${escPopupHtml(t("popup.konoasset"))}</span>${runBadge}</div>
+    <div class="row"><span>${escPopupHtml(t("popup.assets"))}</span><span>${escPopupHtml(t("popup.assetsCount", { total: Number(counts.assets) || 0, unclassified: Number(counts.unclassified) || 0 }))}</span></div>
+    <div class="row"><span>${escPopupHtml(t("popup.boothList"))}</span><span>${escPopupHtml(t("popup.itemsCount", { count: Number(counts.boothCrawlTotal) || 0 }))}</span></div>
+    <div class="row"><span>${escPopupHtml(t("popup.licensed"))}</span><span>${escPopupHtml(t("popup.itemsCount", { count: Number(counts.licensedAssets) || 0 }))}</span></div>
   `;
 }
 
@@ -140,7 +183,6 @@ async function saveAutoModeSettings(event) {
         booth_auto_register_purchased: document.getElementById("opt-auto-reg").checked,
         booth_capture_unpurchased: document.getElementById("opt-capture-unpurchased").checked,
         auto_flush_on_exit: document.getElementById("opt-auto-flush").checked,
-        allow_write_while_running: document.getElementById("opt-allow-running").checked,
       }),
     });
     if (res.ok) msg.textContent = t("popup.savedSettings");
@@ -181,7 +223,6 @@ document.getElementById("opt-auto-mode").addEventListener("change", saveAutoMode
 document.getElementById("opt-auto-reg").addEventListener("change", saveAutoModeSettings);
 document.getElementById("opt-capture-unpurchased").addEventListener("change", saveAutoModeSettings);
 document.getElementById("opt-auto-flush").addEventListener("change", saveAutoModeSettings);
-document.getElementById("opt-allow-running").addEventListener("change", saveAutoModeSettings);
 
 async function detectActiveBoothTab() {
   if (!chrome?.tabs?.query) return;
@@ -253,6 +294,41 @@ document.getElementById("btn-scan").addEventListener("click", async () => {
   }
 });
 
+document.getElementById("btn-backfill-thumbnails")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  const msg = document.getElementById("msg");
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = t("booth_backfill_thumbnails_running");
+  msg.textContent = t("booth_backfill_thumbnails_running");
+  try {
+    const res = await bridgeFetch(`${API_BASE}/api/booth/backfill-thumbnails`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ delaySec: 0.35 }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(i18n ? i18n.formatError(res.status, data.error) : (data.error || `HTTP ${res.status}`));
+    }
+    msg.textContent =
+      data.missingCount === 0
+        ? t("booth_backfill_thumbnails_none")
+        : t("booth_backfill_thumbnails_done", {
+            updated: data.updatedCount ?? 0,
+            failed: data.failedCount ?? 0,
+            missing: data.missingCount ?? 0,
+          });
+    refreshHealth();
+  } catch (err) {
+    msg.textContent = t("booth_backfill_thumbnails_error", { message: err?.message || String(err) });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+});
+
 (() => {
   const cb = document.getElementById("kap-dl-mode-toggle");
   if (!cb || !chrome?.storage?.local) return;
@@ -275,7 +351,48 @@ if (i18n) {
   });
 }
 
+(() => {
+  const input = document.getElementById("kap-bridge-port");
+  const saveBtn = document.getElementById("kap-bridge-port-save");
+  const resetBtn = document.getElementById("kap-bridge-port-reset");
+  if (!input || !saveBtn || !resetBtn) return;
+  const apply = async (raw) => {
+    const msg = document.getElementById("msg");
+    const port = normalizeBridgePort(raw);
+    if (!port) {
+      if (msg) msg.textContent = t("popup.bridgePortInvalid");
+      return;
+    }
+    await saveBridgePort(port);
+    input.value = String(port);
+    if (msg) msg.textContent = t("popup.bridgePortSaved", { port });
+    await refreshHealth();
+  };
+  saveBtn.addEventListener("click", () => { void apply(input.value); });
+  resetBtn.addEventListener("click", () => { void apply(DEFAULT_BRIDGE_PORT); });
+})();
+
 (async () => {
+  await loadBridgePort();
+  const input = document.getElementById("kap-bridge-port");
+  let syncRes = null;
+  try {
+    if (chrome?.runtime?.sendMessage) {
+      syncRes = await chrome.runtime.sendMessage({ type: "SYNC_BRIDGE_PORT", force: true });
+    }
+  } catch {}
+  if (!syncRes && window.KapPortSync) {
+    syncRes = await window.KapPortSync.resolveBridgePort();
+  }
+  if (syncRes && syncRes.port && normalizeBridgePort(syncRes.port)) {
+    API_BASE = `http://127.0.0.1:${syncRes.port}`;
+    if (input && document.activeElement !== input) {
+      input.value = String(syncRes.port);
+    }
+    if (syncRes.switched) {
+      displayedLibraryId = undefined;
+    }
+  }
   const stored = await getStoredLang();
   if (i18n) {
     const norm = await i18n.setLang(stored || navigator.language || "ja");
@@ -292,9 +409,3 @@ if (i18n) {
     await chrome.action.setBadgeText({text: ""});
   }
 })();
-
-document.getElementById("api-token").addEventListener("change", async event => {
-  await chrome.storage.local.set({api_token: event.target.value.trim()});
-  event.target.value = "";
-  await refreshHealth();
-});

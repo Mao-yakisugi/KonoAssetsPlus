@@ -262,6 +262,7 @@ def register_booth_items_to_konoasset(
     expand_shared_bodies: bool = True,
     descriptions_by_bid: Optional[Dict[int, str]] = None,
     meta_by_bid: Optional[Dict[int, Dict[str, Any]]] = None,
+    licenses_by_bid: Optional[Dict[int, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """巡回リストの選択項目をKonoAssetの純正v3 JSONへ一括登録する（細かいジャンル自動分類対応）."""
     if asset_type not in ASSET_TYPE_FILES:
@@ -337,11 +338,23 @@ def register_booth_items_to_konoasset(
             or ""
         ).strip()
 
-        # サムネイル画像を KonoAsset の images/ フォルダへ保存
+        # サムネイル画像を KonoAsset の images/ フォルダへ保存（失敗・空URL時は BOOTH JSON API からフォールバック）
+        thumb_url = str(item.get("thumbnail_url") or "").strip()
         image_filename = download_thumbnail_to_images(
-            str(item.get("thumbnail_url") or ""),
+            thumb_url,
             store.data_dir,
         )
+        if not image_filename and bid:
+            try:
+                api_meta = fetch_booth_item_json(bid)
+                fallback_url = str(api_meta.get("thumbnail_url") or "").strip()
+                if fallback_url and fallback_url != thumb_url:
+                    image_filename = download_thumbnail_to_images(
+                        fallback_url,
+                        store.data_dir,
+                    )
+            except Exception:
+                pass
         if image_filename:
             store.undo.callback((store.data_dir / "images" / image_filename).unlink, missing_ok=True)
 
@@ -395,10 +408,18 @@ def register_booth_items_to_konoasset(
             fallback_source="booth",
             fallback_price=item.get("price"),
         )
+        from .license_manager import normalize_license_candidate
         from .sensitive_filter import R18_BOX_ID, is_text_sensitive
         item_is_adult = bool(item.get("is_adult")) or is_text_sensitive(
             [name, category, " ".join(merged_tags), desc_text]
         )
+        raw_lic = (licenses_by_bid or {}).get(bid) or item.get("license")
+        if not raw_lic and item.get("license_json"):
+            try:
+                raw_lic = json.loads(str(item["license_json"]))
+            except ValueError:
+                raw_lic = None
+        norm_license = normalize_license_candidate(raw_lic, desc_text)
         added.append(
             {
                 "id": new_id,
@@ -410,6 +431,7 @@ def register_booth_items_to_konoasset(
                 "detectedAvatars": detected_avatars,
                 "meta": norm_meta,
                 "isAdult": item_is_adult,
+                "license": norm_license,
             }
         )
         existing_booth_ids.add(bid)
@@ -435,6 +457,8 @@ def register_booth_items_to_konoasset(
                 extra_patch["is_adult"] = True
             if extra_patch:
                 db.upsert_asset_extra(entry["id"], extra_patch)
+            if isinstance(entry.get("license"), dict):
+                db.upsert_license(entry["id"], entry["license"])
             if entry.get("isAdult") and hasattr(db, "add_assets_to_box"):
                 try:
                     db.add_assets_to_box(R18_BOX_ID, [entry["id"]])
@@ -527,6 +551,9 @@ def handle_booth_auto_capture(
         list_type = "purchased" if purchased else "wishlist"
         source = str(raw.get("source") or "auto_page")
         tags_json = json.dumps(tags, ensure_ascii=False)
+        from .license_manager import normalize_license_candidate
+        norm_license = normalize_license_candidate(raw.get("license"), desc_text)
+        license_json = json.dumps(norm_license, ensure_ascii=False) if norm_license else ""
 
         row = db.upsert_booth_auto_capture(
             booth_item_id=bid,
@@ -540,9 +567,12 @@ def handle_booth_auto_capture(
             list_type=list_type,
             source=source,
             is_adult=is_adult,
+            license_json=license_json,
         )
         if desc_text:
             row["description"] = desc_text
+        if norm_license:
+            row["license"] = norm_license
         norm_meta = normalize_item_meta(
             raw.get("meta"),
             fallback_source="booth",
@@ -558,11 +588,14 @@ def handle_booth_auto_capture(
 
     descriptions_by_bid: Dict[int, str] = {}
     meta_by_bid: Dict[int, Dict[str, Any]] = {}
+    licenses_by_bid: Dict[int, Dict[str, Any]] = {}
     for row in captured:
         if row.get("description"):
             descriptions_by_bid[int(row["booth_item_id"])] = str(row["description"])
         if isinstance(row.get("meta"), dict):
             meta_by_bid[int(row["booth_item_id"])] = row["meta"]
+        if isinstance(row.get("license"), dict):
+            licenses_by_bid[int(row["booth_item_id"])] = row["license"]
 
     auto_registered: Dict[str, Any] | None = None
     deferred_because_running = False
@@ -583,6 +616,7 @@ def handle_booth_auto_capture(
                 expand_shared_bodies=True,
                 descriptions_by_bid=descriptions_by_bid,
                 meta_by_bid=meta_by_bid,
+                licenses_by_bid=licenses_by_bid,
             )
         except KonoAssetRunningError:
             # KonoAsset起動中でもクラッシュせず「購入済みリスト」に安全退避

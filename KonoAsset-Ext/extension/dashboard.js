@@ -1,30 +1,151 @@
 const API_BASE = location.protocol === "http:" ? location.origin : "http://127.0.0.1:18321";
+const API_PORT = (() => {
+  try {
+    return new URL(API_BASE).port || "18321";
+  } catch {
+    return "18321";
+  }
+})();
 const ALLOWED_MESSAGE_ORIGINS = new Set([
   API_BASE,
+  `http://localhost:${API_PORT}`,
   "http://localhost:18321",
   "tauri://localhost",
   "http://tauri.localhost",
   "https://tauri.localhost",
-  "http://localhost:1420",
-  "https://localhost:1420",
   location.origin,
 ]);
 
-let _apiToken = null;
+let _apiToken = "";
+let _tokenResolve = null;
+let _tokenReadyPromise = new Promise((resolve) => {
+  _tokenResolve = resolve;
+});
+
+function setApiToken(token) {
+  if (typeof token !== "string") return;
+  const trimmed = token.trim();
+  if (!trimmed) return;
+  _apiToken = trimmed;
+  const gate = document.getElementById("kap-token-gate");
+  if (gate) gate.remove();
+  if (_tokenResolve) {
+    const resolve = _tokenResolve;
+    _tokenResolve = null;
+    resolve(_apiToken);
+  }
+}
+
+function resetApiToken(failedToken, errorMessage = "") {
+  if (location.protocol === "chrome-extension:") return;
+  if (_apiToken && failedToken && _apiToken !== failedToken) return;
+  _apiToken = "";
+  if (!_tokenResolve) {
+    _tokenReadyPromise = new Promise((resolve) => {
+      _tokenResolve = resolve;
+    });
+  }
+  showManualTokenPrompt(errorMessage);
+}
+
+function showManualTokenPrompt(errorMessage = "") {
+  const existing = document.getElementById("kap-token-gate");
+  if (existing) {
+    if (errorMessage) {
+      const errEl = existing.querySelector("[data-kap-token-error]");
+      if (errEl) {
+        errEl.textContent = errorMessage;
+        errEl.style.display = "block";
+      }
+    }
+    return;
+  }
+  if (_apiToken) return;
+  if (!document.body) {
+    window.addEventListener("DOMContentLoaded", () => showManualTokenPrompt(errorMessage), { once: true });
+    return;
+  }
+  const wrap = document.createElement("div");
+  wrap.id = "kap-token-gate";
+  wrap.style.cssText =
+    "position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;";
+  const form = document.createElement("form");
+  form.style.cssText =
+    "background:#1e1e24;color:#fff;padding:20px;border-radius:10px;min-width:320px;display:flex;flex-direction:column;gap:10px;font-family:system-ui,sans-serif;";
+  const label = document.createElement("label");
+  label.textContent = "API Token (from plugin_data/config.json)";
+  const errEl = document.createElement("div");
+  errEl.setAttribute("data-kap-token-error", "1");
+  errEl.textContent = errorMessage;
+  errEl.style.cssText = `color:#f87171;font-size:12px;display:${errorMessage ? "block" : "none"};`;
+  const input = document.createElement("input");
+  input.type = "password";
+  input.autocomplete = "off";
+  input.required = true;
+  input.style.cssText = "padding:8px;border-radius:6px;border:1px solid #444;background:#111;color:#fff;";
+  const btn = document.createElement("button");
+  btn.type = "submit";
+  btn.textContent = "Connect";
+  btn.style.cssText = "padding:8px 12px;border-radius:6px;border:0;background:#0ea5e9;color:#fff;cursor:pointer;";
+  form.append(label, errEl, input, btn);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    setApiToken(input.value);
+  });
+  wrap.append(form);
+  document.body.append(wrap);
+  input.focus();
+}
+
 async function getApiToken() {
   if (location.protocol === "chrome-extension:" && globalThis.chrome?.storage?.local) {
     const {api_token} = await chrome.storage.local.get({api_token:""});
     return api_token.trim();
   }
-  if (_apiToken !== null) return _apiToken;
-  const meta = document.querySelector('meta[name="kap-api-token"]');
-  _apiToken = meta ? meta.getAttribute("content") || "" : "";
-  return _apiToken;
+  if (_apiToken) return _apiToken;
+  if (window.parent === window) {
+    showManualTokenPrompt();
+  } else {
+    setTimeout(() => {
+      if (!_apiToken) showManualTokenPrompt();
+    }, 1500);
+  }
+  return _tokenReadyPromise;
 }
+
+const ALLOWED_HIGHLIGHT_SELECTORS = new Set([
+  "#kap-tutorial-target",
+  "#settings",
+  "#dash-lang-select",
+  "#tab-organize",
+  "#tab-autocat",
+  "#tab-booth",
+  "#tab-downloads",
+  "#tab-outfits",
+  "#tab-unity",
+  "#tab-insights",
+  "#tab-watcher",
+  "#tab-backups",
+  "#tab-settings",
+  "[data-tab]",
+  "[data-group]",
+]);
 
 function isAllowedMessageOrigin(origin) {
   if (!origin || origin === "null") return false;
-  return ALLOWED_MESSAGE_ORIGINS.has(origin) || origin.startsWith("chrome-extension://") || origin.startsWith("moz-extension://");
+  return ALLOWED_MESSAGE_ORIGINS.has(origin);
+}
+
+function safeHttpUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
+  } catch {
+    return "";
+  }
 }
 
 function applyDashboardTheme(themeName) {
@@ -42,12 +163,17 @@ const _t = (k, v) => (_i18n ? _i18n.t(k, v) : k);
 
 window.addEventListener("message", (ev) => {
   if (!isAllowedMessageOrigin(ev.origin)) return;
+  if (ev.source !== window.parent) return;
+  if (ev?.data?.type === "kap-bridge-token" && typeof ev.data.token === "string") {
+    setApiToken(ev.data.token);
+    return;
+  }
   if (ev?.data?.type === "konoasset-plus-theme" && ev.data.theme) {
     applyDashboardTheme(ev.data.theme);
   } else if (ev?.data?.type === "konoassets-plus-accent" && ev.data.accent) {
     applyDashboardAccent(ev.data.accent);
   } else if (ev?.data?.type === "konoassets-plus-lang" && ev.data.lang && _i18n) {
-    if (ev.source === window.parent) appOrigin = ev.origin;
+    appOrigin = ev.origin;
     _i18n.setLang(ev.data.lang).then((norm) => {
       const sel = document.getElementById("dash-lang-select");
       if (sel) sel.value = norm;
@@ -61,8 +187,8 @@ window.addEventListener("message", (ev) => {
     } else if (ev.data.group && GROUP_DEFAULT_TAB[ev.data.group]) {
       switchGroup(ev.data.group);
     }
-    if (ev.data.highlight) {
-      const target = document.querySelector(String(ev.data.highlight));
+    if (typeof ev.data.highlight === "string" && ALLOWED_HIGHLIGHT_SELECTORS.has(ev.data.highlight)) {
+      const target = document.querySelector(ev.data.highlight);
       if (target) {
         target.scrollIntoView({ behavior: "smooth", block: "center" });
         target.style.outline = "2px solid var(--accent)";
@@ -130,28 +256,102 @@ function updateGroupSubtabs(groupName) {
   document.querySelectorAll(".group-tab").forEach((g) => {
     g.classList.toggle("active", g.dataset.group === groupName);
   });
-  let visibleCount = 0;
-  document.querySelectorAll(".tab").forEach((b) => {
-    const match = b.dataset.group === groupName;
-    b.classList.toggle("group-hidden", !match);
-    if (match) visibleCount += 1;
-  });
-  const subBar = document.getElementById("subtabs-bar");
-  if (subBar) {
-    subBar.classList.toggle("hidden", visibleCount <= 1);
-  }
 }
 
-function switchTab(tabName) {
+function closeMobileSidebar() {
+  document.getElementById("app-sidebar")?.classList.remove("open");
+  document.getElementById("sidebar-backdrop")?.classList.remove("open");
+}
+
+function syncUrlState() {
+  try {
+    const params = new URLSearchParams(location.search);
+    const setOrDel = (key, val, defVal = "") => {
+      if (val && val !== defVal) params.set(key, val);
+      else params.delete(key);
+    };
+    setOrDel("tab", activeTab, "organize");
+    setOrDel("q", document.getElementById("filter-query")?.value.trim() || "");
+    setOrDel("mode", document.getElementById("filter-mode")?.value || "all", "all");
+    setOrDel("type", document.getElementById("filter-type")?.value || "");
+    setOrDel("compat", document.getElementById("filter-avatar-compat")?.value || "");
+    const mfEl = document.getElementById("filter-include-manual-fit");
+    if (mfEl && !mfEl.checked) params.set("mf", "0");
+    else params.delete("mf");
+    setOrDel("sort", document.getElementById("sort-mode")?.value || "relevance", "relevance");
+    setOrDel("ref", document.getElementById("sort-ref-avatar")?.value || "");
+    setOrDel("view", assetsViewMode, "list");
+    const qs = params.toString();
+    const nextUrl = `${location.pathname}${qs ? `?${qs}` : ""}${location.hash}`;
+    history.replaceState(null, "", nextUrl);
+  } catch {}
+}
+
+let pendingUrlCompat = null;
+let pendingUrlRef = null;
+
+function restoreUrlState() {
+  try {
+    const params = new URLSearchParams(location.search);
+    const mode = params.get("mode");
+    if (mode && document.getElementById("filter-mode")) {
+      document.getElementById("filter-mode").value = mode;
+    }
+    const type = params.get("type");
+    if (type !== null && document.getElementById("filter-type")) {
+      document.getElementById("filter-type").value = type;
+      document.querySelectorAll('input[name="sidebar-type"]').forEach((r) => {
+        r.checked = r.value === type;
+      });
+    }
+    const q = params.get("q");
+    if (q !== null && document.getElementById("filter-query")) {
+      document.getElementById("filter-query").value = q;
+    }
+    const mf = params.get("mf");
+    if (mf === "0" && document.getElementById("filter-include-manual-fit")) {
+      document.getElementById("filter-include-manual-fit").checked = false;
+    }
+    const sort = params.get("sort");
+    if (sort && document.getElementById("sort-mode")) {
+      document.getElementById("sort-mode").value = sort;
+    }
+    const view = params.get("view");
+    if (view === "tile" || view === "list") {
+      assetsViewMode = view;
+    }
+    pendingUrlCompat = params.get("compat") || null;
+    pendingUrlRef = params.get("ref") || null;
+    const tab = params.get("tab");
+    if (tab && TAB_TO_GROUP[tab]) {
+      switchTab(tab, false);
+    }
+  } catch {}
+}
+
+function switchTab(tabName, syncUrl = true) {
   const groupName = TAB_TO_GROUP[tabName] || "assets";
   activeTab = tabName;
   updateGroupSubtabs(groupName);
+  let activeLabel = "";
   document.querySelectorAll(".tab").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === tabName);
+    const isAct = b.dataset.tab === tabName;
+    b.classList.toggle("active", isAct);
+    if (isAct) activeLabel = b.textContent.trim();
   });
   document.querySelectorAll("section.panel").forEach((p) => {
     p.classList.toggle("hidden", p.id !== `tab-${tabName}`);
   });
+  const isOrganize = tabName === "organize";
+  document.getElementById("sidebar-asset-filters")?.classList.toggle("hidden", !isOrganize);
+  document.getElementById("topbar-assets")?.classList.toggle("hidden", !isOrganize);
+  const titleEl = document.getElementById("topbar-page-title");
+  if (titleEl) {
+    titleEl.classList.toggle("hidden", isOrganize);
+    if (!isOrganize) titleEl.textContent = activeLabel;
+  }
+  closeMobileSidebar();
+  if (syncUrl) syncUrlState();
 }
 
 function switchGroup(groupName) {
@@ -161,10 +361,21 @@ function switchGroup(groupName) {
 
 let displayedLibraryId = null;
 let libraryChanged = false;
+const thumbUrlCache = new Map();
+const thumbPending = new Map();
+
+function clearThumbCache() {
+  for (const url of thumbUrlCache.values()) {
+    if (url) URL.revokeObjectURL(url);
+  }
+  thumbUrlCache.clear();
+  thumbPending.clear();
+}
 
 function invalidateLibrary(key = "dash.library.changed") {
   if (libraryChanged) return;
   libraryChanged = true;
+  clearThumbCache();
   outfitSelectedAssetIds.clear();
   document.querySelectorAll("input:checked").forEach(el => { el.checked = false; });
   document.querySelectorAll("select").forEach(el => { el.selectedIndex = -1; });
@@ -184,12 +395,13 @@ async function api(path, options = {}) {
   if (libraryChanged || (options.method === "POST" && !displayedLibraryId)) {
     throw new Error(_t("dash.library.changed"));
   }
-  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  const { _tokenRetryCount = 0, ...fetchOptions } = options;
+  const headers = { "Content-Type": "application/json", ...(fetchOptions.headers || {}) };
   const token = await getApiToken();
   if (token) headers["X-KonoAsset-Token"] = token;
   if (displayedLibraryId) headers["X-KonoAsset-Library-Id"] = displayedLibraryId;
   const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
+    ...fetchOptions,
     headers,
   });
   let data = {};
@@ -197,6 +409,10 @@ async function api(path, options = {}) {
     data = await res.json();
   } catch {
     data = {};
+  }
+  if (res.status === 401 && location.protocol !== "chrome-extension:" && _tokenRetryCount < 3) {
+    resetApiToken(token, data.error || "Invalid API Token (401). Please re-enter.");
+    return api(path, { ...fetchOptions, _tokenRetryCount: _tokenRetryCount + 1 });
   }
   if (data.code === "target_mismatch" || (path === "/api/config" && data.libraryManaged && data.targetMatch === false)) {
     invalidateLibrary("dash.library.mismatch");
@@ -231,8 +447,195 @@ function esc(str) {
     .replaceAll("'", "&#39;");
 }
 
-function formatLicenseBadges(lic) {
-  if (!lic) return `<span class="muted">${esc(_t("dash.lic.unset"))}</span>`;
+function formatAssetType(assetType) {
+  const map = {
+    Avatar: "dash.type.avatar",
+    AvatarWearable: "dash.type.wearable",
+    WorldObject: "dash.type.world",
+    OtherAsset: "dash.type.other",
+  };
+  const fallback = {
+    Avatar: "アバター",
+    AvatarWearable: "衣装・小物",
+    WorldObject: "ワールド",
+    OtherAsset: "その他",
+  };
+  const key = map[assetType];
+  if (!key) return String(assetType || "");
+  const translated = _t(key);
+  return translated && translated !== key ? translated : fallback[assetType];
+}
+
+const ALLOWED_ASSET_TYPES = new Set(["Avatar", "AvatarWearable", "WorldObject", "OtherAsset"]);
+
+function safeAssetTypeClass(assetType) {
+  return ALLOWED_ASSET_TYPES.has(assetType) ? assetType : "OtherAsset";
+}
+
+function domEl(tag, opts = {}, ...children) {
+  const el = document.createElement(tag);
+  if (opts.className) el.className = opts.className;
+  if (opts.id) el.id = opts.id;
+  if (opts.text !== undefined) el.textContent = String(opts.text);
+  if (opts.type) el.type = opts.type;
+  if (opts.value !== undefined) el.value = String(opts.value);
+  if (opts.checked !== undefined) el.checked = Boolean(opts.checked);
+  if (opts.colSpan !== undefined) el.colSpan = opts.colSpan;
+  if (opts.href) el.href = opts.href;
+  if (opts.target) el.target = opts.target;
+  if (opts.rel) el.rel = opts.rel;
+  if (opts.style) el.style.cssText = opts.style;
+  if (opts.attrs) {
+    for (const [k, v] of Object.entries(opts.attrs)) {
+      if (v !== undefined && v !== null) el.setAttribute(k, String(v));
+    }
+  }
+  if (opts.dataset) {
+    for (const [k, v] of Object.entries(opts.dataset)) {
+      if (v !== undefined && v !== null) el.dataset[k] = String(v);
+    }
+  }
+  for (const ch of children) {
+    if (ch === null || ch === undefined || ch === false) continue;
+    el.appendChild(typeof ch === "string" ? document.createTextNode(ch) : ch);
+  }
+  return el;
+}
+
+function createBadge(text, variant = "", style = "") {
+  return domEl("span", { className: variant ? `badge ${variant}` : "badge", text, style });
+}
+
+function createEmptyRow(colSpan, text) {
+  return domEl("tr", {}, domEl("td", { colSpan, className: "muted", text }));
+}
+
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  return el;
+}
+
+function createThumbPlaceholderSvg(assetType) {
+  const svg = svgEl("svg", {
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.8",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  });
+  if (assetType === "Avatar") {
+    svg.appendChild(svgEl("circle", { cx: "12", cy: "8", r: "4" }));
+    svg.appendChild(svgEl("path", { d: "M5 20a7 7 0 0 1 14 0" }));
+  } else if (assetType === "AvatarWearable") {
+    svg.appendChild(svgEl("path", { d: "M12 5a2 2 0 1 1 2 2c0 1.2-2 1.5-2 3" }));
+    svg.appendChild(svgEl("path", { d: "M3 18l9-7 9 7a1 1 0 0 1-.6 1.8H3.6A1 1 0 0 1 3 18z" }));
+  } else if (assetType === "WorldObject") {
+    svg.appendChild(svgEl("circle", { cx: "12", cy: "12", r: "9" }));
+    svg.appendChild(svgEl("path", { d: "M3.6 9h16.8M3.6 15h16.8M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18" }));
+  } else {
+    svg.appendChild(svgEl("path", { d: "M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" }));
+    svg.appendChild(svgEl("polyline", { points: "3.27 6.96 12 12.01 20.73 6.96" }));
+    svg.appendChild(svgEl("line", { x1: "12", y1: "22.08", x2: "12", y2: "12" }));
+  }
+  return svg;
+}
+
+async function fetchThumbUrl(assetId) {
+  if (libraryChanged || !assetId) return null;
+  if (thumbUrlCache.has(assetId)) return thumbUrlCache.get(assetId);
+  if (thumbPending.has(assetId)) return thumbPending.get(assetId);
+  const promise = (async () => {
+    try {
+      const headers = {};
+      const token = await getApiToken();
+      if (token) headers["X-KonoAsset-Token"] = token;
+      if (displayedLibraryId) headers["X-KonoAsset-Library-Id"] = displayedLibraryId;
+      const res = await fetch(`${API_BASE}/api/assets/${encodeURIComponent(assetId)}/thumbnail`, { headers });
+      if (!res.ok) {
+        thumbUrlCache.set(assetId, null);
+        return null;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      thumbUrlCache.set(assetId, url);
+      return url;
+    } catch {
+      thumbUrlCache.set(assetId, null);
+      return null;
+    } finally {
+      thumbPending.delete(assetId);
+    }
+  })();
+  thumbPending.set(assetId, promise);
+  return promise;
+}
+
+function hydrateThumbElement(el) {
+  if (!el || el.dataset.thumbLoaded === "1") return;
+  const assetId = el.dataset.thumbId;
+  if (!assetId) return;
+  el.dataset.thumbLoaded = "1";
+  fetchThumbUrl(assetId).then((url) => {
+    if (!url || !el.isConnected) return;
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = "";
+    img.loading = "lazy";
+    el.replaceChildren(img);
+  });
+}
+
+let thumbObserver = null;
+function observeThumbnails(root) {
+  if (!root) return;
+  const nodes = root.querySelectorAll("[data-thumb-id]");
+  if (!nodes.length) return;
+  if (typeof IntersectionObserver !== "function") {
+    nodes.forEach(hydrateThumbElement);
+    return;
+  }
+  if (!thumbObserver) {
+    thumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          thumbObserver.unobserve(entry.target);
+          hydrateThumbElement(entry.target);
+        }
+      },
+      { rootMargin: "220px" }
+    );
+  }
+  nodes.forEach((el) => {
+    const cached = thumbUrlCache.get(el.dataset.thumbId);
+    if (cached) {
+      hydrateThumbElement(el);
+    } else if (cached !== null) {
+      thumbObserver.observe(el);
+    }
+  });
+}
+
+function createThumbBoxElement(asset, extraClass = "", openInfoId = "") {
+  const hasImg = Boolean(asset?.description?.imageFilename);
+  const typeCls = `type-${safeAssetTypeClass(asset?.assetType)}`;
+  const dataset = {};
+  if (hasImg && asset?.id) dataset.thumbId = asset.id;
+  if (openInfoId) dataset.openInfo = openInfoId;
+  const cls = ["asset-thumb", typeCls, extraClass].filter(Boolean).join(" ");
+  return domEl("div", { className: cls, dataset }, createThumbPlaceholderSvg(asset?.assetType));
+}
+
+function createLicenseBadgesFragment(lic) {
+  const frag = document.createDocumentFragment();
+  if (!lic) {
+    const label = _t("dash.lic.unsetFull") !== "dash.lic.unsetFull" ? _t("dash.lic.unsetFull") : _t("dash.lic.unset");
+    frag.appendChild(createBadge(label, "warn"));
+    return frag;
+  }
   const mapTri = { ok: ["OK", "ok"], ng: ["NG", "danger"], conditional: [_t("dash.lic.cond"), "warn"] };
   const mapCred = {
     required: [_t("dash.lic.creditRequired"), "warn"],
@@ -242,24 +645,39 @@ function formatLicenseBadges(lic) {
   const badges = [];
   if (mapTri[lic.allow_modify]) {
     const [txt, cls] = mapTri[lic.allow_modify];
-    badges.push(`<span class="badge ${cls}">${esc(_t("dash.lic.modify", { val: txt }))}</span>`);
+    badges.push(createBadge(_t("dash.lic.modify", { val: txt }), cls));
   }
   if (mapTri[lic.allow_redistribute]) {
     const [txt, cls] = mapTri[lic.allow_redistribute];
-    badges.push(`<span class="badge ${cls}">${esc(_t("dash.lic.redist", { val: txt }))}</span>`);
+    badges.push(createBadge(_t("dash.lic.redist", { val: txt }), cls));
   }
   if (mapTri[lic.allow_commercial]) {
     const [txt, cls] = mapTri[lic.allow_commercial];
-    badges.push(`<span class="badge ${cls}">${esc(_t("dash.lic.commercial", { val: txt }))}</span>`);
+    badges.push(createBadge(_t("dash.lic.commercial", { val: txt }), cls));
   }
   if (mapCred[lic.require_credit]) {
     const [txt, cls] = mapCred[lic.require_credit];
-    badges.push(`<span class="badge ${cls}">${esc(txt)}</span>`);
+    badges.push(createBadge(txt, cls));
   }
-  const extra = [];
-  if (lic.license_url) extra.push(`<a href="${esc(lic.license_url)}" target="_blank">${esc(_t("dash.lic.termsLink"))}</a>`);
-  if (lic.notes) extra.push(esc(lic.notes));
-  return (badges.join("") || `<span class="muted">${esc(_t("dash.lic.unset"))}</span>`) + (extra.length ? `<div class="muted">${extra.join(" / ")}</div>` : "");
+  if (!badges.length) {
+    frag.appendChild(createBadge(_t("dash.lic.unset"), "warn"));
+  } else {
+    badges.forEach((b, i) => {
+      if (i > 0) frag.appendChild(document.createTextNode(" "));
+      frag.appendChild(b);
+    });
+  }
+  const safeLicenseUrl = safeHttpUrl(lic.license_url);
+  if (safeLicenseUrl || lic.notes) {
+    const extraDiv = domEl("div", { className: "muted", style: "margin-top:3px;white-space:normal;" });
+    if (safeLicenseUrl) {
+      extraDiv.appendChild(domEl("a", { href: safeLicenseUrl, target: "_blank", rel: "noopener noreferrer", text: _t("dash.lic.termsLink") }));
+    }
+    if (safeLicenseUrl && lic.notes) extraDiv.appendChild(document.createTextNode(" / "));
+    if (lic.notes) extraDiv.appendChild(document.createTextNode(String(lic.notes)));
+    frag.appendChild(extraDiv);
+  }
+  return frag;
 }
 
 // グループタブ・サブタブ切り替え
@@ -269,18 +687,95 @@ document.querySelectorAll(".group-tab").forEach((btn) => {
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
+document.getElementById("btn-mobile-menu")?.addEventListener("click", () => {
+  document.getElementById("app-sidebar")?.classList.toggle("open");
+  document.getElementById("sidebar-backdrop")?.classList.toggle("open");
+});
+document.getElementById("sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
+document.getElementById("btn-quick-import")?.addEventListener("click", () => switchTab("booth"));
+document.getElementById("btn-toggle-bulk")?.addEventListener("click", () => {
+  document.getElementById("bulk-drawer")?.classList.toggle("hidden");
+});
+document.getElementById("btn-close-bulk")?.addEventListener("click", () => {
+  document.getElementById("bulk-drawer")?.classList.add("hidden");
+});
 
-
+function updateBulkToggleLabel() {
+  const btn = document.getElementById("btn-toggle-bulk");
+  if (!btn) return;
+  const count = document.querySelectorAll(".asset-check:checked").length;
+  const base = _t("dash.bulk.toggleBtn") !== "dash.bulk.toggleBtn" ? _t("dash.bulk.toggleBtn") : "一括編集";
+  btn.textContent = count > 0 ? `${base} (${count})` : base;
+}
 
 let assetsViewMode = "list";
+let assetsDisplayLimit = 40;
+let expandedTagAssetIds = new Set();
 let activeModalAssetId = null;
 let activeModalCompatItems = [];
 
-function renderTagBadge(tag) {
-  if (tag.startsWith("genre:")) return `<span class="badge pink">${esc(tag)}</span>`;
-  if (tag.startsWith("素体:")) return `<span class="badge blue">${esc(tag)}</span>`;
-  if (tag.startsWith("元対応:")) return `<span class="badge purple">${esc(tag)}</span>`;
-  return `<span class="badge">${esc(tag)}</span>`;
+function createTagBadgeElement(tag) {
+  if (tag.startsWith("genre:")) return createBadge(tag, "pink");
+  if (tag.startsWith("素体:")) return createBadge(tag, "blue");
+  if (tag.startsWith("元対応:")) return createBadge(tag, "purple");
+  return domEl("span", { className: "tag-chip", text: tag });
+}
+
+function orderTagsForPreview(tags) {
+  const primary = [];
+  const internal = [];
+  for (const tag of tags || []) {
+    if (tag.startsWith("genre:") || tag.startsWith("元対応:") || tag.startsWith("素体:") || tag.startsWith("lic:")) {
+      internal.push(tag);
+    } else {
+      primary.push(tag);
+    }
+  }
+  return [...primary, ...internal];
+}
+
+function createCompactTagsElement(assetId, tags) {
+  const ordered = orderTagsForPreview(tags);
+  if (!ordered.length) return null;
+  const isExpanded = expandedTagAssetIds.has(assetId);
+  const limit = 4;
+  const shown = isExpanded ? ordered : ordered.slice(0, limit);
+  const remaining = ordered.length - shown.length;
+  const moreLabel = _t("dash.tags.more", { count: remaining });
+  const lessLabel = _t("dash.tags.less");
+  const row = domEl("div", { className: "tag-row" }, ...shown.map(createTagBadgeElement));
+  if (ordered.length > limit) {
+    row.appendChild(
+      domEl("button", {
+        type: "button",
+        className: "tag-more-btn",
+        dataset: { toggleTags: assetId },
+        text: isExpanded
+          ? (lessLabel !== "dash.tags.less" ? lessLabel : "閉じる")
+          : (moreLabel !== "dash.tags.more" ? moreLabel : `もっと見る (+${remaining})`),
+      })
+    );
+  }
+  return row;
+}
+
+function formatCompactAvatarsText(avatars) {
+  const list = avatars || [];
+  if (!list.length) return "";
+  if (list.length <= 3) return _t("dash.assets.compat", { list: list.join(", ") });
+  const head = list.slice(0, 3).join(", ");
+  const rest = list.length - 3;
+  const more = _t("dash.assets.compatMore", { list: head, rest });
+  return more !== "dash.assets.compatMore" ? more : `対応: ${head} 他${rest}体`;
+}
+
+function updateViewToggleButtons() {
+  const btnList = document.getElementById("btn-view-list");
+  const btnTile = document.getElementById("btn-view-tile");
+  if (btnList) btnList.classList.toggle("seg-active", assetsViewMode === "list");
+  if (btnTile) btnTile.classList.toggle("seg-active", assetsViewMode === "tile");
+  document.getElementById("assets-list-table")?.classList.toggle("hidden", assetsViewMode !== "list");
+  document.getElementById("assets-tile-container")?.classList.toggle("hidden", assetsViewMode !== "tile");
 }
 
 function assetMatchesAvatarCompat(asset, avatarAsset) {
@@ -301,15 +796,6 @@ function assetMatchesAvatarCompat(asset, avatarAsset) {
     .join(" ")
     .toLowerCase();
   return queryTags.some((t) => t && haystack.includes(t.toLowerCase()));
-}
-
-function updateViewToggleButtons() {
-  const btnList = document.getElementById("btn-view-list");
-  const btnTile = document.getElementById("btn-view-tile");
-  if (btnList) btnList.className = assetsViewMode === "list" ? "" : "secondary";
-  if (btnTile) btnTile.className = assetsViewMode === "tile" ? "" : "secondary";
-  document.getElementById("assets-list-table")?.classList.toggle("hidden", assetsViewMode !== "list");
-  document.getElementById("assets-tile-container")?.classList.toggle("hidden", assetsViewMode !== "tile");
 }
 
 function getAssetRecencyMs(asset) {
@@ -446,6 +932,10 @@ function renderAssetsTable() {
   if (hintEl) {
     hintEl.classList.toggle("hidden", !(sortMode === "relevance" && !q && !refAsset));
   }
+  const sortRefBlock = document.getElementById("sort-ref-block");
+  if (sortRefBlock) {
+    sortRefBlock.classList.toggle("hidden", sortMode !== "relevance");
+  }
 
   updateViewToggleButtons();
 
@@ -460,7 +950,6 @@ function renderAssetsTable() {
       if (a.id === compatAvatar.id || a.assetType === "Avatar") return false;
       const isDirectCompat = assetMatchesAvatarCompat(a, compatAvatar);
       const isManualFit = Boolean(extra.manual_fit);
-      // 明示的な互換性は常に優先。手動フィットトグルOFFなら「手動フィットのみ」を除外
       if (!isDirectCompat && !(includeManualFit && isManualFit)) return false;
     }
 
@@ -485,93 +974,171 @@ function renderAssetsTable() {
   });
 
   const filtered = sortAssetsForDisplay(filteredUnsorted, sortMode, q, refAsset);
+  const loadMoreWrap = document.getElementById("assets-load-more-wrap");
 
   if (!filtered.length) {
-    const emptyText = esc(_t("dash.assets.empty"));
-    tbody.innerHTML = `<tr><td colspan="6" class="muted">${emptyText}</td></tr>`;
-    if (tileContainer) tileContainer.innerHTML = `<div class="muted">${emptyText}</div>`;
+    const emptyText = _t("dash.assets.empty");
+    tbody.replaceChildren(createEmptyRow(6, emptyText));
+    if (tileContainer) tileContainer.replaceChildren(domEl("div", { className: "muted", text: emptyText }));
+    if (loadMoreWrap) loadMoreWrap.classList.add("hidden");
+    updateBulkToggleLabel();
     return;
   }
 
-  // リスト表示（横幅の余白を活かしてカテゴリ・タグ・対応アバター・日付・手動フィットを一覧表示）
-  tbody.innerHTML = filtered
-    .map((a) => {
+  const visible = filtered.slice(0, assetsDisplayLimit);
+
+  // リスト表示（案A：左サイドバー型・サムネイル＋折りたたみタグ＋クリーン操作列）
+  const listFrag = document.createDocumentFragment();
+  for (const a of visible) {
+    const desc = a.description || {};
+    const extra = a.extra || {};
+    const shopUrl = safeHttpUrl(extra.booth_shop_url) || (desc.boothItemId ? safeHttpUrl(`https://booth.pm/ja/items/${desc.boothItemId}`) : "");
+    const boothLink = shopUrl
+      ? domEl(
+          "div",
+          { className: "booth-link-row" },
+          domEl("span", { className: "booth-icon-dot", text: "B" }),
+          domEl("a", { href: shopUrl, target: "_blank", rel: "noopener noreferrer", text: shopUrl.replace(/^https?:\/\//, "") })
+        )
+      : null;
+    const mfBadge = extra.manual_fit ? createBadge(_t("dash.assets.manualFit"), "purple", "margin-top:4px;") : null;
+    const catNode = a.category
+      ? domEl("strong", { style: "font-size:13px;color:var(--heading);", text: a.category })
+      : domEl("span", { className: "muted", text: _t("dash.assets.catUnset") });
+    const tagsNode = createCompactTagsElement(a.id, desc.tags || []);
+    const avText = formatCompactAvatarsText(a.supportedAvatars || []);
+    const avNode = avText ? domEl("div", { className: "muted", style: "margin-top:5px;", text: avText }) : null;
+    const tr = domEl(
+      "tr",
+      { className: "asset-row", dataset: { rowId: a.id } },
+      domEl("td", {}, domEl("input", { type: "checkbox", className: "asset-check", value: a.id })),
+      domEl(
+        "td",
+        {},
+        domEl("div", { className: "type-label", text: formatAssetType(a.assetType) }),
+        createThumbBoxElement(a, "", a.id),
+        mfBadge
+      ),
+      domEl(
+        "td",
+        {},
+        domEl("span", { className: "asset-title-link", dataset: { openInfo: a.id }, text: desc.name || _t("dash.assets.untitled") }),
+        desc.creator ? domEl("div", { className: "muted", style: "margin-top:2px;", text: desc.creator }) : null,
+        boothLink
+      ),
+      domEl("td", {}, domEl("div", {}, catNode), tagsNode, avNode),
+      domEl("td", {}, createLicenseBadgesFragment(a.license)),
+      domEl(
+        "td",
+        {},
+        domEl(
+          "div",
+          { className: "row-actions" },
+          domEl("button", { type: "button", className: "secondary", dataset: { sendUnity: a.id }, text: _t("dash.assets.sendUnityBtn") }),
+          domEl("button", { type: "button", className: "icon-chevron", dataset: { openInfo: a.id }, attrs: { "aria-label": _t("dash.assets.infoBtn") }, text: "›" })
+        )
+      )
+    );
+    listFrag.appendChild(tr);
+  }
+  tbody.replaceChildren(listFrag);
+
+  // タイル表示（本家 KonoAsset+Plus カードグリッド踏襲）
+  if (tileContainer) {
+    const tileFrag = document.createDocumentFragment();
+    for (const a of visible) {
       const desc = a.description || {};
       const extra = a.extra || {};
-      const shopUrl = extra.booth_shop_url || (desc.boothItemId ? `https://booth.pm/ja/items/${desc.boothItemId}` : "");
-      const boothLink = shopUrl
-        ? `<a href="${esc(shopUrl)}" target="_blank">${esc(shopUrl.replace(/^https?:\/\//, ""))}</a>`
-        : "";
-      const missingBadges = (a.missingFields || [])
-        .map((f) => `<span class="badge warn">${esc(_t("dash.assets.missing", { field: f }))}</span>`)
-        .join("");
-      const mfBadge = extra.manual_fit ? `<span class="badge purple">${esc(_t("dash.assets.manualFit"))}</span>` : "";
-      const dateLines = [
-        extra.release_date ? esc(_t("dash.assets.release", { date: extra.release_date })) : null,
-        extra.purchase_date ? esc(_t("dash.assets.purchase", { date: extra.purchase_date })) : null,
-      ]
-        .filter(Boolean)
-        .join(" / ");
-      const catBadge = a.category
-        ? `<span class="badge ok">${esc(a.category)}</span>`
-        : `<span class="muted">${esc(_t("dash.assets.catUnset"))}</span>`;
-      const tagsHtml = (desc.tags || []).length
-        ? `<div style="margin-top:4px;">${desc.tags.map(renderTagBadge).join(" ")}</div>`
-        : "";
-      const avHtml = (a.supportedAvatars || []).length
-        ? `<div class="muted" style="margin-top:4px;">${esc(_t("dash.assets.compat", { list: a.supportedAvatars.join(", ") }))}</div>`
-        : "";
-      return `
-        <tr>
-          <td><input type="checkbox" class="asset-check" value="${esc(a.id)}" /></td>
-          <td>
-            <span class="badge">${esc(a.assetType)}</span> ${mfBadge}
-            ${missingBadges ? `<div>${missingBadges}</div>` : ""}
-            ${dateLines ? `<div class="muted" style="margin-top:3px;">${dateLines}</div>` : ""}
-          </td>
-          <td>
-            <strong class="clickable-title" data-open-info="${esc(a.id)}">${esc(desc.name || _t("dash.assets.untitled"))}</strong>
-            <div class="muted">${esc(desc.creator || "")}</div>
-            ${boothLink ? `<div class="muted" style="font-size:11px;word-break:break-all;">${boothLink}</div>` : ""}
-          </td>
-          <td>
-            <div>${catBadge}</div>
-            ${tagsHtml}
-            ${avHtml}
-          </td>
-          <td>${formatLicenseBadges(a.license)}</td>
-          <td>
-            <div style="display:flex;flex-direction:column;gap:4px;">
-              <button class="secondary" data-open-info="${esc(a.id)}">${esc(_t("dash.assets.infoBtn"))}</button>
-              <button class="secondary" data-send-unity="${esc(a.id)}">${esc(_t("dash.assets.sendUnityBtn"))}</button>
-            </div>
-          </td>
-        </tr>
-      `;
-    })
-    .join("");
+      const pillRow = domEl(
+        "div",
+        {},
+        domEl("span", { className: `type-pill type-${safeAssetTypeClass(a.assetType)}`, text: formatAssetType(a.assetType) }),
+        extra.manual_fit ? " " : null,
+        extra.manual_fit ? createBadge(_t("dash.assets.manualFit"), "purple") : null
+      );
+      tileFrag.appendChild(
+        domEl(
+          "div",
+          { className: "tile-card", dataset: { openInfo: a.id } },
+          createThumbBoxElement(a, "tile-thumb"),
+          domEl(
+            "div",
+            { className: "tile-body" },
+            pillRow,
+            domEl("div", { className: "tile-name", text: desc.name || _t("dash.assets.untitled") }),
+            domEl("div", { className: "muted", text: desc.creator || "" }),
+            domEl("div", { className: "muted", text: a.category || _t("dash.assets.unclassified") })
+          )
+        )
+      );
+    }
+    tileContainer.replaceChildren(tileFrag);
+  }
 
-  // タイル表示（コンパクトカード。クリックで情報カードモーダルを開く）
-  if (tileContainer) {
-    tileContainer.innerHTML = filtered
-      .map((a) => {
-        const desc = a.description || {};
-        const extra = a.extra || {};
-        const mfBadge = extra.manual_fit ? `<span class="badge purple">${esc(_t("dash.assets.manualFit"))}</span>` : "";
-        return `
-          <div class="tile-card" data-open-info="${esc(a.id)}">
-            <div><span class="badge">${esc(a.assetType)}</span> ${mfBadge}</div>
-            <strong style="font-size:14px;">${esc(desc.name || _t("dash.assets.untitled"))}</strong>
-            <div class="muted">${esc(desc.creator || "")}</div>
-            <div>${a.category ? `<span class="badge ok">${esc(a.category)}</span>` : `<span class="muted">${esc(_t("dash.assets.unclassified"))}</span>`}</div>
-          </div>
-        `;
-      })
-      .join("");
+  observeThumbnails(assetsViewMode === "list" ? tbody : tileContainer);
+
+  if (loadMoreWrap) {
+    const remaining = filtered.length - visible.length;
+    if (remaining > 0) {
+      const step = Math.min(20, remaining);
+      const moreBtnLabel = _t("dash.assets.loadMore", { count: step });
+      const allBtnLabel = _t("dash.assets.loadAll", { count: remaining });
+      const moreBtn = domEl("button", {
+        type: "button",
+        className: "secondary",
+        id: "btn-assets-load-more",
+        text: moreBtnLabel !== "dash.assets.loadMore" ? moreBtnLabel : `さらに${step}件を表示`,
+      });
+      moreBtn.addEventListener("click", () => {
+        assetsDisplayLimit += 20;
+        renderAssetsTable();
+      });
+      const nodes = [moreBtn];
+      if (remaining > step) {
+        const allBtn = domEl("button", {
+          type: "button",
+          className: "ghost",
+          id: "btn-assets-load-all",
+          text: allBtnLabel !== "dash.assets.loadAll" ? allBtnLabel : `すべて表示 (残り${remaining}件)`,
+        });
+        allBtn.addEventListener("click", () => {
+          assetsDisplayLimit = filtered.length;
+          renderAssetsTable();
+        });
+        nodes.push(allBtn);
+      }
+      loadMoreWrap.replaceChildren(...nodes);
+      loadMoreWrap.classList.remove("hidden");
+    } else {
+      loadMoreWrap.classList.add("hidden");
+      loadMoreWrap.replaceChildren();
+    }
   }
 
   document.querySelectorAll("[data-open-info]").forEach((el) => {
     el.addEventListener("click", () => openAssetInfoModal(el.dataset.openInfo));
+  });
+
+  tbody.querySelectorAll("[data-toggle-tags]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.toggleTags;
+      if (expandedTagAssetIds.has(id)) expandedTagAssetIds.delete(id);
+      else expandedTagAssetIds.add(id);
+      renderAssetsTable();
+    });
+  });
+
+  tbody.querySelectorAll("tr.asset-row").forEach((tr) => {
+    tr.addEventListener("click", (e) => {
+      if (e.target.closest("button, a, input, label, select, [data-toggle-tags], [data-send-unity], [data-open-info]")) return;
+      const id = tr.dataset.rowId;
+      if (id) openAssetInfoModal(id);
+    });
+  });
+
+  tbody.querySelectorAll(".asset-check").forEach((cb) => {
+    cb.addEventListener("change", updateBulkToggleLabel);
   });
 
   tbody.querySelectorAll("[data-send-unity]").forEach((btn) => {
@@ -582,6 +1149,37 @@ function renderAssetsTable() {
       await loadUnityAssetFiles(btn.dataset.sendUnity);
     });
   });
+  updateBulkToggleLabel();
+}
+
+function populateAvatarSelects() {
+  const avatars = allAssetsCache.filter((a) => a.assetType === "Avatar");
+  const compatSel = document.getElementById("filter-avatar-compat");
+  if (compatSel) {
+    const prevCompat = compatSel.value;
+    compatSel.replaceChildren(
+      domEl("option", { value: "", text: _t("dash.filter.compatAll") }),
+      ...avatars.map((a) => domEl("option", { value: a.id, text: _t("dash.assets.compatPrefix", { name: a.description?.name || a.id }) }))
+    );
+    const desiredCompat = pendingUrlCompat || prevCompat;
+    if (desiredCompat && avatars.some((a) => a.id === desiredCompat)) {
+      compatSel.value = desiredCompat;
+    }
+    pendingUrlCompat = null;
+  }
+  const sortRefSel = document.getElementById("sort-ref-avatar");
+  if (sortRefSel) {
+    const prevRef = sortRefSel.value;
+    sortRefSel.replaceChildren(
+      domEl("option", { value: "", text: _t("dash.sort.refAvatarAll") }),
+      ...avatars.map((a) => domEl("option", { value: a.id, text: _t("dash.sort.refAvatarPrefix", { name: a.description?.name || a.id }) }))
+    );
+    const desiredRef = pendingUrlRef || prevRef;
+    if (desiredRef && avatars.some((a) => a.id === desiredRef)) {
+      sortRefSel.value = desiredRef;
+    }
+    pendingUrlRef = null;
+  }
 }
 
 async function loadAssets() {
@@ -589,46 +1187,21 @@ async function loadAssets() {
   allAssetsCache = data.items || [];
 
   // アバター互換性フィルタ & 関連順基準アバターの選択肢を更新
-  const compatSel = document.getElementById("filter-avatar-compat");
-  if (compatSel) {
-    const prevCompat = compatSel.value;
-    const avatars = allAssetsCache.filter((a) => a.assetType === "Avatar");
-    compatSel.innerHTML =
-      `<option value="">${esc(_t("dash.filter.compatAll"))}</option>` +
-      avatars
-        .map((a) => `<option value="${esc(a.id)}">${esc(_t("dash.assets.compatPrefix", { name: a.description?.name || a.id }))}</option>`)
-        .join("");
-    if (prevCompat && avatars.some((a) => a.id === prevCompat)) {
-      compatSel.value = prevCompat;
-    }
-  }
-  const sortRefSel = document.getElementById("sort-ref-avatar");
-  if (sortRefSel) {
-    const prevRef = sortRefSel.value;
-    const avatars = allAssetsCache.filter((a) => a.assetType === "Avatar");
-    sortRefSel.innerHTML =
-      `<option value="">${esc(_t("dash.sort.refAvatarAll"))}</option>` +
-      avatars
-        .map((a) => `<option value="${esc(a.id)}">${esc(_t("dash.sort.refAvatarPrefix", { name: a.description?.name || a.id }))}</option>`)
-        .join("");
-    if (prevRef && avatars.some((a) => a.id === prevRef)) {
-      sortRefSel.value = prevRef;
-    }
-  }
+  populateAvatarSelects();
 
   renderAssetsTable();
 
   const sel = document.getElementById("unity-asset-select");
   const prev = sel.value;
-  sel.innerHTML = allAssetsCache
-    .map((a) => `<option value="${esc(a.id)}">${esc(a.description?.name || a.id)} (${esc(a.assetType)})</option>`)
-    .join("");
+  const buildAssetOptions = () =>
+    allAssetsCache.map((a) => domEl("option", { value: a.id, text: `${a.description?.name || a.id} (${formatAssetType(a.assetType)})` }));
+  sel.replaceChildren(...buildAssetOptions());
   if (prev && allAssetsCache.some((a) => a.id === prev)) {
     sel.value = prev;
   }
   const origSel = document.getElementById("orig-asset-select");
   if (origSel) {
-    origSel.innerHTML = sel.innerHTML;
+    origSel.replaceChildren(...buildAssetOptions());
   }
   if (sel.value) {
     await loadUnityAssetFiles(sel.value);
@@ -645,20 +1218,30 @@ async function loadUnityProjects() {
 
   if (!unityProjectsCache.length) {
     listEl.textContent = _t("dash.unity.noProjects");
-    sel.innerHTML = `<option value="">${esc(_t("dash.unity.noProjectOpt"))}</option>`;
+    sel.replaceChildren(domEl("option", { value: "", text: _t("dash.unity.noProjectOpt") }));
     return;
   }
 
-  listEl.innerHTML = unityProjectsCache
-    .map((p, idx) => {
+  listEl.replaceChildren(
+    ...unityProjectsCache.map((p, idx) => {
       const badge = p.isValidUnityProject
-        ? `<span class="badge ok">${esc(_t("dash.unity.valid"))}</span>`
+        ? createBadge(_t("dash.unity.valid"), "ok")
         : p.exists
-          ? `<span class="badge warn">${esc(_t("dash.unity.folderOnly"))}</span>`
-          : `<span class="badge danger">${esc(_t("dash.unity.missing"))}</span>`;
-      return `<div style="margin:4px 0;">${badge} <strong>${esc(p.name)}</strong> <span class="muted">${esc(p.path)}</span> <button class="secondary" style="padding:2px 8px;font-size:11px;" data-del-uproj="${idx}">${esc(_t("dash.backup.deleteBtn"))}</button></div>`;
+          ? createBadge(_t("dash.unity.folderOnly"), "warn")
+          : createBadge(_t("dash.unity.missing"), "danger");
+      return domEl(
+        "div",
+        { style: "margin:4px 0;" },
+        badge,
+        " ",
+        domEl("strong", { text: p.name }),
+        " ",
+        domEl("span", { className: "muted", text: p.path }),
+        " ",
+        domEl("button", { className: "secondary", style: "padding:2px 8px;font-size:11px;", dataset: { delUproj: idx }, text: _t("dash.backup.deleteBtn") })
+      );
     })
-    .join("");
+  );
 
   listEl.querySelectorAll("[data-del-uproj]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -674,43 +1257,54 @@ async function loadUnityProjects() {
     });
   });
 
-  sel.innerHTML = unityProjectsCache
-    .map((p, idx) => `<option value="${idx}">${esc(p.name)} (${esc(p.path)})</option>`)
-    .join("");
+  sel.replaceChildren(
+    ...unityProjectsCache.map((p, idx) => domEl("option", { value: idx, text: `${p.name} (${p.path})` }))
+  );
 }
 
 async function loadUnityAssetFiles(assetId) {
   const tbody = document.getElementById("unity-files-tbody");
   const banner = document.getElementById("unity-license-banner");
   if (!assetId) {
-    tbody.innerHTML = `<tr><td colspan="3" class="muted">${esc(_t("dash.unity.selectAsset"))}</td></tr>`;
-    banner.innerHTML = "";
+    tbody.replaceChildren(createEmptyRow(3, _t("dash.unity.selectAsset")));
+    banner.replaceChildren();
     return;
   }
   const data = await api(`/api/unity/assets/${encodeURIComponent(assetId)}/files`);
-  banner.innerHTML = `<div class="muted">${esc(_t("dash.unity.licenseCheck"))}${formatLicenseBadges(data.license)}</div>`;
+  banner.replaceChildren(
+    domEl("div", { className: "muted" }, _t("dash.unity.licenseCheck"), createLicenseBadgesFragment(data.license))
+  );
 
   if (!data.files.length) {
-    tbody.innerHTML = `<tr><td colspan="3" class="muted">${esc(_t("dash.unity.noFiles"))}</td></tr>`;
+    tbody.replaceChildren(createEmptyRow(3, _t("dash.unity.noFiles")));
     return;
   }
 
-  tbody.innerHTML = data.files
-    .map((f) => {
-      const tag = f.isUnityPackage ? '<span class="badge ok">.unitypackage</span> ' : "";
+  tbody.replaceChildren(
+    ...data.files.map((f) => {
       const kb = (f.sizeBytes / 1024).toFixed(1);
-      return `
-        <tr>
-          <td>${tag}<strong>${esc(f.fileName)}</strong><div class="muted">${esc(f.relPath)}</div></td>
-          <td class="muted">${kb} KB</td>
-          <td>
-            <button data-u-copy="${esc(f.relPath)}">${esc(_t("dash.unity.copyBtn"))}</button>
-            <button class="secondary" data-u-open="${esc(f.relPath)}">${esc(_t("dash.unity.openBtn"))}</button>
-          </td>
-        </tr>
-      `;
+      return domEl(
+        "tr",
+        {},
+        domEl(
+          "td",
+          {},
+          f.isUnityPackage ? createBadge(".unitypackage", "ok") : null,
+          f.isUnityPackage ? " " : null,
+          domEl("strong", { text: f.fileName }),
+          domEl("div", { className: "muted", text: f.relPath })
+        ),
+        domEl("td", { className: "muted", text: `${kb} KB` }),
+        domEl(
+          "td",
+          {},
+          domEl("button", { dataset: { uCopy: f.relPath }, text: _t("dash.unity.copyBtn") }),
+          " ",
+          domEl("button", { className: "secondary", dataset: { uOpen: f.relPath }, text: _t("dash.unity.openBtn") })
+        )
+      );
     })
-    .join("");
+  );
 
   tbody.querySelectorAll("[data-u-copy]").forEach((btn) => {
     btn.addEventListener("click", () => sendToUnity(assetId, btn.dataset.uCopy, "copy_to_inbox"));
@@ -760,21 +1354,21 @@ async function loadUnityHistory() {
   const tbody = document.getElementById("unity-history-tbody");
   const data = await api("/api/unity/history");
   if (!data.items.length) {
-    tbody.innerHTML = `<tr><td colspan="4" class="muted">${esc(_t("dash.unity.noHistory"))}</td></tr>`;
+    tbody.replaceChildren(createEmptyRow(4, _t("dash.unity.noHistory")));
     return;
   }
-  tbody.innerHTML = data.items
-    .map(
-      (h) => `
-      <tr>
-        <td class="muted">${esc(h.sent_at)}</td>
-        <td><strong>${esc(h.asset_name)}</strong></td>
-        <td>${esc(h.file_name)}</td>
-        <td class="muted"><span class="badge">${esc(h.mode)}</span> ${esc(h.project_name)}</td>
-      </tr>
-    `
+  tbody.replaceChildren(
+    ...data.items.map((h) =>
+      domEl(
+        "tr",
+        {},
+        domEl("td", { className: "muted", text: h.sent_at }),
+        domEl("td", {}, domEl("strong", { text: h.asset_name })),
+        domEl("td", { text: h.file_name }),
+        domEl("td", { className: "muted" }, createBadge(h.mode), " ", String(h.project_name ?? ""))
+      )
     )
-    .join("");
+  );
 }
 
 async function runBulkUpdate(dryRun) {
@@ -800,7 +1394,10 @@ async function runBulkUpdate(dryRun) {
       }),
     });
     if (dryRun) {
-      out.innerHTML = `${esc(_t("dash.bulk.dryRunResult", { count: res.updatedCount }))}<pre>${esc(JSON.stringify(res.changes, null, 2))}</pre>`;
+      out.replaceChildren(
+        document.createTextNode(_t("dash.bulk.dryRunResult", { count: res.updatedCount })),
+        domEl("pre", { text: JSON.stringify(res.changes, null, 2) })
+      );
     } else {
       const msg = _t("dash.bulk.done", { count: res.updatedCount, backup: res.backup?.id || _t("dash.assets.none") });
       out.textContent = msg;
@@ -864,40 +1461,44 @@ function renderBoothCrawlTable() {
   });
 
   if (!items.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">${esc(_t("dash.booth.empty"))}</td></tr>`;
+    tbody.replaceChildren(createEmptyRow(5, _t("dash.booth.empty")));
     return;
   }
-  tbody.innerHTML = items
-    .map((item) => {
+  tbody.replaceChildren(
+    ...items.map((item) => {
       const statusClass =
         item.status === "registered" ? "ok" : item.status === "error" ? "danger" : item.status === "fetched" ? "pink" : "warn";
       const listBadge =
         item.list_type === "purchased"
-          ? `<span class="badge ok">${esc(_t("dash.booth.purchased"))}</span>`
-          : `<span class="badge warn">${esc(_t("dash.booth.wishlist"))}</span>`;
-      const dupBadge = item.alreadyInKonoAsset
-        ? `<span class="badge ok">${esc(_t("dash.booth.registered"))}</span>`
-        : "";
-      const errNote = item.error_message ? `<div class="muted" style="color:#fca5a5;">${esc(item.error_message)}</div>` : "";
-      return `
-        <tr>
-          <td><input type="checkbox" class="booth-check" value="${item.booth_item_id}" ${item.alreadyInKonoAsset ? "" : "checked"} /></td>
-          <td>${listBadge} <span class="badge ${statusClass}">${esc(item.status)}</span> ${dupBadge}</td>
-          <td>
-            <strong>${esc(item.title || _t("dash.booth.unfetched", { id: item.booth_item_id }))}</strong>
-            <div class="muted">${esc(item.creator || "")} <a href="${esc(item.url)}" target="_blank">#${item.booth_item_id}</a></div>
-            ${errNote}
-          </td>
-          <td class="muted">${esc(item.category_hint || "-")} / ${esc(item.price || "-")}</td>
-          <td><button class="secondary" data-del-booth="${item.booth_item_id}">${esc(_t("dash.backup.deleteBtn"))}</button></td>
-        </tr>
-      `;
+          ? createBadge(_t("dash.booth.purchased"), "ok")
+          : createBadge(_t("dash.booth.wishlist"), "warn");
+      const dupBadge = item.alreadyInKonoAsset ? createBadge(_t("dash.booth.registered"), "ok") : null;
+      const errNote = item.error_message ? domEl("div", { className: "muted", style: "color:var(--danger);", text: item.error_message }) : null;
+      const safeItemUrl = safeHttpUrl(item.url);
+      const itemLinkNode = safeItemUrl
+        ? domEl("a", { href: safeItemUrl, target: "_blank", rel: "noopener noreferrer", text: `#${item.booth_item_id}` })
+        : `#${item.booth_item_id}`;
+      return domEl(
+        "tr",
+        {},
+        domEl("td", {}, domEl("input", { type: "checkbox", className: "booth-check", value: item.booth_item_id, checked: !item.alreadyInKonoAsset })),
+        domEl("td", {}, listBadge, " ", createBadge(item.status, statusClass), dupBadge ? " " : null, dupBadge),
+        domEl(
+          "td",
+          {},
+          domEl("strong", { text: item.title || _t("dash.booth.unfetched", { id: item.booth_item_id }) }),
+          domEl("div", { className: "muted" }, `${item.creator || ""} `, itemLinkNode),
+          errNote
+        ),
+        domEl("td", { className: "muted", text: `${item.category_hint || "-"} / ${item.price || "-"}` }),
+        domEl("td", {}, domEl("button", { className: "secondary", dataset: { delBooth: item.booth_item_id }, text: _t("dash.backup.deleteBtn") }))
+      );
     })
-    .join("");
+  );
 
   tbody.querySelectorAll("[data-del-booth]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      await api(`/api/booth/crawl/${btn.dataset.delBooth}/delete`, { method: "POST", body: "{}" });
+      await api(`/api/booth/crawl/${encodeURIComponent(btn.dataset.delBooth)}/delete`, { method: "POST", body: "{}" });
       await loadBoothCrawl();
       await loadHealth();
     });
@@ -914,34 +1515,37 @@ async function loadQueue() {
   const tbody = document.getElementById("queue-tbody");
   const data = await api("/api/watcher/queue");
   if (!data.items.length) {
-    tbody.innerHTML = `<tr><td colspan="4" class="muted">${esc(_t("dash.watcher.empty"))}</td></tr>`;
+    tbody.replaceChildren(createEmptyRow(4, _t("dash.watcher.empty")));
     return;
   }
-  tbody.innerHTML = data.items
-    .map((item) => {
+  tbody.replaceChildren(
+    ...data.items.map((item) => {
       const badgeClass =
         item.status === "duplicate" ? "danger" : item.status === "pending" ? "ok" : "";
       const dupNote = item.duplicate_asset_id
-        ? `<div class="muted">${esc(_t("dash.watcher.dupUuid", { id: item.duplicate_asset_id, path: item.duplicate_rel_path }))}</div>`
-        : "";
-      const deeplink = `konoasset://add-asset?path=${encodeURIComponent(item.file_path)}`;
-      return `
-        <tr>
-          <td><span class="badge ${badgeClass}">${esc(item.status)}</span></td>
-          <td><strong>${esc(item.file_name)}</strong><div class="muted">${esc(item.file_path)}</div>${dupNote}</td>
-          <td class="muted"><code>${esc(item.sha256.slice(0, 12))}</code></td>
-          <td>
-            <a href="${deeplink}"><button class="secondary">${esc(_t("dash.watcher.sendBtn"))}</button></a>
-            <button class="secondary" data-dismiss="${item.id}">${esc(_t("dash.watcher.dismissBtn"))}</button>
-          </td>
-        </tr>
-      `;
+        ? domEl("div", { className: "muted", text: _t("dash.watcher.dupUuid", { id: item.duplicate_asset_id, path: item.duplicate_rel_path }) })
+        : null;
+      const deeplink = `konoassets-plus://add-asset?path=${encodeURIComponent(item.file_path)}`;
+      return domEl(
+        "tr",
+        {},
+        domEl("td", {}, createBadge(item.status, badgeClass)),
+        domEl("td", {}, domEl("strong", { text: item.file_name }), domEl("div", { className: "muted", text: item.file_path }), dupNote),
+        domEl("td", { className: "muted" }, domEl("code", { text: String(item.sha256 || "").slice(0, 12) })),
+        domEl(
+          "td",
+          {},
+          domEl("a", { href: deeplink }, domEl("button", { className: "secondary", text: _t("dash.watcher.sendBtn") })),
+          " ",
+          domEl("button", { className: "secondary", dataset: { dismiss: item.id }, text: _t("dash.watcher.dismissBtn") })
+        )
+      );
     })
-    .join("");
+  );
 
   tbody.querySelectorAll("[data-dismiss]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      await api(`/api/watcher/queue/${btn.dataset.dismiss}/status`, {
+      await api(`/api/watcher/queue/${encodeURIComponent(btn.dataset.dismiss)}/status`, {
         method: "POST",
         body: JSON.stringify({ status: "dismissed" }),
       });
@@ -955,23 +1559,28 @@ async function loadBackups() {
   const tbody = document.getElementById("backups-tbody");
   const data = await api("/api/backups");
   if (!data.items.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">${esc(_t("dash.backup.empty"))}</td></tr>`;
+    tbody.replaceChildren(createEmptyRow(5, _t("dash.backup.empty")));
     return;
   }
-  tbody.innerHTML = data.items
-    .map(
-      (b) => `
-      <tr>
-        <td><code>${esc(b.id)}</code></td>
-        <td class="muted">${esc(b.createdAt)}</td>
-        <td>${esc(b.reason)}</td>
-        <td class="muted">${esc((b.files || []).join(", "))}</td>
-        <td><button class="danger" data-kap-role="restore-backup" data-restore="${esc(b.id)}">${esc(_t("dash.backup.restore"))}</button>
-        <button class="danger" data-mode="full" data-restore="${esc(b.id)}">${esc(_t("dash.backup.full"))}</button></td>
-      </tr>
-    `
+  tbody.replaceChildren(
+    ...data.items.map((b) =>
+      domEl(
+        "tr",
+        {},
+        domEl("td", {}, domEl("code", { text: b.id })),
+        domEl("td", { className: "muted", text: b.createdAt }),
+        domEl("td", { text: b.reason }),
+        domEl("td", { className: "muted", text: (b.files || []).join(", ") }),
+        domEl(
+          "td",
+          {},
+          domEl("button", { className: "danger", dataset: { kapRole: "restore-backup", restore: b.id }, text: _t("dash.backup.restore") }),
+          " ",
+          domEl("button", { className: "danger", dataset: { mode: "full", restore: b.id }, text: _t("dash.backup.full") })
+        )
+      )
     )
-    .join("");
+  );
 
   tbody.querySelectorAll("[data-restore]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -984,7 +1593,7 @@ async function loadBackups() {
       }
       const out = document.getElementById("backup-output");
       try {
-        const res = await api(`/api/backups/${id}/restore`, { method: "POST", body: JSON.stringify({ mode, expectedRemoved }) });
+        const res = await api(`/api/backups/${encodeURIComponent(id)}/restore`, { method: "POST", body: JSON.stringify({ mode, expectedRemoved }) });
         const msg = _t("dash.backup.restoreDone", { files: res.restoredFiles.join(", "), safety: res.safetyBackup.id });
         out.textContent = msg;
         showToast(msg, "ok");
@@ -1007,25 +1616,34 @@ async function loadDashPluginsSummary() {
     dirEl.textContent = data.pluginsDir || "-";
     const items = data.plugins || [];
     if (!items.length) {
-      listEl.innerHTML = `<span class="muted">${esc(_t("dash.plugins.empty"))}</span>`;
+      listEl.replaceChildren(domEl("span", { className: "muted", text: _t("dash.plugins.empty") }));
       return;
     }
-    listEl.innerHTML = items
-      .map((p) => {
+    listEl.replaceChildren(
+      ...items.map((p) => {
         const badge = p.error
-          ? `<span class="badge warn">${esc(_t("dash.plugins.errorBadge"))}</span>`
+          ? createBadge(_t("dash.plugins.errorBadge"), "warn")
           : p.enabled
-          ? `<span class="badge ok">${esc(_t("dash.plugins.enabledBadge"))}</span>`
-          : `<span class="badge">${esc(_t("dash.plugins.disabledBadge"))}</span>`;
-        return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border,#e2e8f0);">
-          <div><strong>${esc(p.name || p.id)}</strong> <span class="muted">${esc(p.version ? "v" + p.version : "")}</span>${p.error ? `<div class="muted" style="font-size:11px;">${esc(p.error)}</div>` : ""}</div>
-          ${badge}
-        </div>`;
+            ? createBadge(_t("dash.plugins.enabledBadge"), "ok")
+            : createBadge(_t("dash.plugins.disabledBadge"));
+        return domEl(
+          "div",
+          { style: "display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border,#e2e8f0);" },
+          domEl(
+            "div",
+            {},
+            domEl("strong", { text: p.name || p.id }),
+            " ",
+            domEl("span", { className: "muted", text: p.version ? "v" + p.version : "" }),
+            p.error ? domEl("div", { className: "muted", style: "font-size:11px;", text: p.error }) : null
+          ),
+          badge
+        );
       })
-      .join("");
+    );
   } catch {
     dirEl.textContent = "-";
-    listEl.innerHTML = `<span class="muted">${esc(_t("dash.plugins.empty"))}</span>`;
+    listEl.replaceChildren(domEl("span", { className: "muted", text: _t("dash.plugins.empty") }));
   }
 }
 
@@ -1047,14 +1665,34 @@ async function loadConfig() {
 }
 
 // イベントリスナー
-document.getElementById("filter-mode").addEventListener("change", renderAssetsTable);
-document.getElementById("filter-type").addEventListener("change", renderAssetsTable);
-document.getElementById("filter-query").addEventListener("input", renderAssetsTable);
-document.getElementById("sort-mode")?.addEventListener("change", renderAssetsTable);
-document.getElementById("sort-ref-avatar")?.addEventListener("change", renderAssetsTable);
+function resetFilterRender() {
+  assetsDisplayLimit = 40;
+  syncUrlState();
+  renderAssetsTable();
+}
+document.getElementById("filter-mode").addEventListener("change", resetFilterRender);
+document.getElementById("filter-type").addEventListener("change", (e) => {
+  const val = e.target.value;
+  document.querySelectorAll('input[name="sidebar-type"]').forEach((r) => {
+    r.checked = r.value === val;
+  });
+  resetFilterRender();
+});
+document.querySelectorAll('input[name="sidebar-type"]').forEach((radio) => {
+  radio.addEventListener("change", () => {
+    if (!radio.checked) return;
+    const sel = document.getElementById("filter-type");
+    if (sel) sel.value = radio.value;
+    resetFilterRender();
+  });
+});
+document.getElementById("filter-query").addEventListener("input", resetFilterRender);
+document.getElementById("sort-mode")?.addEventListener("change", resetFilterRender);
+document.getElementById("sort-ref-avatar")?.addEventListener("change", resetFilterRender);
 
 document.getElementById("check-all").addEventListener("change", (e) => {
   document.querySelectorAll(".asset-check").forEach((c) => (c.checked = e.target.checked));
+  updateBulkToggleLabel();
 });
 document.getElementById("btn-bulk-dry").addEventListener("click", () => runBulkUpdate(true));
 document.getElementById("btn-bulk-apply").addEventListener("click", () => runBulkUpdate(false));
@@ -1114,6 +1752,40 @@ document.getElementById("btn-booth-fetch").addEventListener("click", async () =>
     const msg = _t("err.generic", { error: e.message });
     out.textContent = msg;
     showToast(msg, "error");
+  }
+});
+
+document.getElementById("btn-booth-backfill-thumbnails")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  const out = document.getElementById("booth-output");
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = _t("booth_backfill_thumbnails_running");
+  out.textContent = _t("booth_backfill_thumbnails_running");
+  try {
+    const res = await api("/api/booth/backfill-thumbnails", {
+      method: "POST",
+      body: JSON.stringify({ delaySec: 0.35 }),
+    });
+    const msg =
+      res.missingCount === 0
+        ? _t("booth_backfill_thumbnails_none")
+        : _t("booth_backfill_thumbnails_done", {
+            updated: res.updatedCount ?? 0,
+            failed: res.failedCount ?? 0,
+            missing: res.missingCount ?? 0,
+          });
+    out.textContent = msg;
+    showToast(msg, res.failedCount > 0 ? "warn" : "ok");
+    await reloadAll();
+  } catch (err) {
+    const msg = _t("booth_backfill_thumbnails_error", { message: err?.message || String(err) });
+    out.textContent = msg;
+    showToast(msg, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
   }
 });
 
@@ -1295,47 +1967,85 @@ async function runAutoCatPreview() {
     showToast(msg, "ok");
 
     if (!res.items.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="muted">${esc(_t("dash.autocat.empty"))}</td></tr>`;
+      tbody.replaceChildren(createEmptyRow(6, _t("dash.autocat.empty")));
       return;
     }
 
-    const datalistOpts = autoCatCategories.map((c) => `<option value="${esc(c)}"></option>`).join("");
-    tbody.innerHTML =
-      `<datalist id="autocat-cat-list">${datalistOpts}</datalist>` +
-      res.items
-        .map((item) => {
-          autoCatPreviewMap[item.assetId] = item;
-          const hasChange = item.suggestedCategory && item.suggestedCategory !== item.currentCategory;
-          const chainHtml = (item.genreChain || []).length
-            ? `<div><strong style="font-size:12px;">${item.genreChain.map((g) => `<span class="badge pink">${esc(g)}</span>`).join(" → ")}</strong></div>`
-            : "";
-          const avHtml = (item.detectedAvatars || []).length
-            ? `<div><span class="muted">${esc(_t("dash.autocat.official"))}</span> ${item.detectedAvatars.map((a) => `<span class="badge ok">${esc(a)}</span>`).join(" ")}</div>`
-            : "";
-          const sharedHtml = (item.sharedBodyAvatars || []).length
-            ? `<div><span class="muted">${esc(_t("dash.autocat.shared", { groups: (item.expandedBodyGroups || []).join(",") }))}</span> ${item.sharedBodyAvatars.map((a) => `<span class="badge" style="color:#60a5fa;">+${esc(a)}</span>`).join(" ")}</div>`
-            : "";
-          const scopeCls = item.compatibilityScope === "head_only" || item.compatibilityScope === "head_adjust" ? "warn" : "muted";
-          const noteHtml = item.compatibilityNote
-            ? `<div class="${scopeCls}" style="font-size:11px;margin-top:2px;">${esc(item.compatibilityNote)}</div>`
-            : "";
-          const reasons = (item.matchedReasons || [])
-            .map((r) => `<span class="badge">${esc(r)}</span>`)
-            .join(" ");
-          return `
-            <tr>
-              <td><input type="checkbox" class="autocat-check" value="${esc(item.assetId)}" ${hasChange ? "checked" : ""} /></td>
-              <td><span class="badge">${esc(item.assetType)}</span></td>
-              <td><strong>${esc(item.name || _t("dash.assets.untitled"))}</strong><div class="muted">${esc(item.creator || "")}</div></td>
-              <td class="muted">${esc(item.currentCategory || _t("dash.autocat.emptyCat"))}</td>
-              <td>
-                <input type="text" list="autocat-cat-list" class="autocat-input" data-aid="${esc(item.assetId)}" value="${esc(item.suggestedCategory)}" placeholder="${esc(_t("dash.autocat.inputPh"))}" style="width:170px;" />
-              </td>
-              <td>${chainHtml}${avHtml}${sharedHtml}${noteHtml}<div>${reasons || `<span class="muted">${esc(_t("dash.autocat.noMatch"))}</span>`}</div></td>
-            </tr>
-          `;
-        })
-        .join("");
+    const frag = document.createDocumentFragment();
+    frag.appendChild(
+      domEl("datalist", { id: "autocat-cat-list" }, ...autoCatCategories.map((c) => domEl("option", { value: c })))
+    );
+    for (const item of res.items) {
+      autoCatPreviewMap[item.assetId] = item;
+      const hasChange = Boolean(item.suggestedCategory && item.suggestedCategory !== item.currentCategory);
+      const detailCell = domEl("td");
+      if ((item.genreChain || []).length) {
+        const chainStrong = domEl("strong", { style: "font-size:12px;" });
+        item.genreChain.forEach((g, idx) => {
+          if (idx > 0) chainStrong.appendChild(document.createTextNode(" → "));
+          chainStrong.appendChild(createBadge(g, "pink"));
+        });
+        detailCell.appendChild(domEl("div", {}, chainStrong));
+      }
+      if ((item.detectedAvatars || []).length) {
+        const avDiv = domEl("div", {}, domEl("span", { className: "muted", text: _t("dash.autocat.official") }));
+        for (const a of item.detectedAvatars) {
+          avDiv.appendChild(document.createTextNode(" "));
+          avDiv.appendChild(createBadge(a, "ok"));
+        }
+        detailCell.appendChild(avDiv);
+      }
+      if ((item.sharedBodyAvatars || []).length) {
+        const shDiv = domEl(
+          "div",
+          {},
+          domEl("span", { className: "muted", text: _t("dash.autocat.shared", { groups: (item.expandedBodyGroups || []).join(",") }) })
+        );
+        for (const a of item.sharedBodyAvatars) {
+          shDiv.appendChild(document.createTextNode(" "));
+          shDiv.appendChild(createBadge(`+${a}`, "blue"));
+        }
+        detailCell.appendChild(shDiv);
+      }
+      if (item.compatibilityNote) {
+        const scopeCls = item.compatibilityScope === "head_only" || item.compatibilityScope === "head_adjust" ? "warn" : "muted";
+        detailCell.appendChild(domEl("div", { className: scopeCls, style: "font-size:11px;margin-top:2px;", text: item.compatibilityNote }));
+      }
+      const reasonsDiv = domEl("div");
+      if ((item.matchedReasons || []).length) {
+        item.matchedReasons.forEach((r, idx) => {
+          if (idx > 0) reasonsDiv.appendChild(document.createTextNode(" "));
+          reasonsDiv.appendChild(createBadge(r));
+        });
+      } else {
+        reasonsDiv.appendChild(domEl("span", { className: "muted", text: _t("dash.autocat.noMatch") }));
+      }
+      detailCell.appendChild(reasonsDiv);
+      frag.appendChild(
+        domEl(
+          "tr",
+          {},
+          domEl("td", {}, domEl("input", { type: "checkbox", className: "autocat-check", value: item.assetId, checked: hasChange })),
+          domEl("td", {}, domEl("span", { className: `type-pill type-${safeAssetTypeClass(item.assetType)}`, text: formatAssetType(item.assetType) })),
+          domEl("td", {}, domEl("strong", { text: item.name || _t("dash.assets.untitled") }), domEl("div", { className: "muted", text: item.creator || "" })),
+          domEl("td", { className: "muted", text: item.currentCategory || _t("dash.autocat.emptyCat") }),
+          domEl(
+            "td",
+            {},
+            domEl("input", {
+              type: "text",
+              className: "autocat-input",
+              value: item.suggestedCategory || "",
+              style: "width:170px;",
+              dataset: { aid: item.assetId },
+              attrs: { list: "autocat-cat-list", placeholder: _t("dash.autocat.inputPh") },
+            })
+          ),
+          detailCell
+        )
+      );
+    }
+    tbody.replaceChildren(frag);
   } catch (e) {
     const msg = _t("err.generic", { error: e.message });
     out.textContent = msg;
@@ -1477,31 +2187,36 @@ function renderModalCompatList() {
     return hay.includes(q);
   });
   if (!filtered.length) {
-    listEl.innerHTML = `<div class="muted">${esc(_t("dash.modal.compatEmpty"))}</div>`;
+    listEl.replaceChildren(domEl("div", { className: "muted", text: _t("dash.modal.compatEmpty") }));
     return;
   }
-  listEl.innerHTML = filtered
-    .map((entry) => {
+  listEl.replaceChildren(
+    ...filtered.map((entry) => {
       const a = entry.asset;
       const d = a.description || {};
       const matchBadge =
         entry.matchType === "manual_fit_only"
-          ? `<span class="badge purple">${esc(_t("dash.assets.manualFit"))}</span>`
+          ? createBadge(_t("dash.assets.manualFit"), "purple")
           : entry.matchType === "direct_and_manual"
-            ? `<span class="badge ok">${esc(_t("dash.modal.matchBoth"))}</span>`
-            : `<span class="badge ok">${esc(_t("dash.modal.matchDirect"))}</span>`;
-      return `
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:#0f1217;border:1px solid var(--border);border-radius:6px;">
-          <div>
-            <strong class="clickable-title" data-jump-info="${esc(a.id)}">${esc(d.name || _t("dash.assets.untitled"))}</strong>
-            <span class="badge">${esc(a.category || a.assetType)}</span> ${matchBadge}
-            <div class="muted" style="font-size:11px;">${esc(_t("dash.modal.matchedBy", { list: (entry.matchedBy || []).join(", ") }))}</div>
-          </div>
-          <button class="secondary" style="padding:3px 8px;font-size:11px;" data-jump-info="${esc(a.id)}">${esc(_t("dash.assets.openBtn"))}</button>
-        </div>
-      `;
+            ? createBadge(_t("dash.modal.matchBoth"), "ok")
+            : createBadge(_t("dash.modal.matchDirect"), "ok");
+      return domEl(
+        "div",
+        { className: "compat-row-card" },
+        domEl(
+          "div",
+          {},
+          domEl("strong", { className: "clickable-title", dataset: { jumpInfo: a.id }, text: d.name || _t("dash.assets.untitled") }),
+          " ",
+          createBadge(a.category || formatAssetType(a.assetType)),
+          " ",
+          matchBadge,
+          domEl("div", { className: "muted", style: "font-size:11px;", text: _t("dash.modal.matchedBy", { list: (entry.matchedBy || []).join(", ") }) })
+        ),
+        domEl("button", { type: "button", className: "secondary", style: "padding:4px 10px;font-size:12px;", dataset: { jumpInfo: a.id }, text: _t("dash.assets.openBtn") })
+      );
     })
-    .join("");
+  );
   listEl.querySelectorAll("[data-jump-info]").forEach((el) => {
     el.addEventListener("click", () => openAssetInfoModal(el.dataset.jumpInfo));
   });
@@ -1531,25 +2246,73 @@ async function openAssetInfoModal(assetId) {
   const desc = asset.description || {};
   const extra = asset.extra || {};
 
-  document.getElementById("modal-badges").innerHTML =
-    `<span class="badge">${esc(asset.assetType)}</span>` +
-    (extra.manual_fit ? ` <span class="badge purple">${esc(_t("dash.assets.manualFit"))}</span>` : "");
+  const modalThumb = document.getElementById("modal-thumb");
+  if (modalThumb) {
+    modalThumb.className = `asset-thumb asset-thumb-lg type-${safeAssetTypeClass(asset.assetType)}`;
+    modalThumb.replaceChildren(createThumbPlaceholderSvg(asset.assetType));
+    delete modalThumb.dataset.thumbLoaded;
+    if (desc.imageFilename) {
+      modalThumb.dataset.thumbId = asset.id;
+      hydrateThumbElement(modalThumb);
+    } else {
+      delete modalThumb.dataset.thumbId;
+    }
+  }
+
+  const modalBadgesEl = document.getElementById("modal-badges");
+  if (modalBadgesEl) {
+    const badgeNodes = [
+      domEl("span", { className: `type-pill type-${safeAssetTypeClass(asset.assetType)}`, text: formatAssetType(asset.assetType) }),
+    ];
+    if (extra.manual_fit) {
+      badgeNodes.push(document.createTextNode(" "), createBadge(_t("dash.assets.manualFit"), "purple"));
+    }
+    modalBadgesEl.replaceChildren(...badgeNodes);
+  }
   document.getElementById("modal-title").textContent = desc.name || _t("dash.assets.untitled");
   document.getElementById("modal-creator").textContent = desc.creator || "";
 
-  const tagsHtml = (desc.tags || []).length
-    ? desc.tags.map(renderTagBadge).join(" ")
-    : `<span class="muted">${esc(_t("dash.modal.noTags"))}</span>`;
-  const avHtml = (asset.supportedAvatars || []).length
-    ? asset.supportedAvatars.map((av) => `<span class="badge ok">${esc(av)}</span>`).join(" ")
-    : `<span class="muted">${esc(_t("dash.lic.unset"))}</span>`;
-  document.getElementById("modal-meta-summary").innerHTML = `
-    <div><strong>${esc(_t("dash.modal.categoryLabel"))}</strong> ${asset.category ? `<span class="badge ok">${esc(asset.category)}</span>` : `<span class="muted">${esc(_t("dash.lic.unset"))}</span>`}</div>
-    <div style="margin-top:4px;"><strong>${esc(_t("dash.modal.tagsLabel"))}</strong> ${tagsHtml}</div>
-    <div style="margin-top:4px;"><strong>${esc(_t("dash.modal.avatarsLabel"))}</strong> ${avHtml}</div>
-    ${desc.memo ? `<div class="muted" style="margin-top:4px;">${esc(_t("dash.modal.memoLabel", { text: desc.memo }))}</div>` : ""}
-  `;
-  document.getElementById("modal-license-summary").innerHTML = `<strong>${esc(_t("dash.modal.licenseLabel"))}</strong> ${formatLicenseBadges(asset.license)}`;
+  const metaSummaryEl = document.getElementById("modal-meta-summary");
+  if (metaSummaryEl) {
+    const catRow = domEl(
+      "div",
+      {},
+      domEl("strong", { text: _t("dash.modal.categoryLabel") }),
+      " ",
+      asset.category ? createBadge(asset.category, "ok") : domEl("span", { className: "muted", text: _t("dash.lic.unset") })
+    );
+    const tagsRow = domEl("div", { style: "margin-top:4px;" }, domEl("strong", { text: _t("dash.modal.tagsLabel") }), " ");
+    if ((desc.tags || []).length) {
+      desc.tags.forEach((tag, idx) => {
+        if (idx > 0) tagsRow.appendChild(document.createTextNode(" "));
+        tagsRow.appendChild(createTagBadgeElement(tag));
+      });
+    } else {
+      tagsRow.appendChild(domEl("span", { className: "muted", text: _t("dash.modal.noTags") }));
+    }
+    const avRow = domEl("div", { style: "margin-top:4px;" }, domEl("strong", { text: _t("dash.modal.avatarsLabel") }), " ");
+    if ((asset.supportedAvatars || []).length) {
+      asset.supportedAvatars.forEach((av, idx) => {
+        if (idx > 0) avRow.appendChild(document.createTextNode(" "));
+        avRow.appendChild(createBadge(av, "ok"));
+      });
+    } else {
+      avRow.appendChild(domEl("span", { className: "muted", text: _t("dash.lic.unset") }));
+    }
+    const metaNodes = [catRow, tagsRow, avRow];
+    if (desc.memo) {
+      metaNodes.push(domEl("div", { className: "muted", style: "margin-top:4px;", text: _t("dash.modal.memoLabel", { text: desc.memo }) }));
+    }
+    metaSummaryEl.replaceChildren(...metaNodes);
+  }
+  const licenseSummaryEl = document.getElementById("modal-license-summary");
+  if (licenseSummaryEl) {
+    licenseSummaryEl.replaceChildren(
+      domEl("strong", { text: _t("dash.modal.licenseLabel") }),
+      document.createTextNode(" "),
+      createLicenseBadgesFragment(asset.license)
+    );
+  }
 
   document.getElementById("modal-release-date").value = extra.release_date || "";
   document.getElementById("modal-purchase-date").value = extra.purchase_date || "";
@@ -1647,14 +2410,16 @@ document.getElementById("modal-compat-include-mf")?.addEventListener("change", (
 });
 document.getElementById("modal-compat-search")?.addEventListener("input", renderModalCompatList);
 
-document.getElementById("filter-avatar-compat")?.addEventListener("change", renderAssetsTable);
-document.getElementById("filter-include-manual-fit")?.addEventListener("change", renderAssetsTable);
+document.getElementById("filter-avatar-compat")?.addEventListener("change", resetFilterRender);
+document.getElementById("filter-include-manual-fit")?.addEventListener("change", resetFilterRender);
 document.getElementById("btn-view-list")?.addEventListener("click", () => {
   assetsViewMode = "list";
+  syncUrlState();
   renderAssetsTable();
 });
 document.getElementById("btn-view-tile")?.addEventListener("click", () => {
   assetsViewMode = "tile";
+  syncUrlState();
   renderAssetsTable();
 });
 
@@ -1716,39 +2481,38 @@ document.getElementById("btn-dl-scan")?.addEventListener("click", async () => {
     showToast(doneMsg, "ok");
 
     if (!dlScanItemsCache.length) {
-      tbody.innerHTML = `<tr><td colspan="4" class="muted">${esc(_t("dash.dl.empty"))}</td></tr>`;
+      tbody.replaceChildren(createEmptyRow(4, _t("dash.dl.empty")));
       return;
     }
 
-    tbody.innerHTML = dlScanItemsCache
-      .map((item, idx) => {
+    tbody.replaceChildren(
+      ...dlScanItemsCache.map((item, idx) => {
         const shopBadge =
           item.shopType === "booth"
-            ? '<span class="badge pink">BOOTH</span>'
+            ? createBadge("BOOTH", "pink")
             : item.shopType === "vtyle"
-              ? '<span class="badge blue">VTYLE</span>'
-              : `<span class="badge">${esc(_t("dash.dl.otherShop"))}</span>`;
+              ? createBadge("VTYLE", "blue")
+              : createBadge(_t("dash.dl.otherShop"));
         const statusBadge = item.alreadyInKonoAsset
-          ? `<span class="badge ok">${esc(_t("dash.booth.registered"))}</span>`
-          : `<span class="badge warn">${esc(_t("dash.dl.unregistered"))}</span>`;
+          ? createBadge(_t("dash.booth.registered"), "ok")
+          : createBadge(_t("dash.dl.unregistered"), "warn");
         const fileBadge = item.fileExists
-          ? `<span class="badge ok">${esc(_t("dash.dl.fileExists"))}</span>`
-          : `<span class="badge danger">${esc(_t("dash.dl.fileMissing"))}</span>`;
-        return `
-          <tr>
-            <td><input type="checkbox" class="dl-check" value="${idx}" ${!item.alreadyInKonoAsset ? "checked" : ""} /></td>
-            <td>${shopBadge} ${statusBadge} ${fileBadge}</td>
-            <td>
-              <strong>${esc(item.fileName)}</strong>
-              <div class="muted">${esc(item.downloadDate || _t("dash.dl.dateUnknown"))}</div>
-            </td>
-            <td class="muted" style="word-break:break-all;">
-              ${item.sourceUrl ? `<a href="${esc(item.sourceUrl)}" target="_blank">${esc(item.sourceUrl)}</a>` : esc(_t("dash.dl.noUrl"))}
-            </td>
-          </tr>
-        `;
+          ? createBadge(_t("dash.dl.fileExists"), "ok")
+          : createBadge(_t("dash.dl.fileMissing"), "danger");
+        const safeSrc = safeHttpUrl(item.sourceUrl);
+        const srcNode = safeSrc
+          ? domEl("a", { href: safeSrc, target: "_blank", rel: "noopener noreferrer", text: safeSrc })
+          : String(item.sourceUrl || _t("dash.dl.noUrl"));
+        return domEl(
+          "tr",
+          {},
+          domEl("td", {}, domEl("input", { type: "checkbox", className: "dl-check", value: idx, checked: !item.alreadyInKonoAsset })),
+          domEl("td", {}, shopBadge, " ", statusBadge, " ", fileBadge),
+          domEl("td", {}, domEl("strong", { text: item.fileName }), domEl("div", { className: "muted", text: item.downloadDate || _t("dash.dl.dateUnknown") })),
+          domEl("td", { className: "muted", style: "word-break:break-all;" }, srcNode)
+        );
       })
-      .join("");
+    );
   } catch (e) {
     const msg = _t("dash.dl.scanError", { error: e.message });
     out.textContent = msg;
@@ -1840,9 +2604,10 @@ function refreshOutfitPickers() {
   if (avSel) {
     const prev = avSel.value;
     const avatars = allAssetsCache.filter((a) => a.assetType === "Avatar");
-    avSel.innerHTML =
-      `<option value="">${esc(_t("dash.outfits.selectAvatar"))}</option>` +
-      avatars.map((a) => `<option value="${esc(a.id)}">${esc(a.description?.name || a.id)}</option>`).join("");
+    avSel.replaceChildren(
+      domEl("option", { value: "", text: _t("dash.outfits.selectAvatar") }),
+      ...avatars.map((a) => domEl("option", { value: a.id, text: a.description?.name || a.id }))
+    );
     if (prev) avSel.value = prev;
   }
 
@@ -1850,11 +2615,11 @@ function refreshOutfitPickers() {
   if (uSel) {
     const prevU = uSel.value;
     if (!unityProjectsCache.length) {
-      uSel.innerHTML = `<option value="">${esc(_t("dash.outfits.noUnityProj"))}</option>`;
+      uSel.replaceChildren(domEl("option", { value: "", text: _t("dash.outfits.noUnityProj") }));
     } else {
-      uSel.innerHTML = unityProjectsCache
-        .map((p) => `<option value="${esc(p.path)}" data-name="${esc(p.name)}">${esc(p.name || p.path)}</option>`)
-        .join("");
+      uSel.replaceChildren(
+        ...unityProjectsCache.map((p) => domEl("option", { value: p.path, dataset: { name: p.name }, text: p.name || p.path }))
+      );
       if (prevU) uSel.value = prevU;
     }
   }
@@ -1876,25 +2641,34 @@ function renderOutfitAssetPicker() {
   if (countEl) countEl.textContent = _t("dash.outfits.selectedCount", { count: outfitSelectedAssetIds.size });
 
   if (!candidates.length) {
-    box.innerHTML = `<div class="muted">${esc(_t("dash.assets.empty"))}</div>`;
+    box.replaceChildren(domEl("div", { className: "muted", text: _t("dash.assets.empty") }));
     return;
   }
-  box.innerHTML = candidates
-    .map((a) => {
-      const checked = outfitSelectedAssetIds.has(a.id) ? "checked" : "";
-      return `
-        <label class="inline" style="cursor:pointer;">
-          <input type="checkbox" class="outfit-asset-cb" value="${esc(a.id)}" ${checked} />
-          <span>${esc(a.description?.name || a.id)} <span class="muted">(${esc(a.category || a.assetType)})</span></span>
-        </label>
-      `;
+  box.replaceChildren(
+    ...candidates.map((a) => {
+      const checked = outfitSelectedAssetIds.has(a.id);
+      return domEl(
+        "label",
+        { className: `outfit-pick-card${checked ? " selected" : ""}` },
+        domEl("input", { type: "checkbox", className: "outfit-asset-cb", value: a.id, checked }),
+        createThumbBoxElement(a, "asset-thumb-sm"),
+        domEl(
+          "div",
+          { className: "outfit-pick-meta" },
+          domEl("span", { className: "outfit-pick-name", text: a.description?.name || a.id }),
+          domEl("span", { className: "muted", text: a.category || formatAssetType(a.assetType) })
+        )
+      );
     })
-    .join("");
+  );
+
+  observeThumbnails(box);
 
   box.querySelectorAll(".outfit-asset-cb").forEach((cb) => {
     cb.addEventListener("change", () => {
       if (cb.checked) outfitSelectedAssetIds.add(cb.value);
       else outfitSelectedAssetIds.delete(cb.value);
+      cb.closest(".outfit-pick-card")?.classList.toggle("selected", cb.checked);
       if (countEl) countEl.textContent = _t("dash.outfits.selectedCount", { count: outfitSelectedAssetIds.size });
     });
   });
@@ -1953,36 +2727,40 @@ async function loadOutfits() {
     const res = await api("/api/outfits");
     outfitsCache = res.items || [];
     if (!outfitsCache.length) {
-      tbody.innerHTML = `<tr><td colspan="3" class="muted">${esc(_t("dash.outfits.empty"))}</td></tr>`;
+      tbody.replaceChildren(createEmptyRow(3, _t("dash.outfits.empty")));
       return;
     }
     const byId = new Map(allAssetsCache.map((a) => [a.id, a]));
-    tbody.innerHTML = outfitsCache
-      .map((o) => {
+    tbody.replaceChildren(
+      ...outfitsCache.map((o) => {
         const avName = byId.get(o.avatar_id)?.description?.name || (o.avatar_id ? o.avatar_id : _t("dash.lic.unset"));
         const cnt = (o.asset_ids || []).length;
-        return `
-          <tr>
-            <td>
-              <strong>${esc(o.name)}</strong>
-              ${o.notes ? `<div class="muted">${esc(o.notes)}</div>` : ""}
-            </td>
-            <td>
-              <span class="badge blue">${esc(_t("dash.outfits.avatarLabel", { name: avName }))}</span>
-              <span class="badge ok">${esc(_t("dash.outfits.itemsCount", { count: cnt }))}</span>
-            </td>
-            <td>
-              <div class="controls" style="margin:0;">
-                <button class="secondary btn-outfit-credits" data-id="${esc(o.id)}">${esc(_t("dash.outfits.creditsBtn"))}</button>
-                <button class="pink btn-outfit-unity" data-id="${esc(o.id)}">${esc(_t("dash.outfits.unityBtn"))}</button>
-                <button class="secondary btn-outfit-edit" data-id="${esc(o.id)}">${esc(_t("dash.outfits.editBtn"))}</button>
-                <button class="danger btn-outfit-del" data-id="${esc(o.id)}">${esc(_t("dash.backup.deleteBtn"))}</button>
-              </div>
-            </td>
-          </tr>
-        `;
+        return domEl(
+          "tr",
+          {},
+          domEl("td", {}, domEl("strong", { text: o.name }), o.notes ? domEl("div", { className: "muted", text: o.notes }) : null),
+          domEl(
+            "td",
+            {},
+            createBadge(_t("dash.outfits.avatarLabel", { name: avName }), "blue"),
+            " ",
+            createBadge(_t("dash.outfits.itemsCount", { count: cnt }), "ok")
+          ),
+          domEl(
+            "td",
+            {},
+            domEl(
+              "div",
+              { className: "controls", style: "margin:0;" },
+              domEl("button", { className: "secondary btn-outfit-credits", dataset: { id: o.id }, text: _t("dash.outfits.creditsBtn") }),
+              domEl("button", { className: "pink btn-outfit-unity", dataset: { id: o.id }, text: _t("dash.outfits.unityBtn") }),
+              domEl("button", { className: "secondary btn-outfit-edit", dataset: { id: o.id }, text: _t("dash.outfits.editBtn") }),
+              domEl("button", { className: "danger btn-outfit-del", dataset: { id: o.id }, text: _t("dash.backup.deleteBtn") })
+            )
+          )
+        );
       })
-      .join("");
+    );
 
     tbody.querySelectorAll(".btn-outfit-credits").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -1991,9 +2769,19 @@ async function loadOutfits() {
           const c = await api(`/api/outfits/${encodeURIComponent(btn.dataset.id)}/credits`);
           document.getElementById("outfit-credits-box").classList.remove("hidden");
           document.getElementById("outfit-credits-pre").textContent = c.markdown || "";
-          document.getElementById("outfit-credits-warnings").innerHTML = (c.warnings || []).length
-            ? c.warnings.map((w) => `<span class="badge warn">注意: ${esc(w)}</span>`).join(" ")
-            : `<span class="badge ok">${esc(_t("dash.outfits.noLicWarn"))}</span>`;
+          const warnEl = document.getElementById("outfit-credits-warnings");
+          if (warnEl) {
+            if ((c.warnings || []).length) {
+              const nodes = [];
+              c.warnings.forEach((w, idx) => {
+                if (idx > 0) nodes.push(document.createTextNode(" "));
+                nodes.push(createBadge(`注意: ${w}`, "warn"));
+              });
+              warnEl.replaceChildren(...nodes);
+            } else {
+              warnEl.replaceChildren(createBadge(_t("dash.outfits.noLicWarn"), "ok"));
+            }
+          }
           const msg = _t("dash.outfits.creditsDone", { name: c.outfitName, count: c.itemCount });
           out.textContent = msg;
           showToast(msg, "ok");
@@ -2059,7 +2847,7 @@ async function loadOutfits() {
       });
     });
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="3" class="muted">${esc(_t("dash.common.loadError", { error: e.message }))}</td></tr>`;
+    tbody.replaceChildren(createEmptyRow(3, _t("dash.common.loadError", { error: e.message })));
   }
 }
 
@@ -2081,34 +2869,40 @@ async function loadUpdates() {
     const res = await api("/api/updates");
     const items = res.items || [];
     if (!items.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="muted">${esc(_t("dash.updates.empty"))}</td></tr>`;
+      tbody.replaceChildren(createEmptyRow(5, _t("dash.updates.empty")));
       return;
     }
-    tbody.innerHTML = items
-      .map((u) => {
+    tbody.replaceChildren(
+      ...items.map((u) => {
         const badge = u.has_update
-          ? `<span class="badge danger">${esc(_t("dash.updates.hasUpdate"))}</span>`
-          : `<span class="badge ok">${esc(_t("dash.updates.latest"))}</span>`;
-        const url = `https://booth.pm/ja/items/${u.booth_item_id}`;
-        return `
-          <tr>
-            <td>${badge}</td>
-            <td>
-              <strong>${esc(u.asset_name || u.last_title)}</strong>
-              <div class="muted"><a href="${esc(url)}" target="_blank">BOOTH #${esc(u.booth_item_id)}</a></div>
-            </td>
-            <td>
-              ${esc(u.update_reason || "")}
-              ${u.last_price ? `<div class="muted">${esc(_t("dash.updates.price", { price: u.last_price }))}</div>` : ""}
-            </td>
-            <td class="muted">${esc((u.last_checked_at || "").slice(0, 19).replace("T", " "))}</td>
-            <td>
-              ${u.has_update ? `<button class="secondary btn-update-dismiss" data-bid="${esc(u.booth_item_id)}">${esc(_t("dash.updates.dismissBtn"))}</button>` : '<span class="muted">-</span>'}
-            </td>
-          </tr>
-        `;
+          ? createBadge(_t("dash.updates.hasUpdate"), "danger")
+          : createBadge(_t("dash.updates.latest"), "ok");
+        const url = safeHttpUrl(`https://booth.pm/ja/items/${encodeURIComponent(String(u.booth_item_id ?? ""))}`);
+        const boothNode = url
+          ? domEl("a", { href: url, target: "_blank", rel: "noopener noreferrer", text: `BOOTH #${u.booth_item_id}` })
+          : `BOOTH #${u.booth_item_id}`;
+        return domEl(
+          "tr",
+          {},
+          domEl("td", {}, badge),
+          domEl("td", {}, domEl("strong", { text: u.asset_name || u.last_title }), domEl("div", { className: "muted" }, boothNode)),
+          domEl(
+            "td",
+            {},
+            String(u.update_reason || ""),
+            u.last_price ? domEl("div", { className: "muted", text: _t("dash.updates.price", { price: u.last_price }) }) : null
+          ),
+          domEl("td", { className: "muted", text: (u.last_checked_at || "").slice(0, 19).replace("T", " ") }),
+          domEl(
+            "td",
+            {},
+            u.has_update
+              ? domEl("button", { className: "secondary btn-update-dismiss", dataset: { bid: u.booth_item_id }, text: _t("dash.updates.dismissBtn") })
+              : domEl("span", { className: "muted", text: "-" })
+          )
+        );
       })
-      .join("");
+    );
 
     tbody.querySelectorAll(".btn-update-dismiss").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -2118,7 +2912,7 @@ async function loadUpdates() {
       });
     });
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">${esc(_t("dash.common.loadError", { error: e.message }))}</td></tr>`;
+    tbody.replaceChildren(createEmptyRow(5, _t("dash.common.loadError", { error: e.message })));
   }
 }
 
@@ -2163,6 +2957,7 @@ async function reloadAll() {
   await loadOutfits();
 }
 
+restoreUrlState();
 reloadAll();
 
 
@@ -2183,14 +2978,14 @@ function applyDashboardAccent(mode, buttons = document.querySelectorAll("button"
     document.head.appendChild(el);
   }
   const css = effective === "pink"
-    ? `:root { --accent: #e11d48 !important; --accent-hover: #be123c !important; --primary: #e11d48 !important; }`
-    : `:root { --accent: #0ea5e9 !important; --accent-hover: #0284c7 !important; --primary: #0ea5e9 !important; }
-       .tab-btn.active, .btn-primary, .btn-accent, .btn-pink, .btn-booth, button.active {
-         background: #0ea5e9 !important; border-color: #0ea5e9 !important; color: #fff !important;
-       }`;
+    ? `:root { --accent: #e11d48 !important; --accent-hover: #be123c !important; --accent-soft: rgba(225, 29, 72, 0.12) !important; --accent-soft-text: #be123c !important; --primary: #e11d48 !important; }
+       :root[data-theme="dark"], :root[data-theme="amoled"], :root[data-theme="discord"], :root[data-theme="sakura_dark"], :root[data-theme="cyber"] { --accent-soft: rgba(244, 63, 94, 0.2) !important; --accent-soft-text: #fda4af !important; }`
+    : `:root { --accent: #0ea5e9 !important; --accent-hover: #0284c7 !important; --accent-soft: #e0f2fe !important; --accent-soft-text: #0369a1 !important; --primary: #0ea5e9 !important; }
+       :root[data-theme="dark"], :root[data-theme="amoled"], :root[data-theme="discord"], :root[data-theme="sakura_dark"], :root[data-theme="cyber"] { --accent-soft: rgba(14, 165, 233, 0.2) !important; --accent-soft-text: #7dd3fc !important; }`;
 
   if (el.textContent !== css) el.textContent = css;
   buttons.forEach((btn) => {
+    if (btn.classList.contains("tab") || btn.classList.contains("group-tab") || btn.classList.contains("ghost") || btn.classList.contains("secondary")) return;
     if (btn.dataset.kapOrigBg === undefined) {
       const bg = getComputedStyle(btn).backgroundColor;
       const m = bg.match(/\d+/g);
@@ -2222,11 +3017,11 @@ function injectKapBackupButtons(buttons) {
   if (createBtn && !document.getElementById("kap-prune-backups-btn")) {
     createBtn.dataset.kapRole = "create-backup";
     const pruneBtn = document.createElement("button");
+    pruneBtn.type = "button";
     pruneBtn.id = "kap-prune-backups-btn";
+    pruneBtn.className = "secondary";
     pruneBtn.setAttribute("data-i18n", "dash.backup.pruneBtn");
     pruneBtn.textContent = _t("dash.backup.pruneBtn");
-    pruneBtn.style.cssText =
-      "margin-left:8px;padding:6px 12px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;font-size:12px;font-weight:600;cursor:pointer;";
     pruneBtn.onclick = async () => {
       if (!confirm(_t("dash.backup.pruneConfirm"))) return;
       try {
@@ -2253,11 +3048,11 @@ function injectKapBackupButtons(buttons) {
     const bid = tr && tr.cells && tr.cells[0] ? tr.cells[0].textContent.trim() : "";
     if (!bid) return;
     const delBtn = document.createElement("button");
-    delBtn.className = "kap-del-backup-btn";
+    delBtn.type = "button";
+    delBtn.className = "secondary kap-del-backup-btn";
+    delBtn.style.marginLeft = "6px";
     delBtn.setAttribute("data-i18n", "dash.backup.deleteBtn");
     delBtn.textContent = _t("dash.backup.deleteBtn");
-    delBtn.style.cssText =
-      "margin-left:6px;padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-size:12px;cursor:pointer;";
     delBtn.onclick = async () => {
       if (!confirm(_t("dash.backup.deleteConfirm", { id: bid }))) return;
       try {
@@ -2279,6 +3074,7 @@ function injectKapBackupButtons(buttons) {
 
 if (_i18n && typeof _i18n.onChange === "function") {
   _i18n.onChange(() => {
+    populateAvatarSelects();
     renderAssetsTable();
     renderBoothCrawlTable();
     refreshOutfitPickers();

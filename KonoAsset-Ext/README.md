@@ -24,8 +24,12 @@ Windows の通常利用では `Start_Windows.bat` をダブルクリックして
 cd KonoAsset-Ext
 .\KonoAsset-Bridge.exe --config plugin_data\config.json --open
 ```
-開発時に `KonoAsset-Bridge.exe` が無く `backend/server.py` がある場合のみ、Python 3（`python -m backend.server --config plugin_data/config.json`）へフォールバックします。
+`KonoAsset-Bridge.exe` が見つからない場合、`Start_Windows.bat` および `Start_Windows_Test.bat` はフェイルクローズでエラー終了します（旧 Python バックエンドへの自動フォールバックはありません）。
 起動後、ブラウザで `http://127.0.0.1:18321/` を開くか、Chrome / Edge の拡張機能ページ（デベロッパーモード）から `extension/` フォルダを読み込んでください。
+
+## バイナリのビルド・同期方針
+- `KonoAsset-Ext/KonoAsset-Bridge.exe` およびリポジトリルートの `KonoAsset+Plus.exe` は `.gitignore` により Git 追跡対象外としています。
+- Rust ソース変更後に `KonoAsset-Bridge.exe` を最新化する際は、`powershell -File KonoAsset-Ext\rust-bridge\sync_bridge.ps1` を実行してリリースビルド・配置・SHA-256 照合を行ってください（`KonoAsset-Ext/backend/` は配布バンドルには含めず、互換テスト・照合テスト用の参照実装としてのみ維持しています）。
 
 ## 自動テストの実行
 公式テストデータ（`sample1`）を一時ディレクトリへコピーして検証するため、元データは一切変更しません。

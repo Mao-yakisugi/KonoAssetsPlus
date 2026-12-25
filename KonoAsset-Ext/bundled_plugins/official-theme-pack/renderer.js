@@ -5,6 +5,24 @@
   const STATE_KEY = "theme_studio_v2";
   const BG_SLOT = "bg_media";
   const FONT_SLOT = "custom_font";
+  const OTP_I18N = {
+    overlayColor: {
+      ja: "オーバーレイ色",
+      en: "Overlay color",
+      ko: "오버레이 색상",
+      "zh-CN": "叠加层颜色",
+      "zh-TW": "疊加層顏色",
+    },
+  };
+  function otpText(key) {
+    let lang = "ja";
+    try {
+      lang = (api.i18n && typeof api.i18n.getLang === "function" && api.i18n.getLang()) || "ja";
+    } catch {}
+    const dict = OTP_I18N[key];
+    if (!dict) return key;
+    return dict[lang] || dict.ja;
+  }
 
   const COLOR_PRESETS = [
     { id: "reset", label: "本体既定", accent: "", border: "", text: "" },
@@ -510,7 +528,14 @@
 
         const ovColorLabel = document.createElement("label");
         ovColorLabel.className = "otp-color-item";
-        ovColorLabel.innerHTML = "<span>オーバーレイ色</span>";
+        const ovColorText = document.createElement("span");
+        ovColorText.textContent = otpText("overlayColor");
+        ovColorLabel.appendChild(ovColorText);
+        if (api.i18n && typeof api.i18n.onLangChange === "function") {
+          api.i18n.onLangChange(() => {
+            ovColorText.textContent = otpText("overlayColor");
+          });
+        }
         const ovPicker = document.createElement("input");
         ovPicker.type = "color";
         ovPicker.value = state.bgOverlayColor || "#000000";

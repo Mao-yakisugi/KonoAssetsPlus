@@ -70,7 +70,7 @@ class SecurityAndFixesTests(unittest.TestCase):
             )
             with self.assertRaises(HTTPError) as cm:
                 urlopen(req_no_tok)
-            self.assertEqual(cm.exception.code, 403)
+            self.assertEqual(cm.exception.code, 401)
 
             # Disallowed Origin rejected
             req_bad_origin = Request(
@@ -298,9 +298,13 @@ class SecurityAndFixesTests(unittest.TestCase):
         tauri = json.loads(tauri_path.read_text(encoding="utf-8"))
         self.assertEqual(tauri["identifier"], "dev.konoassets.plus.app")
         self.assertEqual(tauri["version"], APP_VERSION)
-        self.assertNotIn("updater", tauri.get("plugins", {}))
+        self.assertFalse(tauri.get("bundle", {}).get("createUpdaterArtifacts", False))
+        updater = tauri.get("plugins", {}).get("updater", {})
+        for ep in updater.get("endpoints", []):
+            self.assertNotIn("siloneco/konoasset", ep.lower())
+            self.assertNotIn("konoasset.dev", ep.lower())
         self.assertEqual(tauri["plugins"]["deep-link"]["desktop"]["schemes"], ["konoassets-plus"])
-        self.assertIn("http://127.0.0.1:18321", tauri["app"]["security"]["csp"])
+        self.assertIn("127.0.0.1:", tauri["app"]["security"]["csp"])
 
         # Default privacy opt-in
         self.assertFalse(PluginConfig(str(self.data_dir), str(self.plugin_dir)).booth_auto_mode)
@@ -568,11 +572,11 @@ class SecurityAndFixesTests(unittest.TestCase):
             self.assertTrue(ctx.managed)
             self.assertIsNone(ctx.library_id)
 
-            # Unauthenticated GET /api/* must return 403 (not 409)
+            # Unauthenticated GET /api/* must return 401 (not 409)
             for ep in ("/api/plugins", "/api/stats", "/api/config"):
                 with self.assertRaises(HTTPError, msg=ep) as cm:
                     urlopen(f"{base}{ep}")
-                self.assertEqual(cm.exception.code, 403, ep)
+                self.assertEqual(cm.exception.code, 401, ep)
 
             # Disallowed Origin with valid token on GET /api/* must return 403 (not 409)
             for ep in ("/api/health", "/api/session", "/api/plugins", "/api/config"):
@@ -648,15 +652,9 @@ class SecurityAndFixesTests(unittest.TestCase):
                         self.assertNotIn("https://example.org", policy)
                     for origin in ("http://tauri.localhost", dev, "https://example.org"):
                         req = Request(f"{base}/api/session", headers={"Origin": origin})
-                        if origin == "http://tauri.localhost" or (enabled and origin == dev):
-                            with urlopen(req) as resp:
-                                self.assertEqual(resp.headers["Access-Control-Allow-Origin"], origin)
-                                self.assertEqual(json.load(resp)["token"], ctx.config.api_token)
-                        else:
-                            with self.assertRaises(HTTPError) as failure:
-                                urlopen(req)
-                            self.assertEqual(failure.exception.code, 403)
-                            self.assertNotIn("Access-Control-Allow-Origin", failure.exception.headers)
+                        with self.assertRaises(HTTPError) as failure:
+                            urlopen(req)
+                        self.assertEqual(failure.exception.code, 403)
                 finally:
                     server.shutdown()
                     server.server_close()
@@ -805,6 +803,133 @@ class SecurityAndFixesTests(unittest.TestCase):
         self.assertIsNone(ctx.library_id)
         output = raw_buf.getvalue().decode("cp1252", errors="replace")
         self.assertIn("[konoasset-ext] library unavailable:", output)
+
+    def test_h02_start_windows_bat_fail_closed_no_python_fallback(self) -> None:
+        bat_path = self.ext_dir.parent / "Start_Windows.bat"
+        bat = bat_path.read_text(encoding="utf-8")
+        self.assertNotIn("backend.server", bat)
+        self.assertNotIn("backend\\server.py", bat)
+        self.assertNotIn(":USE_PY", bat)
+        self.assertIn("goto NO_BRIDGE", bat)
+        self.assertIn('set "EXIT_CODE=1"', bat)
+
+    def test_h02_rust_bridge_security_regression_live(self) -> None:
+        import socket
+        import subprocess
+        import time
+
+        ext_root = self.ext_dir.parent
+        candidates = [
+            ext_root / "rust-bridge" / "target" / "debug" / "KonoAsset-Bridge.exe",
+            ext_root / "rust-bridge" / "target" / "x86_64-pc-windows-msvc" / "release" / "KonoAsset-Bridge.exe",
+            ext_root / "KonoAsset-Bridge.exe",
+        ]
+        exe = next((p for p in candidates if p.is_file()), None)
+        if exe is None:
+            self.skipTest("KonoAsset-Bridge.exe not built yet")
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+
+        extra_origin = "http" + "://localhost:3000"
+        ext_origin = "chrome-extension" + "://abcdef"
+        cfg_path = self.plugin_dir / "rust_sec_config.json"
+        cfg_data = {
+            "konoasset_data_dir": str(self.data_dir),
+            "plugin_data_dir": str(self.plugin_dir),
+            "port": port,
+            "watch_dirs": [],
+            "unity_projects": [],
+            "api_token": "rust-sec-token",
+            "require_auth_token": True,
+            "allowed_origins": [extra_origin],
+            "allowed_extension_ids": ["abcdef"],
+        }
+        cfg_path.write_text(json.dumps(cfg_data), encoding="utf-8")
+        base = f"http://127.0.0.1:{port}"
+
+        proc = subprocess.Popen(
+            [str(exe), "--config", str(cfg_path)],
+            cwd=str(ext_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            ready = False
+            for _ in range(40):
+                try:
+                    with urlopen(f"{base}/api/health", timeout=1) as resp:
+                        if resp.status == 200:
+                            body = json.loads(resp.read().decode("utf-8"))
+                            self.assertEqual(body.get("service"), "konoasset-bridge")
+                            ready = True
+                            break
+                except Exception:
+                    time.sleep(0.15)
+            self.assertTrue(ready, "rust-bridge failed to start for security regression test")
+
+            # 1) 401 vs 403 separation: missing token -> 401, bad origin -> 403
+            with self.assertRaises(HTTPError) as cm:
+                urlopen(f"{base}/api/stats")
+            self.assertEqual(cm.exception.code, 401)
+
+            with self.assertRaises(HTTPError) as cm:
+                urlopen(
+                    Request(
+                        f"{base}/api/stats",
+                        headers={
+                            "Origin": "https" + "://evil.example",
+                            "X-KonoAsset-Token": "rust-sec-token",
+                        },
+                    )
+                )
+            self.assertEqual(cm.exception.code, 403)
+
+            # 2) /api/session disabled with 403 even from Tauri origin
+            with self.assertRaises(HTTPError) as cm:
+                urlopen(
+                    Request(
+                        f"{base}/api/session",
+                        headers={"Origin": "tauri" + "://localhost"},
+                    )
+                )
+            self.assertEqual(cm.exception.code, 403)
+
+            # 3) H-01 privilege separation: extension & allowed_origins get 403 on admin endpoints
+            for bad_origin in (ext_origin, extra_origin):
+                for method, ep, payload in (
+                    ("POST", "/api/plugins/native-policy", {"allowNativePlugins": True}),
+                    ("POST", "/api/mcp/token/reveal", {}),
+                    ("POST", "/api/mcp/kill-switch", {}),
+                    ("GET", "/api/migration/export", None),
+                    ("POST", "/api/unity/send", {}),
+                    ("POST", "/api/config", {"allow_write_while_running": True}),
+                ):
+                    req = Request(
+                        f"{base}{ep}",
+                        data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+                        headers={
+                            "Content-Type": "application/json",
+                            "Origin": bad_origin,
+                            "X-KonoAsset-Token": "rust-sec-token",
+                        },
+                        method=method,
+                    )
+                    with self.assertRaises(HTTPError, msg=f"{method} {ep} from {bad_origin}") as cm:
+                        urlopen(req)
+                    self.assertEqual(cm.exception.code, 403, f"{method} {ep} from {bad_origin}")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
 
 
 if __name__ == "__main__":

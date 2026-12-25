@@ -39,6 +39,32 @@ vm.runInNewContext(fs.readFileSync("extension/i18n.js","utf8"),{window,document,
 })();
 
 // Exercise the isolated API lifecycle with an in-memory message port.
+// Verify fail-closed behavior when location.hash or handshakeToken is missing/mismatched.
+{
+  const badFrame = {};
+  let badBootstrap;
+  badFrame.addEventListener = (type, cb) => { if (type === "message") badBootstrap = cb; };
+  const badParent = {};
+  const badPort = { postMessage() {}, close() {} };
+  const badDom = { currentScript: { nonce: "dummy" }, head: { append() {} }, body: { append() {} }, createElement: () => ({}) };
+  vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js", "utf8"), {
+    window: badFrame, parent: badParent, document: badDom, location: { hash: "" },
+  });
+  badBootstrap({ source: badParent, ports: [badPort], data: { id: "demo", permissions: ["i18n"], lang: "ja", handshakeToken: "" } });
+  assert.equal(badFrame.api, undefined);
+
+  const mismatchFrame = {};
+  let mismatchBootstrap;
+  mismatchFrame.addEventListener = (type, cb) => { if (type === "message") mismatchBootstrap = cb; };
+  vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js", "utf8"), {
+    window: mismatchFrame, parent: badParent, document: badDom, location: { hash: "#expected-token" },
+  });
+  mismatchBootstrap({ source: badParent, ports: [badPort], data: { id: "demo", permissions: ["i18n"], lang: "ja" } });
+  assert.equal(mismatchFrame.api, undefined);
+  mismatchBootstrap({ source: badParent, ports: [badPort], data: { id: "demo", permissions: ["i18n"], lang: "ja", handshakeToken: "wrong-token" } });
+  assert.equal(mismatchFrame.api, undefined);
+}
+
 const frame = {};
 let bootstrap, disposed = false, events = 0;
 frame.addEventListener = (type, cb)=>{ if(type === "message") bootstrap=cb; };
@@ -46,8 +72,9 @@ const parent = {};
 const messages=[];
 const port={ postMessage:data=>messages.push(data),close:()=>{} };
 const dom = {currentScript:{nonce:"dummy"},head:{append(){}},body:{append(){}},createElement:()=>({})};
-vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js","utf8"),{window:frame,parent,document:dom});
-bootstrap({source:parent,ports:[port],data:{id:"demo",permissions:["i18n"],lang:"ja"}});
+const handshakeToken = "test-handshake-token";
+vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js","utf8"),{window:frame,parent,document:dom,location:{hash:`#${handshakeToken}`}});
+bootstrap({source:parent,ports:[port],data:{id:"demo",permissions:["i18n"],lang:"ja",handshakeToken}});
 assert.throws(()=>frame.api.assets.list(), /Permission denied/);
 assert.throws(()=>frame.api.storage.set("test",1), /Permission denied/);
 const off=frame.api.i18n.onLangChange(()=>events++);
