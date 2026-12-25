@@ -42,7 +42,7 @@ pub(crate) fn save_rules(plugin: &Path, rules: &[Value]) -> Result<Vec<Value>> {
             continue;
         }
         let group = match string(&rule["group"]) {
-            "" => cat.split('・').next().unwrap(),
+            "" => cat.split('・').next().unwrap_or(cat),
             g => g.trim(),
         };
         let exts: Vec<_> = clean(&rule["extensions"])

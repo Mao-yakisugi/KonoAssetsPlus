@@ -176,7 +176,11 @@ pub(super) fn scan(ctx: &Context, body: &Value) -> Result<Value> {
             });
             continue;
         }
-        scanned.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        scanned.push(
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
         let db = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;",

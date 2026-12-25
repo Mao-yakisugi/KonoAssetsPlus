@@ -70,7 +70,9 @@ fn row_value(row: &Row<'_>) -> rusqlite::Result<Value> {
 
 fn extra_row(row: &Row<'_>) -> rusqlite::Result<Value> {
     let mut v = row_value(row)?;
-    let obj = v.as_object_mut().unwrap();
+    let Some(obj) = v.as_object_mut() else {
+        return Err(rusqlite::Error::InvalidQuery);
+    };
     let raw_tags = obj
         .get("avatar_compat_tags")
         .map(string)
@@ -174,7 +176,9 @@ pub(super) fn empty_extra() -> Value {
 }
 
 fn parse_price(raw: &Value) -> (Value, Value) {
-    static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d[\d,]*(?:\.\d+)?").unwrap());
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\d[\d,]*(?:\.\d+)?").expect("valid NUMBER regex literal")
+    });
     let mut currency = Value::Null;
     let value = if raw.is_number() {
         raw.as_f64()
@@ -310,7 +314,7 @@ pub(crate) fn upsert_extra(db: &Connection, aid: &str, patch: &Value) -> Result<
         string(&extra["material_count"]),string(&extra["spec_notes"]),meta_json,adult,sensitive,crate::now()],extra_row)?)
 }
 
-pub(super) fn validate_license(raw: &Value) -> Result<(Value, Vec<String>)> {
+pub(crate) fn validate_license(raw: &Value) -> Result<(Value, Vec<String>)> {
     let mut tags = vec![];
     let mut license = json!({});
     for (key, label) in [
@@ -339,6 +343,225 @@ pub(super) fn validate_license(raw: &Value) -> Result<(Value, Vec<String>)> {
         license[key] = json!(raw.get(key).map(text).unwrap_or_default().trim());
     }
     Ok((license, tags))
+}
+
+fn has_license_signal(lic: &Value) -> bool {
+    !string(&lic["license_url"]).trim().is_empty()
+        || !string(&lic["notes"]).trim().is_empty()
+        || lic["allow_modify"].as_str().unwrap_or("unknown") != "unknown"
+        || lic["allow_redistribute"].as_str().unwrap_or("unknown") != "unknown"
+        || lic["allow_commercial"].as_str().unwrap_or("unknown") != "unknown"
+        || lic["require_credit"].as_str().unwrap_or("unknown") != "unknown"
+}
+
+fn trim_trailing_url_punct(url: &str) -> &str {
+    url.trim().trim_end_matches(|c: char| {
+        matches!(
+            c,
+            ')' | '）'
+                | ']'
+                | '］'
+                | '}'
+                | '｝'
+                | '>'
+                | '＞'
+                | '.'
+                | ','
+                | '。'
+                | '、'
+                | '！'
+                | '!'
+                | '？'
+                | '?'
+                | ';'
+                | '；'
+                | ':'
+                | '：'
+                | '\''
+                | '"'
+                | '」'
+                | '』'
+                | '】'
+                | '〉'
+                | '》'
+        )
+    })
+}
+
+fn normalize_for_license_match(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '\u{3000}' => ' ',
+            'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '０'..='９' => {
+                char::from_u32(c as u32 - 0xFEE0).unwrap_or(c)
+            }
+            '（' => '(',
+            '）' => ')',
+            '：' => ':',
+            _ => c,
+        })
+        .collect()
+}
+
+fn mask_modify_false_positives(src: &str) -> String {
+    static RE_MASK_1: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)改変(?:後|済|済み|データ|版|した(?:もの|データ|ファイル|アセット|モデル)?|して|時)?(?:データ|版|ファイル|アセット|モデル)?(?:の|を)?(?:再配布|二次配布|再頒布)").expect("valid RE_MASK_1 regex")
+    });
+    static RE_MASK_2: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:再配布|二次配布|再頒布).{0,4}改変").expect("valid RE_MASK_2 regex")
+    });
+    static RE_MASK_EN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:redistribution\s+of\s+modified|redistributing\s+modified|re-?distribute\s+modified)").expect("valid RE_MASK_EN regex")
+    });
+    static RE_MASK_R18: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:R-?18|成人向け|センシティブ|NSFW)(?:向け|用)?(?:の)?(?:改変|modification|modify).{0,6}(?:禁止|NG|不可|お断り|prohibited|not\s+allowed)").expect("valid RE_MASK_R18 regex")
+    });
+
+    let s = RE_MASK_1.replace_all(src, "[MASK_MOD_REDIST]");
+    let s = RE_MASK_2.replace_all(&s, "[MASK_MOD_REDIST]");
+    let s = RE_MASK_EN.replace_all(&s, "[MASK_MOD_REDIST]");
+    RE_MASK_R18.replace_all(&s, "[MASK_MOD_R18]").into_owned()
+}
+
+pub(crate) fn extract_license_from_text(src: &str) -> Option<Value> {
+    static RE_URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)https?://[^\s<>"')）\]］}｝>＞。、，,]+"#).expect("valid RE_URL regex")
+    });
+    static RE_VN3_URL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)vn3\.org|uvn3").expect("valid RE_VN3_URL regex"));
+    static RE_TERMS_URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)license|terms|kiyaku|tos|rule|agreement").expect("valid RE_TERMS_URL regex")
+    });
+    static RE_VN3_TXT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\bVN3\b|VN3ライセンス").expect("valid RE_VN3_TXT regex")
+    });
+    static RE_MOD_COND: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)改変.{0,6}(?:条件付|条件|要相談|相談|要連絡|一部可|一部|応相談|制限)|一部改変|modification.{0,12}(?:conditional|ask|contact)").expect("valid RE_MOD_COND regex")
+    });
+    static RE_MOD_NORMAL_OK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)通常改変.{0,4}(?:OK|可|可能|許可|自由)").expect("valid RE_MOD_NORMAL_OK regex")
+    });
+    static RE_MOD_NG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)改変.{0,4}(?:禁止|NG|不可|お断り)|no\s+modif|modifications?\s+(?:not\s+allowed|prohibited|forbidden)|do\s+not\s+modify").expect("valid RE_MOD_NG regex")
+    });
+    static RE_MOD_OK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)改変.{0,4}(?:OK|可|可能|自由|歓迎|許可)|modifications?\s*(?:ok|allowed|permitted)|modifiable").expect("valid RE_MOD_OK regex")
+    });
+    static RE_REDIST_COND: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:再配布|二次配布|再頒布).{0,6}(?:条件付|条件|要相談|相談|要連絡|応相談|一部|限定|許可を得)|redistribution.{0,12}(?:conditional|ask|contact)").expect("valid RE_REDIST_COND regex")
+    });
+    static RE_REDIST_NG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:再配布|二次配布|再頒布|無断転載).{0,6}(?:禁止|NG|不可|お断り)|no\s+redistribut|redistribution\s+(?:not\s+allowed|prohibited|forbidden)|do\s+not\s+redistribute").expect("valid RE_REDIST_NG regex")
+    });
+    static RE_REDIST_OK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:再配布|二次配布|再頒布).{0,4}(?:OK|可|可能|自由|許可)|redistribution\s*(?:ok|allowed|permitted)").expect("valid RE_REDIST_OK regex")
+    });
+    static RE_COMM_COND_EXC: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)商用(?:利用)?.{0,10}(?:不可|禁止|NG).{0,6}(?:\(|,|、|但し|ただし|※).{0,24}(?:個人|VTuber|配信|収益化|動画).{0,12}(?:OK|可|可能|許可)").expect("valid RE_COMM_COND_EXC regex")
+    });
+    static RE_COMM_COND: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)商用(?:利用)?[はの]?(?:条件付|条件|要相談|相談|要連絡|応相談|個人.{0,4}可|一部)|個人(?:利用|の?収益化|VTuber)?.{0,8}(?:のみ|限定).{0,6}(?:OK|可|可能)|commercial.{0,12}(?:conditional|ask|contact|personal\s+streaming\s+ok)").expect("valid RE_COMM_COND regex")
+    });
+    static RE_COMM_NG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)商用(?:利用)?.{0,4}(?:禁止|NG|不可|お断り)|非商用|non-?commercial|no\s+commercial|commercial\s+use\s+(?:not\s+allowed|prohibited|forbidden)").expect("valid RE_COMM_NG regex")
+    });
+    static RE_COMM_OK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)商用(?:利用)?.{0,4}(?:OK|可|可能|自由|許可)|commercial(?:\s+use)?\s*(?:ok|allowed|permitted)").expect("valid RE_COMM_OK regex")
+    });
+    static RE_CRED_NONE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)クレジット(?:表記)?(?:は|も)?.{0,4}(?:不要|なし|無し|いりません)|no\s+credit|credit\s+(?:is\s+)?not\s+required").expect("valid RE_CRED_NONE regex")
+    });
+    static RE_CRED_OPT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)クレジット(?:表記)?(?:は|も)?.{0,4}(?:任意|お好みで)|credit\s*(?:is\s+)?optional").expect("valid RE_CRED_OPT regex")
+    });
+    static RE_CRED_REQ: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)クレジット(?:表記)?(?:は|も)?.{0,4}(?:必須|必要|明記|お願い)|credit\s*(?:is\s+)?required|must\s+credit|attribution\s+required").expect("valid RE_CRED_REQ regex")
+    });
+
+    let norm = normalize_for_license_match(src);
+    let norm = norm.trim();
+    if norm.is_empty() {
+        return None;
+    }
+    let urls: Vec<&str> = RE_URL
+        .find_iter(norm)
+        .map(|m| trim_trailing_url_punct(m.as_str()))
+        .filter(|u| !u.is_empty())
+        .collect();
+    let vn3_url = urls.iter().copied().find(|u| RE_VN3_URL.is_match(u));
+    let terms_url = vn3_url
+        .or_else(|| urls.iter().copied().find(|u| RE_TERMS_URL.is_match(u)))
+        .unwrap_or("");
+    let license_url: String = terms_url.chars().take(500).collect();
+
+    let m_text = mask_modify_false_positives(norm);
+    let allow_modify = if RE_MOD_COND.is_match(&m_text) {
+        "conditional"
+    } else if RE_MOD_NORMAL_OK.is_match(&m_text) {
+        "ok"
+    } else if RE_MOD_NG.is_match(&m_text) {
+        "ng"
+    } else if RE_MOD_OK.is_match(&m_text) {
+        "ok"
+    } else {
+        "unknown"
+    };
+    let allow_redistribute = if RE_REDIST_COND.is_match(norm) {
+        "conditional"
+    } else if RE_REDIST_NG.is_match(norm) {
+        "ng"
+    } else if RE_REDIST_OK.is_match(norm) {
+        "ok"
+    } else {
+        "unknown"
+    };
+    let allow_commercial = if RE_COMM_COND_EXC.is_match(norm) || RE_COMM_COND.is_match(norm) {
+        "conditional"
+    } else if RE_COMM_NG.is_match(norm) {
+        "ng"
+    } else if RE_COMM_OK.is_match(norm) {
+        "ok"
+    } else {
+        "unknown"
+    };
+    let require_credit = if RE_CRED_NONE.is_match(norm) {
+        "not_required"
+    } else if RE_CRED_OPT.is_match(norm) {
+        "optional"
+    } else if RE_CRED_REQ.is_match(norm) {
+        "required"
+    } else {
+        "unknown"
+    };
+
+    let is_vn3 = vn3_url.is_some() || RE_VN3_TXT.is_match(norm);
+    let mut lic = json!({
+        "allow_modify": allow_modify,
+        "allow_redistribute": allow_redistribute,
+        "allow_commercial": allow_commercial,
+        "require_credit": require_credit,
+        "license_url": license_url,
+        "notes": "",
+    });
+    if !has_license_signal(&lic) && !is_vn3 {
+        return None;
+    }
+    lic["notes"] = json!(if is_vn3 {
+        "VN3ライセンス (BOOTH自動取得)"
+    } else {
+        "BOOTH自動取得"
+    });
+    Some(lic)
+}
+
+pub(crate) fn normalize_license_candidate(raw: &Value, description: &str) -> Option<Value> {
+    if raw.is_object()
+        && let Ok((clean, _)) = validate_license(raw)
+        && has_license_signal(&clean)
+    {
+        return Some(clean);
+    }
+    extract_license_from_text(description)
 }
 
 pub(crate) fn upsert_license(db: &Connection, aid: &str, license: &Value) -> Result<Value> {
@@ -372,5 +595,42 @@ mod tests {
         assert_eq!(parse_price(&json!("free")), (json!(0), json!("JPY")));
         assert!(validate_license(&json!({"allow_modify":"no"})).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn booth_license_extraction_and_false_positive_guards() {
+        let lic = extract_license_from_text(
+            "利用規約（VN3ライセンス: https://vn3.org/terms。）改変OK / 再配布NG / 商用利用可 / クレジット表記不要",
+        )
+        .unwrap();
+        assert_eq!(lic["allow_modify"], "ok");
+        assert_eq!(lic["allow_redistribute"], "ng");
+        assert_eq!(lic["allow_commercial"], "ok");
+        assert_eq!(lic["require_credit"], "not_required");
+        assert_eq!(lic["license_url"], "https://vn3.org/terms");
+        assert!(lic["notes"].as_str().unwrap().contains("VN3"));
+
+        let fp = extract_license_from_text("改変後の再配布禁止です。").unwrap();
+        assert_eq!(fp["allow_modify"], "unknown");
+        assert_eq!(fp["allow_redistribute"], "ng");
+
+        let r18 = extract_license_from_text("R-18改変禁止・通常改変OK・二次配布禁止").unwrap();
+        assert_eq!(r18["allow_modify"], "ok");
+        assert_eq!(r18["allow_redistribute"], "ng");
+
+        let comm =
+            extract_license_from_text("商用利用不可（個人VTuberの収益化配信はOK）").unwrap();
+        assert_eq!(comm["allow_commercial"], "conditional");
+
+        let en = extract_license_from_text(
+            "Modification OK, No redistribution, Non-commercial, Credit required.",
+        )
+        .unwrap();
+        assert_eq!(en["allow_modify"], "ok");
+        assert_eq!(en["allow_redistribute"], "ng");
+        assert_eq!(en["allow_commercial"], "ng");
+        assert_eq!(en["require_credit"], "required");
+
+        assert!(extract_license_from_text("かわいい春服セットです。よろしくお願いします！").is_none());
     }
 }

@@ -176,6 +176,7 @@ pub(crate) fn initialize(tx: &rusqlite::Transaction<'_>) -> Result<()> {
             ("source", "TEXT NOT NULL DEFAULT 'manual'"),
             ("booth_tags", "TEXT DEFAULT '[]'"),
             ("is_adult", "INTEGER NOT NULL DEFAULT 0"),
+            ("license_json", "TEXT DEFAULT ''"),
         ],
     )?;
     add_columns(

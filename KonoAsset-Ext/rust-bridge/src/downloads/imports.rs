@@ -135,8 +135,9 @@ impl Drop for Pending<'_> {
 }
 
 pub(super) fn auto_link(ctx: &Context, body: &Value) -> Result<(u16, Value)> {
-    static ITEM: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"/items/([0-9]+)").unwrap());
+    static ITEM: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"/items/([0-9]+)").expect("valid BOOTH item regex literal")
+    });
     let bad = |error: &str| Ok((400, json!({"ok":false,"error":error})));
     let filename = string(&body["filename"]).trim();
     if filename.is_empty() {
@@ -399,7 +400,7 @@ pub(super) fn import(ctx: &Context, body: &Value) -> Result<(u16, Value)> {
     if let Err(err) = ctx.check_import().and_then(|_| Ok(tx.commit()?)) {
         if count > 0 {
             pending.committed = true;
-            ctx.rollback_raw(kind, &snapshot)?;
+            ctx.rollback_raw(kind, &snapshot, false)?;
             pending.committed = false;
         }
         return Err(err);

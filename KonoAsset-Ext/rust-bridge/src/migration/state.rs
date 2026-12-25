@@ -25,6 +25,107 @@ pub(super) fn confidential(name: &str) -> bool {
     .any(|word| key.contains(word))
 }
 
+fn contains_windows_env_var_path(trimmed: &str) -> bool {
+    let upper = trimmed.to_ascii_uppercase();
+    const KNOWN_ENV_VARS: &[&str] = &[
+        "%USERPROFILE%",
+        "%APPDATA%",
+        "%LOCALAPPDATA%",
+        "%TEMP%",
+        "%TMP%",
+        "%HOMEDRIVE%",
+        "%HOMEPATH%",
+        "%PROGRAMDATA%",
+        "%SYSTEMDRIVE%",
+        "%WINDIR%",
+    ];
+    if KNOWN_ENV_VARS.iter().any(|v| upper.contains(v)) {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let start = i + 1;
+            if let Some(rel_end) = trimmed[start..].find('%') {
+                let end = start + rel_end;
+                let var_name = &trimmed[start..end];
+                let valid_var = !var_name.is_empty()
+                    && var_name
+                        .bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                    && var_name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                if valid_var && matches!(bytes.get(end + 1), Some(b'\\' | b'/')) {
+                    return true;
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn contains_windows_drive_path(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if !prev_ok || !bytes[i].is_ascii_alphabetic() || bytes[i + 1] != b':' {
+            continue;
+        }
+        // 絶対ドライブパス: C:\... または C:/...
+        if matches!(bytes[i + 2], b'\\' | b'/') {
+            return true;
+        }
+        // ドライブ相対パス: C:dir\..., C:sub/file, または単独の D:folder
+        if bytes[i + 2].is_ascii_alphanumeric() || matches!(bytes[i + 2], b'.' | b'_' | b'-') {
+            let rest = &trimmed[i + 2..];
+            if rest.starts_with("//") {
+                continue;
+            }
+            let token = rest
+                .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
+                .next()
+                .unwrap_or_default();
+            if token.contains('\\') || token.contains('/') {
+                return true;
+            }
+            if i == 0
+                && token.len() == rest.len()
+                && token.len() >= 2
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn looks_like_local_path(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("file://")
+        || lower.contains("/mnt/")
+        || lower.contains("/users/")
+        || lower.contains("/home/")
+        || trimmed.contains(r"\\")
+        || contains_windows_env_var_path(trimmed)
+        || contains_windows_drive_path(trimmed)
+}
+
 pub(super) fn redact(value: &mut Value, cfg: &Value) {
     match value {
         Value::Object(m) => {
@@ -46,6 +147,9 @@ pub(super) fn redact(value: &mut Value, cfg: &Value) {
                 {
                     *text = text.replace(secret, "[redacted]");
                 }
+            }
+            if looks_like_local_path(text) {
+                *text = "[local-path-redacted]".to_owned();
             }
         }
         _ => {}
@@ -71,7 +175,7 @@ pub(super) fn config_patch(ctx: &Context, patch: &Value) -> (Value, Vec<&'static
                     words.into()
                 }
             }
-            "watch_extensions" | "allowed_origins" if val.is_array() => Value::Array(
+            "watch_extensions" if val.is_array() => Value::Array(
                 array(val)
                     .iter()
                     .filter_map(|v| v.as_str())
@@ -80,7 +184,29 @@ pub(super) fn config_patch(ctx: &Context, patch: &Value) -> (Value, Vec<&'static
                     .map(Value::from)
                     .collect(),
             ),
-            "ui_theme" | "ui_lang" | "unity_toggle_hotkey" if !s(val).trim().is_empty() => {
+            "ui_lang"
+                if matches!(
+                    s(val).trim(),
+                    "ja" | "en" | "ko" | "zh-CN" | "zh-TW"
+                ) =>
+            {
+                s(val).trim().into()
+            }
+            "ui_theme"
+                if !s(val).trim().is_empty()
+                    && s(val).trim().len() <= 64
+                    && s(val)
+                        .trim()
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) =>
+            {
+                s(val).trim().into()
+            }
+            "unity_toggle_hotkey"
+                if !s(val).trim().is_empty()
+                    && s(val).trim().len() <= 64
+                    && s(val).trim().bytes().all(|b| b.is_ascii_graphic() || b == b' ') =>
+            {
                 s(val).trim().into()
             }
             "r18_import_enabled" if val == true && cfg[key] != true => continue,
@@ -123,11 +249,19 @@ pub(super) fn export_plugins(ctx: &Context) -> Result<Value> {
     load(ctx, true)
 }
 
+const MAX_IMPORT_PLUGINS: usize = 200;
+
 pub(super) fn plugin_patch(
     ctx: &Context,
     incoming: &Value,
     replace: bool,
 ) -> Result<(Value, usize)> {
+    if let Some(obj) = incoming.as_object() {
+        ensure!(
+            obj.len() <= MAX_IMPORT_PLUGINS,
+            "インポートできるプラグイン設定は最大 {MAX_IMPORT_PLUGINS} 件までです"
+        );
+    }
     let mut data = if replace {
         json!({})
     } else {
@@ -147,7 +281,8 @@ pub(super) fn plugin_patch(
         let mut entry = if data[id].is_object() {
             data[id].take()
         } else {
-            json!({"enabled":item["enabled"]==true,"storage":{}})
+            // 未知プラグインの新規取り込み時は既定で無効化（enabled: false）にする。
+            json!({"enabled": false, "storage": {}})
         };
         for (k, v) in storage.as_object().into_iter().flatten() {
             entry["storage"][k] = v.clone();
@@ -216,8 +351,148 @@ mod tests {
     }
     #[test]
     fn excludes_nested_credentials() {
-        let mut data = json!({"a":[{"apiToken":"hidden","keep":1}],"b":"hidden"});
+        let mut data = json!({
+            "a": [{
+                "apiToken": "hidden",
+                "keep": 1,
+                "note": r"C:\Users\alice\secret",
+                "embedded": r"saved at C:\Users\alice\docs\item.zip",
+                "uri": "file:///C:/Users/alice/avatar.unitypackage",
+                "wsl": "/mnt/c/Users/alice/avatar.zip",
+                "url": "https://booth.pm/ja/items/12345"
+            }],
+            "b": "hidden"
+        });
         redact(&mut data, &json!({"api_token":"hidden"}));
-        assert_eq!(data, json!({"a":[{"keep":1}],"b":"[redacted]"}));
+        assert_eq!(
+            data,
+            json!({
+                "a": [{
+                    "keep": 1,
+                    "note": "[local-path-redacted]",
+                    "embedded": "[local-path-redacted]",
+                    "uri": "[local-path-redacted]",
+                    "wsl": "[local-path-redacted]",
+                    "url": "https://booth.pm/ja/items/12345"
+                }],
+                "b": "[redacted]"
+            })
+        );
+    }
+
+    #[test]
+    fn looks_like_local_path_detects_windows_env_and_drive_relative_paths() {
+        for secret_path in [
+            r"%USERPROFILE%\Documents\avatar.unitypackage",
+            r"%APPDATA%\KonoAsset\config.json",
+            r"%LOCALAPPDATA%\Temp\cache.bin",
+            r"%TEMP%\foo",
+            r"%TMP%/bar",
+            r"%CUSTOM_ROOT%\assets\item.zip",
+            r"saved in %USERPROFILE%\Downloads",
+            r"C:dir\sub\file.txt",
+            r"D:sub/file",
+            r"d:folder",
+            r"path=C:rel\item.zip",
+            r"C:\Users\alice\secret.psd",
+            "file:///C:/Users/alice/secret.psd",
+        ] {
+            assert!(
+                looks_like_local_path(secret_path),
+                "expected local path to be detected: {secret_path}"
+            );
+        }
+
+        for safe_text in [
+            "12:30",
+            "http://example.com/a/b",
+            "https://booth.pm/ja/items/12345",
+            "C:",
+            "100% done",
+            "%NOT_A_PATH% hello",
+            "plain text note",
+        ] {
+            assert!(
+                !looks_like_local_path(safe_text),
+                "expected non-path text not to be redacted: {safe_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_patch_ignores_allowed_origins_from_migration() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let data_dir = tmp.path().join("data");
+        let plugin_dir = tmp.path().join("plugin");
+        fs::create_dir_all(&data_dir)?;
+        fs::create_dir_all(&plugin_dir)?;
+        let cfg_path = plugin_dir.join("config.json");
+        let mut initial = config::defaults();
+        initial["konoasset_data_dir"] = json!(data_dir);
+        initial["plugin_data_dir"] = json!(plugin_dir);
+        initial["allowed_origins"] = json!(["http://localhost:3000"]);
+        config::save(&cfg_path, &initial)?;
+        let ctx = Context::open(cfg_path)?;
+        let incoming = json!({
+            "ui_theme": "dark",
+            "allowed_origins": ["https://evil.example"]
+        });
+        let (patched, keys) = config_patch(&ctx, &incoming);
+        assert!(keys.contains(&"ui_theme"));
+        assert!(!keys.contains(&"allowed_origins"));
+        assert_eq!(patched["allowed_origins"], json!(["http://localhost:3000"]));
+        Ok(())
+    }
+
+    #[test]
+    fn plugin_patch_enforces_limit_and_disables_unknown_plugins_by_default() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let data_dir = tmp.path().join("data");
+        let plugin_dir = tmp.path().join("plugin");
+        fs::create_dir_all(&data_dir)?;
+        fs::create_dir_all(&plugin_dir)?;
+        let cfg_path = plugin_dir.join("config.json");
+        let mut initial = config::defaults();
+        initial["konoasset_data_dir"] = json!(data_dir);
+        initial["plugin_data_dir"] = json!(plugin_dir);
+        config::save(&cfg_path, &initial)?;
+        // 既存プラグインを enabled: true で保存しておく
+        fs::create_dir_all(plugin_dir.join("plugins"))?;
+        config::save(
+            &plugin_dir.join("plugins/plugins_state.json"),
+            &json!({"existing-plugin": {"enabled": true, "storage": {"prev": 1}}}),
+        )?;
+        let ctx = Context::open(cfg_path)?;
+
+        // 上限ちょうど (200 件) は成功し、未知プラグインは enabled: false、既存プラグインは enabled: true を維持
+        let mut at_limit = serde_json::Map::new();
+        at_limit.insert(
+            "existing-plugin".to_string(),
+            json!({"enabled": false, "storage": {"next": 2}}),
+        );
+        for i in 1..MAX_IMPORT_PLUGINS {
+            at_limit.insert(
+                format!("unknown-plugin-{i}"),
+                json!({"enabled": true, "storage": {"k": i}}),
+            );
+        }
+        let (merged, count) = plugin_patch(&ctx, &Value::Object(at_limit), false)?;
+        assert_eq!(count, MAX_IMPORT_PLUGINS);
+        assert_eq!(merged["existing-plugin"]["enabled"], true);
+        assert_eq!(merged["existing-plugin"]["storage"]["prev"], 1);
+        assert_eq!(merged["existing-plugin"]["storage"]["next"], 2);
+        assert_eq!(merged["unknown-plugin-1"]["enabled"], false);
+        assert_eq!(merged["unknown-plugin-199"]["enabled"], false);
+
+        // 上限超過 (201 件) はエラーで拒否される
+        let mut over_limit = serde_json::Map::new();
+        for i in 0..=MAX_IMPORT_PLUGINS {
+            over_limit.insert(
+                format!("plugin-{i}"),
+                json!({"enabled": true, "storage": {}}),
+            );
+        }
+        assert!(plugin_patch(&ctx, &Value::Object(over_limit), false).is_err());
+        Ok(())
     }
 }

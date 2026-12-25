@@ -5,11 +5,13 @@ use std::sync::LazyLock;
 
 static BOOTH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?:https?://(?:[a-zA-Z0-9-]+\.)?booth\.pm/(?:[a-z]{2}/)?items/|^\s*)([0-9]{4,12})(?:[/?#\s]|$)"
-).unwrap()
+        r"(?:https?://(?:[a-zA-Z0-9-]+\.)?booth\.pm/(?:[a-z]{2}/)?items/|^\s*)([0-9]{4,12})(?:[/?#\s]|$)",
+    )
+    .expect("static BOOTH item URL regex must be valid")
 });
 static VTYLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https?://shop\.vtyle\.com/(?:[a-z]{2}/)?products/([A-Za-z0-9_-]+)").unwrap()
+    Regex::new(r"https?://shop\.vtyle\.com/(?:[a-z]{2}/)?products/([A-Za-z0-9_-]+)")
+        .expect("static VTYLE product URL regex must be valid")
 });
 
 pub(crate) fn parse_booth(url: &str) -> Option<i64> {
@@ -40,8 +42,10 @@ fn url_parts(raw: &str) -> Option<(&str, &str)> {
     Some((host, &rest[host.len()..]))
 }
 pub(super) fn shop_url(url: &str) -> bool {
-    static PATH: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"/(?:[a-z]{2}/)?items/[0-9]{4,12}(?:[/?#]|$)").unwrap());
+    static PATH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"/(?:[a-z]{2}/)?items/[0-9]{4,12}(?:[/?#]|$)")
+            .expect("static BOOTH shop path regex must be valid")
+    });
     let Some((host, path)) = url_parts(url) else {
         return false;
     };

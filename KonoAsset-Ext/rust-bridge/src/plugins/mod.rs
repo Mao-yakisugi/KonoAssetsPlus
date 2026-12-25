@@ -143,7 +143,10 @@ fn open(ctx: &crate::Context, path: &Path) -> Result<Response> {
 fn scan(dir: &Path, native: &native::Manager, bundled: &Path, allow: bool) -> Result<Value> {
     let mut result = list(dir, allow, Some(bundled)).inspect_err(|_| native.stop_all())?;
     let status = native.reconcile(&result, allow);
-    for item in result["plugins"].as_array_mut().unwrap() {
+    let plugins = result["plugins"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("Invalid plugins array"))?;
+    for item in plugins {
         if item["error"].is_null() {
             item["process"] = status[text(&item["id"])].clone();
         }

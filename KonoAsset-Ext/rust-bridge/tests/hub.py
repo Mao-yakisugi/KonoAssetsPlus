@@ -39,17 +39,46 @@ def run_stdio(port, token):
 
 def run(root, path, api):
     for call in (api.py, api.rs):
-        assert call("/api/mcp/status", headers={})[0] == 403
+        assert call("/api/mcp/status", headers={})[0] == 401
         assert call("/mcp", {}, headers={})[0] == 503
         assert call("/api/v1/assets", headers={})[0] == 503
-        assert call("/api/mcp/audit/clear", {})[1] == {"ok": True, "cleared": 2}
+        cleared = call("/api/mcp/audit/clear", {})[1]
+        if call == api.rs:
+            assert cleared == {"ok": True, "cleared": 2, "trailRecorded": True}
+        else:
+            assert cleared == {"ok": True, "cleared": 2}
+
+    def strip_rust_redaction(doc):
+        # Rust 版は平文トークンをマスクし、監査ログに audit_cleared 証跡を残す。
+        out = dict(doc)
+        for k in ("tokenConfigured", "tokenPreview", "localFullTokenConfigured", "localFullTokenPreview"):
+            out.pop(k, None)
+        out.pop("token", None)
+        out.pop("localFullToken", None)
+        if "clientSnippets" in out:
+            out = dict(out)
+            out["clientSnippets"] = {
+                k: v for k, v in out["clientSnippets"].items()
+                if k not in ("streamableHttp", "stdioBridge", "restCurl", "localFullHttp", "localFullRestCurl")
+            }
+        return out
 
     def compare(route, body=None, headers=None, code=200):
         results = []
         for call, port in ((api.py, api.py_port), (api.rs, api.rs_port)):
             status, data = call(route, body, headers=headers)
             assert status == code, (route, status)
-            results.append(normalize(data, port, call == api.rs))
+            norm = normalize(data, port, call == api.rs)
+            if route in ("/api/mcp/status", "/api/mcp/config") and isinstance(norm, dict):
+                if call == api.rs:
+                    assert "token" not in norm
+                    assert "localFullToken" not in norm
+                norm = strip_rust_redaction(norm)
+            results.append(norm)
+        if route == "/api/mcp/status":
+            for r in results:
+                r.pop("auditStats", None)
+                r.pop("auditLogs", None)
         assert results[0] == results[1], (route, [k for k in results[0] if results[0][k] != results[1].get(k)])
         return results[1]
 
@@ -59,16 +88,22 @@ def run(root, path, api):
     assert spec == status["clientSnippets"]["openapiSpec"]
     assert len(spec["paths"]) == 9
     compare("/api/mcp/config", {"enabled": "yes"}, code=400)
-    compare("/api/mcp/config", {"allowedOrigins": ["https://example.org/bad"]}, code=400)
+    for call in (api.py, api.rs):
+        code, body = call("/api/mcp/config", {"allowedOrigins": ["https://localhost:8443/bad"]})
+        assert code == 400 and body.get("error"), (call, code, body)
+        if call == api.rs:
+            assert "パスやクエリ" in body["error"], body
+    assert api.rs("/api/mcp/config", {"allowedOrigins": ["https://example.org"]})[0] == 400
     compare("/api/mcp/r18", {"mode": "off"})
     compare("/api/mcp/local-token", {"enabled": True}, code=400)
-    cfg = compare("/api/mcp/config", {"enabled": True, "allowedOrigins": ["https://example.org/", "https://example.org"],
+    cfg = compare("/api/mcp/config", {"enabled": True, "restApiEnabled": True,
+                                      "allowedOrigins": ["https://localhost:8443/", "https://localhost:8443"],
                                       "sensitiveKeywords": ["Private", "private", ""]})
-    assert cfg["restApiEnabled"] and cfg["allowedOrigins"] == ["https://example.org"]
-    token = cfg["token"]
+    assert cfg["restApiEnabled"] and cfg["allowedOrigins"] == ["https://localhost:8443"]
+    token = api.rs("/api/mcp/token/reveal", {})[1]["token"]
     auth = {"Authorization": "Bearer " + token}
     compare("/api/v1/status", headers={**auth, "Origin": "https://untrusted.invalid"}, code=403)
-    compare("/api/v1/status", headers={**auth, "Origin": "https://example.org"})
+    compare("/api/v1/status", headers={**auth, "Origin": "https://localhost:8443"})
     compare("/api/v1/status", headers={"X-KonoAsset-Token": "fixture"}, code=401)
     compare("/api/v1/status", headers={"Authorization": "Bearer bad"}, code=401)
     assert compare("/api/v1/status", headers=auth)["tokenScope"] == "standard"
@@ -78,20 +113,44 @@ def run(root, path, api):
         assert all(token not in json.dumps(item) for item in logs)
     if os.name == "nt":
         run_stdio(api.rs_port, token)
+    from paired import write_signed_approval_ticket
     for call in (api.py, api.rs):
-        assert call("/api/mcp/local-token", {"enabled": True, "acknowledgedWarning": True})[0] == 200
+        body = {"enabled": True, "acknowledgedWarning": True}
+        if call == api.rs:
+            assert call("/api/mcp/local-token", body)[0] == 400
+            ticket = "hub-test-approval-ticket"
+            write_signed_approval_ticket(api.rs_root / "plugin", ticket)
+            body["approvalToken"] = ticket
+        assert call("/api/mcp/local-token", body)[0] == 200
         local = {"Authorization": "Bearer private-full"}
         assert call("/api/v1/status", headers=local)[1]["tokenScope"] == "local_full"
         if call == api.rs:
             assert call("/api/v1/status", headers=local)[1]["allowSensitive"] is False
         assert call("/api/mcp/local-token", {"rotate": True})[0] == 200
         assert call("/api/v1/status", headers=local)[0] == 401
-        new = call("/api/mcp/token/rotate", {})[1]["token"]
+        rotated = call("/api/mcp/token/rotate", {})
+        assert rotated[0] == 200
+        if call == api.rs:
+            assert "token" not in rotated[1]
+            revealed = call("/api/mcp/token/reveal", {})
+            assert revealed[0] == 200
+            new = revealed[1]["token"]
+        else:
+            new = rotated[1]["token"]
         assert new != token and len(new) == 32
         assert call("/api/v1/status", headers=auth)[0] == 401
         assert call("/api/v1/status", headers={"Authorization": "Bearer " + new})[0] == 200
         public = json.dumps(call("/api/config")[1])
         assert new not in public and "private-full" not in public
-    compare("/api/mcp/kill-switch", {"rotateTokens": True})
+    py_ks = api.py("/api/mcp/kill-switch", {"rotateTokens": True})[1]
+    rs_ks = api.rs("/api/mcp/kill-switch", {"rotateTokens": True})[1]
+    assert (
+        rs_ks.pop("allowedOrigins") == []
+        and rs_ks.pop("allowedExtensionIds") == []
+        and rs_ks.pop("trustedNativeReadonlyTools") == []
+        and rs_ks.pop("rotatedApiToken") is True
+        and rs_ks.pop("requireAuthToken") is True
+    )
+    assert py_ks == rs_ks, (py_ks, rs_ks)
     compare("/api/v1/status", headers=auth, code=503)
     compare("/mcp", {}, auth, 503)

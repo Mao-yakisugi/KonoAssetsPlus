@@ -18,9 +18,9 @@ impl std::fmt::Display for Running {
 }
 impl std::error::Error for Running {}
 
-pub(crate) fn permit_write(running: Option<bool>, shared: bool, allow: bool) -> Result<()> {
+pub(crate) fn permit_write(running: Option<bool>, allow: bool) -> Result<()> {
     ensure!(
-        running == Some(false) || (running == Some(true) && allow && !shared),
+        running == Some(false) || (running == Some(true) && allow),
         Running
     );
     Ok(())
@@ -125,7 +125,10 @@ fn uuid(value: &Value) -> Option<Uuid> {
 pub fn validate(raw: &Value, filename: &str) -> Result<()> {
     validate_header(raw, filename)?;
     let mut seen = HashSet::new();
-    for item in raw["data"].as_array().unwrap() {
+    let items = raw["data"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Invalid metadata array: {filename}"))?;
+    for item in items {
         let desc = &item["description"];
         ensure!(
             uuid(&item["id"]).is_some_and(|id| seen.insert(id))
@@ -152,15 +155,16 @@ pub fn validate(raw: &Value, filename: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn shared_or_unknown_state_cannot_be_overridden() {
-        for (running, shared, allow, ok) in [
-            (None, false, true, false),
-            (Some(true), true, true, false),
-            (Some(true), false, false, false),
-            (Some(true), false, true, true),
-            (Some(false), true, false, true),
+    fn unknown_or_disallowed_running_state_cannot_write() {
+        for (running, allow, ok) in [
+            (None, false, false),
+            (None, true, false),
+            (Some(true), false, false),
+            (Some(true), true, true),
+            (Some(false), false, true),
+            (Some(false), true, true),
         ] {
-            assert_eq!(super::permit_write(running, shared, allow).is_ok(), ok);
+            assert_eq!(super::permit_write(running, allow).is_ok(), ok);
         }
     }
 
@@ -188,6 +192,12 @@ mod tests {
         let _guard = a.lock().unwrap();
         assert!(b.try_lock().is_err());
         Ok(())
+    }
+
+    #[test]
+    fn validate_rejects_non_array_data_without_panicking() {
+        let bad = json!({"version": 3, "data": {"unexpected": true}});
+        assert!(validate(&bad, "avatars.json").is_err());
     }
 
     #[test]

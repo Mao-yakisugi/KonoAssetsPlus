@@ -13,17 +13,18 @@ pub(super) fn list_checks(db: &Connection) -> Result<Vec<Value>> {
 fn specs(text: &str) -> (String, String) {
     static POLY: LazyLock<[Regex; 3]> = LazyLock::new(|| {
         [
-        r"(?i)(?:ポリゴン数|総ポリゴン数|全体ポリゴン数|Polygons?|Tris|Triangles)\s*[:：≒≈約]?\s*[△▲]?\s*([0-9][0-9,]{2,9})",
-        r"[△▲]\s*([0-9][0-9,]{2,9})",
-        r"(?i)([0-9][0-9,]{2,9})\s*(?:ポリゴン|ポリ|tris|triangles|polygons)\b",
-    ].map(|s|Regex::new(s).unwrap())
+            r"(?i)(?:ポリゴン数|総ポリゴン数|全体ポリゴン数|Polygons?|Tris|Triangles)\s*[:：≒≈約]?\s*[△▲]?\s*([0-9][0-9,]{2,9})",
+            r"[△▲]\s*([0-9][0-9,]{2,9})",
+            r"(?i)([0-9][0-9,]{2,9})\s*(?:ポリゴン|ポリ|tris|triangles|polygons)\b",
+        ]
+        .map(|s| Regex::new(s).expect("static polygon spec regex must be valid"))
     });
     static MAT: LazyLock<[Regex; 2]> = LazyLock::new(|| {
         [
             r"(?i)(?:マテリアル数?|Materials?)\s*[:：]?\s*(\d{1,3})",
             r"(?i)(\d{1,3})\s*(?:マテリアル|materials)\b",
         ]
-        .map(|s| Regex::new(s).unwrap())
+        .map(|s| Regex::new(s).expect("static material spec regex must be valid"))
     });
     let polygon = POLY
         .iter()
@@ -117,37 +118,49 @@ impl Snapshot {
     }
 }
 
-pub(super) fn check(ctx: &Context, body: &Value) -> Result<Value> {
-    let db = ctx.conn()?;
+pub(crate) fn check_unlocked(app: &crate::App, body: &Value) -> Result<Value> {
     let filter = selection(body)?;
-    let mut seen = HashSet::new();
-    let mut targets = vec![];
-    store::visit_assets_ref(&ctx.library_root, |_, asset| {
-        let desc = &asset["description"];
-        if let Some(id) = desc["boothItemId"].as_i64()
-            && filter.as_ref().is_none_or(|f| f.contains(&id))
-            && seen.insert(id)
-        {
-            let name = if flag(desc, "name", false) {
-                string(&desc["name"]).to_owned()
-            } else {
-                format!("BOOTH #{id}")
-            };
-            targets.push((id, string(&asset["id"]).to_owned(), name));
+    let wait = delay(body, 0.5);
+    let targets = {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        let _ = ctx.conn()?;
+        let mut seen = HashSet::new();
+        let mut targets = vec![];
+        store::visit_assets_ref(&ctx.library_root, |_, asset| {
+            let desc = &asset["description"];
+            if let Some(id) = desc["boothItemId"].as_i64()
+                && filter.as_ref().is_none_or(|f| f.contains(&id))
+                && seen.insert(id)
+            {
+                let name = if flag(desc, "name", false) {
+                    string(&desc["name"]).to_owned()
+                } else {
+                    format!("BOOTH #{id}")
+                };
+                targets.push((id, string(&asset["id"]).to_owned(), name));
+            }
+        })?;
+        targets
+    };
+    // C-2: 外部 HTTP 取得およびレート制限待機は Mutex<Context> を解放した状態で実行する。
+    let mut fetched = Vec::with_capacity(targets.len());
+    let mut errors = vec![];
+    for (id, aid, name) in spaced(targets, wait) {
+        match web::booth(id) {
+            Ok(raw) => fetched.push((id, aid, name, Snapshot::new(&raw))),
+            Err(e) => errors.push(format!("BOOTH #{id}: {e}")),
         }
-    })?;
+    }
     let mut updated = 0;
     let mut extracted = 0;
-    let mut errors = vec![];
     let mut items = vec![];
-    for (id, aid, name) in spaced(targets, delay(body, 0.5)) {
-        let snap = match web::booth(id) {
-            Ok(raw) => Snapshot::new(&raw),
-            Err(e) => {
-                errors.push(format!("BOOTH #{id}: {e}"));
-                continue;
-            }
-        };
+    for (id, aid, name, snap) in fetched {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        let db = ctx.conn()?;
         ctx.check_identity()?;
         let tx = db.unchecked_transaction()?;
         let prev = tx
@@ -186,8 +199,6 @@ pub(super) fn check(ctx: &Context, body: &Value) -> Result<Value> {
         if changed {
             updated += 1;
         }
-        // Python 版の POST はコミット前に別接続で読み、前回値（初回 null）を返す。
-        // 今回の結果は GET /api/updates に反映される。
         items.push(prev);
     }
     Ok(

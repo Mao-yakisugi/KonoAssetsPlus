@@ -23,7 +23,7 @@ impl Logs {
             return;
         }
         let time = chrono::Local::now();
-        let mut logs = self.0.lock().unwrap();
+        let mut logs = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if logs.len() == 200 {
             logs.pop_front();
         }
@@ -77,7 +77,11 @@ fn read_lines(stream: impl Read, name: &str, logs: Logs, responses: Option<Arc<M
         if let Some(responses) = &responses
             && let Ok(msg) = serde_json::from_slice::<Value>(&raw)
             && let Some(id) = msg["id"].as_u64()
-            && let Some(tx) = responses.lock().unwrap().pending.remove(&id)
+            && let Some(tx) = responses
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending
+                .remove(&id)
         {
             let _ = tx.send(msg);
             continue;
@@ -86,7 +90,7 @@ fn read_lines(stream: impl Read, name: &str, logs: Logs, responses: Option<Arc<M
         logs.add(name, if name == "stdout" { text.trim() } else { &text });
     }
     if let Some(responses) = responses {
-        responses.lock().unwrap().close();
+        responses.lock().unwrap_or_else(|e| e.into_inner()).close();
     }
 }
 
@@ -98,9 +102,9 @@ pub(super) struct Rpc {
 
 impl Rpc {
     pub fn connect(child: &mut Child, stdio: bool) -> Self {
-        let mut stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
+        let mut stdin = child.stdin.take().expect("piped child stdin");
+        let stdout = child.stdout.take().expect("piped child stdout");
+        let stderr = child.stderr.take().expect("piped child stderr");
         let logs = Logs::default();
         let (input, queue) = mpsc::sync_channel::<Outgoing>(32);
         let responses = Arc::new(Mutex::new(Responses {
@@ -121,12 +125,16 @@ impl Rpc {
                 };
                 // Do not dispatch requests that expired while stdin was blocked.
                 if let Some(id) = id
-                    && !pending.lock().unwrap().pending.contains_key(&id)
+                    && !pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pending
+                        .contains_key(&id)
                 {
                     continue;
                 }
                 if stdin.write_all(&data).is_err() {
-                    pending.lock().unwrap().close();
+                    pending.lock().unwrap_or_else(|e| e.into_inner()).close();
                     break;
                 }
             }
@@ -139,7 +147,7 @@ impl Rpc {
     }
 
     pub fn close(&self) {
-        self.responses.lock().unwrap().close();
+        self.responses.lock().unwrap_or_else(|e| e.into_inner()).close();
     }
 
     fn send(&self, payload: Value) -> Result<()> {
@@ -147,7 +155,7 @@ impl Rpc {
         data.push(b'\n');
         self.responses
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .input
             .as_ref()
             .context("Plugin process stdout closed")?
@@ -162,12 +170,16 @@ impl Rpc {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         {
-            let mut replies = self.responses.lock().unwrap();
+            let mut replies = self.responses.lock().unwrap_or_else(|e| e.into_inner());
             replies.pending.insert(id, tx);
         }
         let payload = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         if let Err(err) = self.send(payload) {
-            self.responses.lock().unwrap().pending.remove(&id);
+            self.responses
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending
+                .remove(&id);
             return Err(err);
         }
         let timeout = timeout.min(Duration::from_secs(15));
@@ -175,7 +187,11 @@ impl Rpc {
             Ok(msg) => msg,
             Err(RecvTimeoutError::Disconnected) => bail!("Plugin process stdout closed"),
             Err(RecvTimeoutError::Timeout) => {
-                self.responses.lock().unwrap().pending.remove(&id);
+                self.responses
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending
+                    .remove(&id);
                 bail!(
                     "MCP RPC '{method}' timed out after {}s",
                     timeout.as_secs_f64()
@@ -244,8 +260,10 @@ fn timeout_removes_the_request_even_if_stdin_is_blocked() {
 }
 
 fn clean_tools(id: &str, tools: &Value) -> Vec<Value> {
-    static NAME: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"^[a-z0-9][a-z0-9_-]{0,47}$").unwrap());
+    static NAME: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+            .expect("valid plugin tool name regex literal")
+    });
     let mut result = Vec::new();
     for item in tools.as_array().into_iter().flatten().take(64) {
         let name = item["name"].as_str().unwrap_or("").trim();

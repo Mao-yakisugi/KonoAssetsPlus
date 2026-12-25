@@ -13,13 +13,13 @@ use std::{
 };
 
 mod crawl;
-pub(crate) use crawl::external_metadata;
-pub(crate) use crawl::tags;
+pub(crate) use crawl::{capture_unlocked, external_metadata, fetch_unlocked, tags};
 mod record;
 mod register;
 mod updates;
+pub(crate) use updates::check_unlocked;
 pub(crate) use record::{booth_id, normalize_url, parse_booth, parse_vtyle, preferred_url, record};
-pub(crate) use register::mark_adult;
+pub(crate) use register::{backfill_thumbnails_unlocked, booth_unlocked, mark_adult, vtyle_unlocked};
 
 fn row(r: &Row<'_>) -> rusqlite::Result<Value> {
     let mut out = json!({});
@@ -48,10 +48,21 @@ fn field(v: &Value, k: &str) -> String {
     }
 }
 
+pub(crate) fn parse_strict_booth_item_id(raw: &str) -> Result<i64> {
+    let trimmed = raw.trim();
+    ensure!(
+        !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()),
+        "booth_item_id must be a positive numeric string"
+    );
+    let id = trimmed.parse::<i64>()?;
+    ensure!(id > 0, "booth_item_id must be positive");
+    Ok(id)
+}
+
 fn ids(body: &Value) -> Result<Vec<i64>> {
     values(&body["boothItemIds"])
         .iter()
-        .map(|v| Ok(text(v).trim().parse()?))
+        .map(|v| parse_strict_booth_item_id(&text(v)))
         .collect()
 }
 
@@ -94,7 +105,7 @@ fn json_strings(strings: &[String]) -> String {
 }
 
 pub(crate) fn route(
-    ctx: &mut Context,
+    ctx: &Context,
     path: &str,
     _query: &str,
     body: Option<&Value>,
@@ -108,18 +119,12 @@ pub(crate) fn route(
     };
     let result = match path {
         "/api/booth/crawl/add" => return Ok(Some((201, crawl::add(ctx.conn()?, body)?))),
-        "/api/booth/crawl/fetch" => crawl::fetch(ctx, body)?,
-        "/api/booth/crawl/register" => register::booth(ctx, body, &ids(body)?, &[])?,
-        "/api/booth/auto-capture" => crawl::capture(ctx, body)?,
-        "/api/booth/flush-purchased" => flush(ctx)?,
-        "/api/vtyle/register" => register::vtyle(ctx, body)?,
-        "/api/updates/check" => updates::check(ctx, body)?,
         _ => {
             if let Some(id) = path
                 .strip_prefix("/api/booth/crawl/")
                 .and_then(|s| s.strip_suffix("/delete"))
             {
-                let id = id.trim_matches('/').parse::<i64>()?;
+                let id = parse_strict_booth_item_id(id.trim_matches('/'))?;
                 if ctx
                     .conn()?
                     .execute("DELETE FROM booth_crawl_list WHERE booth_item_id=?", [id])?
@@ -132,7 +137,7 @@ pub(crate) fn route(
                 .strip_prefix("/api/updates/")
                 .and_then(|s| s.strip_suffix("/dismiss"))
             {
-                let id = id.trim_matches('/').parse::<i64>()?;
+                let id = parse_strict_booth_item_id(id.trim_matches('/'))?;
                 if ctx.conn()?.execute("UPDATE booth_update_checks SET has_update=0, update_reason='確認済み' WHERE booth_item_id=?",[id])?==0{
                     return Ok(Some((404,json!({"error":"Update check entry not found"}))));
                 }
@@ -145,14 +150,46 @@ pub(crate) fn route(
     Ok(Some((200, result)))
 }
 
-fn flush(ctx: &Context) -> Result<Value> {
+pub(crate) fn flush_unlocked(app: &crate::App, body: &Value) -> Result<Value> {
+    let (allow_if_running, ids): (bool, Vec<i64>) = {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        let allow = crate::resolve_allow_if_running(&ctx.config, body);
+        ctx.check_identity()?;
+        let ids = ctx
+            .conn()?
+            .prepare("SELECT booth_item_id FROM booth_crawl_list WHERE list_type='purchased' AND status='pending' ORDER BY added_at DESC")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        (allow, ids)
+    };
+    if ids.is_empty() {
+        return Ok(json!({"registeredCount":0,"skippedExistingCount":0,"pendingCount":0}));
+    }
+    register::booth_items_unlocked(
+        app,
+        &json!({"defaultTags":["自動登録"]}),
+        &ids,
+        &[],
+        allow_if_running,
+    )
+}
+
+fn flush(ctx: &Context, allow_if_running: bool) -> Result<Value> {
     ctx.check_identity()?;
     let ids:Vec<i64>=ctx.conn()?.prepare("SELECT booth_item_id FROM booth_crawl_list WHERE list_type='purchased' AND status='pending' ORDER BY added_at DESC")?
         .query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
     if ids.is_empty() {
         return Ok(json!({"registeredCount":0,"skippedExistingCount":0,"pendingCount":0}));
     }
-    register::booth(ctx, &json!({"defaultTags":["自動登録"]}), &ids, &[])
+    register::booth(
+        ctx,
+        &json!({"defaultTags":["自動登録"]}),
+        &ids,
+        &[],
+        allow_if_running,
+    )
 }
 
 pub fn auto_flush_on_exit(ctx: &mut Context) -> Result<()> {
@@ -160,7 +197,24 @@ pub fn auto_flush_on_exit(ctx: &mut Context) -> Result<()> {
         && ctx.config["booth_auto_register_purchased"] == true
         && ctx.library_id.is_some()
     {
-        flush(ctx)?;
+        flush(ctx, false)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_strict_booth_item_id;
+
+    #[test]
+    fn booth_item_id_requires_strict_positive_digits() {
+        assert_eq!(parse_strict_booth_item_id("123456").unwrap(), 123456);
+        assert_eq!(parse_strict_booth_item_id(" 98765 ").unwrap(), 98765);
+        for bad in ["", "0", "-123", "+123", "123\" onclick=alert(1)", "123abc", "12_34"] {
+            assert!(
+                parse_strict_booth_item_id(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+    }
 }

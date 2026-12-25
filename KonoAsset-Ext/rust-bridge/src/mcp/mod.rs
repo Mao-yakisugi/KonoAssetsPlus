@@ -16,12 +16,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
+    fs::{self, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
 use subtle::ConstantTimeEq;
 
 static ENDPOINTS: LazyLock<Vec<Value>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("endpoints.json")).expect("REST API 定義"));
+    LazyLock::new(|| serde_json::from_str(include_str!("endpoints.json")).unwrap_or_default());
 
 pub(crate) fn external(path: &str) -> bool {
     path == "/mcp" || path.starts_with("/api/v1/")
@@ -73,8 +76,24 @@ pub(crate) fn authorize(cfg: &Value, rpc: bool, header: &str) -> Result<&'static
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Audit(Mutex<VecDeque<Value>>);
+const AUDIT_MAX_MEMORY: usize = 100;
+const AUDIT_DEFAULT_ROTATE_BYTES: u64 = 1024 * 1024; // 1 MiB
+
+pub(crate) struct Audit {
+    logs: Mutex<VecDeque<Value>>,
+    path: Option<PathBuf>,
+    max_file_bytes: u64,
+}
+
+impl Default for Audit {
+    fn default() -> Self {
+        Self {
+            logs: Mutex::new(VecDeque::new()),
+            path: None,
+            max_file_bytes: AUDIT_DEFAULT_ROTATE_BYTES,
+        }
+    }
+}
 
 fn route(parts: &Parts) -> (&'static str, String) {
     let path = parts.uri.path();
@@ -98,15 +117,104 @@ fn route(parts: &Parts) -> (&'static str, String) {
 }
 
 impl Audit {
-    fn record(&self, channel: &str, action: &str, status: StatusCode, scope: &str, detail: &str) {
-        let mut logs = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        logs.truncate(99);
-        logs.push_front(json!({"at":crate::now(),"channel":channel,"action":action.chars().take(120).collect::<String>(),
-            "status":status.as_u16(),"tokenScope":scope,"r18Blocked":true,"detail":detail}));
+    pub(crate) fn open(plugin_data_dir: &Path) -> Self {
+        if plugin_data_dir.as_os_str().is_empty() {
+            return Self::default();
+        }
+        Self::with_file(plugin_data_dir.join("mcp_audit.jsonl"), AUDIT_DEFAULT_ROTATE_BYTES)
     }
+
+    fn with_file(path: PathBuf, max_file_bytes: u64) -> Self {
+        let mut logs = VecDeque::with_capacity(AUDIT_MAX_MEMORY);
+        if let Ok(file) = fs::File::open(&path) {
+            let reader = BufReader::new(file);
+            for line in reader.lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(entry) = serde_json::from_str::<Value>(trimmed) {
+                    logs.push_front(entry);
+                    if logs.len() > AUDIT_MAX_MEMORY {
+                        logs.pop_back();
+                    }
+                }
+            }
+        }
+        Self {
+            logs: Mutex::new(logs),
+            path: Some(path),
+            max_file_bytes: max_file_bytes.max(1024),
+        }
+    }
+
+    fn persist_entry(&self, entry: &Value) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(meta) = fs::metadata(path)
+            && meta.len() >= self.max_file_bytes
+        {
+            let rotated = PathBuf::from(format!("{}.1", path.display()));
+            let _ = fs::remove_file(&rotated);
+            let _ = fs::rename(path, &rotated);
+        }
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path)
+            && let Ok(line) = serde_json::to_string(entry)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+
+    fn record(
+        &self,
+        channel: &str,
+        action: &str,
+        status: StatusCode,
+        scope: &str,
+        detail: &str,
+        r18_blocked: bool,
+    ) {
+        let entry = json!({
+            "at": crate::now(),
+            "channel": channel,
+            "action": action.chars().take(120).collect::<String>(),
+            "status": status.as_u16(),
+            "tokenScope": scope,
+            "r18Blocked": r18_blocked,
+            "detail": detail
+        });
+        let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        logs.truncate(AUDIT_MAX_MEMORY - 1);
+        logs.push_front(entry.clone());
+        self.persist_entry(&entry);
+    }
+
+    pub(super) fn clear_with_trail(&self) -> usize {
+        let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        let count = logs.len();
+        logs.clear();
+        let at = crate::now();
+        let trail = json!({
+            "at": at,
+            "channel": "system",
+            "action": "audit_cleared",
+            "status": StatusCode::OK.as_u16(),
+            "tokenScope": "internal",
+            "r18Blocked": false,
+            "detail": format!("cleared={count} at={at}")
+        });
+        logs.push_front(trail.clone());
+        self.persist_entry(&trail);
+        count
+    }
+
     pub(crate) fn denied(&self, parts: &Parts, status: StatusCode, detail: &str) {
         let (channel, action) = route(parts);
-        self.record(channel, &action, status, "none", detail);
+        self.record(channel, &action, status, "none", detail, false);
     }
     pub(crate) fn reject(&self, parts: &Parts, reason: Denied) -> Response {
         self.denied(parts, reason.0, reason.1);
@@ -114,18 +222,24 @@ impl Audit {
     }
     pub(crate) fn execute(
         &self,
-        mut ctx: std::sync::MutexGuard<'_, Context>,
+        app: &crate::App,
         native: &Manager,
         parts: &Parts,
         payload: Option<&[u8]>,
     ) -> Response {
         let path = parts.uri.path();
         let rpc = path == "/mcp";
-        let scope = match authorize(
-            &ctx.config,
-            rpc,
-            single(&parts.headers, "authorization").unwrap_or_default(),
-        ) {
+        let auth = {
+            let Ok(ctx) = app.lock() else {
+                return error(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable");
+            };
+            authorize(
+                &ctx.config,
+                rpc,
+                single(&parts.headers, "authorization").unwrap_or_default(),
+            )
+        };
+        let scope = match auth {
             Ok(scope) => scope,
             Err(denied) => return self.reject(parts, denied),
         };
@@ -175,32 +289,41 @@ impl Audit {
                     _ => "mcp".into(),
                 };
             }
-            if ctx.snapshot().is_err() {
-                return error(StatusCode::CONFLICT, "Library unavailable");
-            }
-            if path == "/api/v1/status" && parts.method == Method::GET {
-                let endpoints = ENDPOINTS
-                    .iter()
-                    .map(|ep| {
-                        format!(
-                            "{} /api/v1{}",
-                            ep["method"].as_str().unwrap(),
-                            ep["path"].as_str().unwrap()
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                return respond(
-                    StatusCode::OK,
-                    json!({"ok":true,"version":VERSION,"mcpEnabled":ctx.config["mcp_enabled"]==true,
-                    "restApiEnabled":true,"tokenScope":scope,"allowSensitive":false,"allowWrite":ctx.config["mcp_allow_write"]==true,"endpoints":endpoints}),
-                );
-            }
-            if rpc && let Some(call) = tools::prepare_native(&ctx, native, &body) {
+            let native_call = {
+                let Ok(mut ctx) = app.lock() else {
+                    return error(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable");
+                };
+                if ctx.snapshot().is_err() {
+                    return error(StatusCode::CONFLICT, "Library unavailable");
+                }
+                if path == "/api/v1/status" && parts.method == Method::GET {
+                    let endpoints = ENDPOINTS
+                        .iter()
+                        .map(|ep| {
+                            format!(
+                                "{} /api/v1{}",
+                                ep["method"].as_str().unwrap_or_default(),
+                                ep["path"].as_str().unwrap_or_default()
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    return respond(
+                        StatusCode::OK,
+                        json!({"ok":true,"version":VERSION,"mcpEnabled":ctx.config["mcp_enabled"]==true,
+                        "restApiEnabled":true,"tokenScope":scope,"allowSensitive":false,"allowWrite":ctx.config["mcp_allow_write"]==true,"endpoints":endpoints}),
+                    );
+                }
+                if rpc {
+                    tools::prepare_native(&ctx, native, &body, scope)
+                } else {
+                    None
+                }
+            };
+            if let Some(call) = native_call {
                 // 停止・ポリシー変更がプラグインの応答待ちに巻き込まれないようにする。
-                drop(ctx);
                 return call();
             }
-            tools::handle(&mut ctx, native, parts, &body).unwrap_or_else(|_| {
+            tools::handle(app, native, parts, &body, scope).unwrap_or_else(|_| {
                 error(StatusCode::INTERNAL_SERVER_ERROR, "External request failed")
             })
         })();
@@ -209,7 +332,11 @@ impl Audit {
             .get::<StatusCode>()
             .copied()
             .unwrap_or(response.status());
-        self.record(channel, &action, status, scope, "");
+        let r18_blocked = response
+            .extensions()
+            .get::<tools::R18Blocked>()
+            .is_some_and(|flag| flag.0);
+        self.record(channel, &action, status, scope, "", r18_blocked);
         response
     }
 }
@@ -254,8 +381,77 @@ mod tests {
         for _ in 0..105 {
             log.denied(&parts, StatusCode::UNAUTHORIZED, "missing_bearer");
         }
-        let entries = log.0.lock().unwrap();
+        let entries = log.logs.lock().unwrap();
         assert_eq!(entries.len(), 100);
         assert_eq!(entries[0]["action"], "GET /api/v1/assets/{id}");
+    }
+
+    #[test]
+    fn audit_records_r18_blocked_and_increments_counts() {
+        let log = Audit::default();
+        log.record(
+            "mcp",
+            "tools/call:konoasset.list_assets",
+            StatusCode::OK,
+            "standard",
+            "",
+            true,
+        );
+        log.record(
+            "rest",
+            "GET /api/v1/assets/{id}",
+            StatusCode::NOT_FOUND,
+            "standard",
+            "",
+            true,
+        );
+        log.record(
+            "mcp",
+            "tools/call:konoasset.get_statistics",
+            StatusCode::OK,
+            "standard",
+            "",
+            false,
+        );
+        let recent = log.recent(50);
+        let r18_count = recent.iter().filter(|l| l["r18Blocked"] == true).count();
+        assert_eq!(r18_count, 2);
+        assert_eq!(recent[0]["r18Blocked"], false);
+        assert_eq!(recent[1]["r18Blocked"], true);
+        assert_eq!(recent[2]["r18Blocked"], true);
+    }
+
+    #[test]
+    fn audit_persists_rotates_and_records_clear_trail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp_audit.jsonl");
+        let log = Audit::with_file(path.clone(), 1024);
+        for i in 0..12 {
+            log.record(
+                "mcp",
+                &format!("tools/call:konoasset.list_assets#{i}"),
+                StatusCode::OK,
+                "standard",
+                "persistence-check",
+                false,
+            );
+        }
+        assert!(path.is_file());
+        let rotated = PathBuf::from(format!("{}.1", path.display()));
+        assert!(rotated.is_file(), "expected rotated jsonl file");
+
+        // clear_with_trail は件数を返し、audit_cleared エントリをメモリとファイル双方に残す
+        let cleared = log.clear_with_trail();
+        assert_eq!(cleared, 12);
+        let after_clear = log.recent(10);
+        assert_eq!(after_clear.len(), 1);
+        assert_eq!(after_clear[0]["action"], "audit_cleared");
+        assert!(after_clear[0]["detail"].as_str().unwrap().contains("cleared=12"));
+
+        // 再起動相当のロードで audit_cleared 証跡が復元される
+        let reloaded = Audit::open(dir.path());
+        let entries = reloaded.recent(10);
+        assert!(!entries.is_empty());
+        assert_eq!(entries[0]["action"], "audit_cleared");
     }
 }

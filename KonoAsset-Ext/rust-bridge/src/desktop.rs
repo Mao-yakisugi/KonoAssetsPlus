@@ -2,11 +2,12 @@ use crate::{Context, config, protection::check_path};
 use anyhow::{Result, ensure};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
+#[cfg(not(windows))]
+use std::process::Command;
 use std::{
     env,
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 mod shortcuts;
@@ -37,15 +38,43 @@ pub(crate) fn simulated(cfg: &Value) -> bool {
 }
 
 // 引数には検証済みの絶対パスまたはガイドの固定URLだけを渡す。
+#[cfg(windows)]
 pub(crate) fn open(target: &OsStr) -> Result<()> {
-    #[cfg(windows)]
-    let opener = PathBuf::from(
-        env::var_os("SystemRoot").ok_or_else(|| anyhow::anyhow!("SystemRoot 未設定"))?,
-    )
-    .join("explorer.exe");
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let wide_target: Vec<u16> = target.encode_wide().collect();
+    ensure!(
+        !wide_target.is_empty() && !wide_target.contains(&0),
+        "Invalid OS open target"
+    );
+    let mut target_z = wide_target;
+    target_z.push(0);
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    // SAFETY: verb と target_z は NUL 終端された有効な UTF-16 文字列ポインタ。
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target_z.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    ensure!(
+        (res as isize) > 32,
+        "ShellExecuteW failed with code {}",
+        res as isize
+    );
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open(target: &OsStr) -> Result<()> {
     #[cfg(target_os = "macos")]
     let opener = "/usr/bin/open";
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     let opener = "xdg-open";
     let mut child = Command::new(opener).arg(target).spawn()?;
     std::thread::spawn(move || {
@@ -66,12 +95,29 @@ pub(crate) fn guide(extension: &Path) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
+const EXTENSION_ONLINE_WINDOW_SECS: i64 = 300;
+const EXTENSION_RECENT_WINDOW_HOURS: i64 = 24;
+
 impl Desktop {
     fn status(&self) -> Value {
+        let now = Utc::now();
+        let connected = self.last_seen.is_some_and(|t| {
+            let elapsed = now.signed_duration_since(t);
+            elapsed >= chrono::Duration::zero()
+                && elapsed <= chrono::Duration::seconds(EXTENSION_ONLINE_WINDOW_SECS)
+        });
+        let recently_seen = self.last_seen.is_some_and(|t| {
+            let elapsed = now.signed_duration_since(t);
+            elapsed >= chrono::Duration::zero()
+                && elapsed <= chrono::Duration::hours(EXTENSION_RECENT_WINDOW_HOURS)
+        });
         json!({
-            "connected":self.last_seen.is_some_and(|t|Utc::now()-t<=chrono::Duration::days(1)),
-            "lastSeenAt":self.last_seen.map(|t|t.to_rfc3339_opts(SecondsFormat::Secs,false)),
-            "version":self.version,"browser":self.browser
+            "connected": connected,
+            "recentlySeen": recently_seen,
+            "onlineWindowSec": EXTENSION_ONLINE_WINDOW_SECS,
+            "lastSeenAt": self.last_seen.map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, false)),
+            "version": self.version,
+            "browser": self.browser
         })
     }
 
@@ -212,7 +258,21 @@ mod tests {
         assert_eq!(state["browser"], "Chrome");
         assert_eq!(state["version"], "v.1-+");
         assert_eq!(state["connected"], true);
+        assert_eq!(state["recentlySeen"], true);
+        assert!(state["lastSeenAt"].is_string());
+
+        // 10分前は「直近オンライン(connected)」は false だが、過去検出(recentlySeen/lastSeenAt)は保持する
+        desktop.last_seen = Some(Utc::now() - chrono::Duration::minutes(10));
+        let stale = desktop.status();
+        assert_eq!(stale["connected"], false);
+        assert_eq!(stale["recentlySeen"], true);
+        assert!(stale["lastSeenAt"].is_string());
+
+        // 24時間超はどちらも false
         desktop.last_seen = Some(Utc::now() - chrono::Duration::seconds(86401));
-        assert_eq!(desktop.status()["connected"], false);
+        let expired = desktop.status();
+        assert_eq!(expired["connected"], false);
+        assert_eq!(expired["recentlySeen"], false);
+        assert!(expired["lastSeenAt"].is_string());
     }
 }

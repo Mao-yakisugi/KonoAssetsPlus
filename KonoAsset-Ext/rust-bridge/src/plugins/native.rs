@@ -169,7 +169,9 @@ impl State {
         let times = self.recent_failures(id);
         times.push(Instant::now());
         let open = times.len() >= 3;
-        let plugin = self.plugins.get_mut(id).unwrap();
+        let Some(plugin) = self.plugins.get_mut(id) else {
+            return;
+        };
         plugin.error = Some(err.to_owned());
         plugin.rpc.logs.add("sys", err);
         if open {
@@ -199,18 +201,26 @@ impl Manager {
         }
     }
 
+    fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
+        Self::lock_unpoisoned(&self.state)
+    }
+
     pub fn set_max_processes(&self, limit: usize) {
-        self.state.lock().unwrap().limit = limit.clamp(1, 20);
+        self.lock_state().limit = limit.clamp(1, 20);
     }
 
     pub fn start(&self, dir: &Path, id: &str, allow: bool) -> Result<Value> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let spec = super::verified(dir, id, allow)?;
         state.launch(id, self.port, &spec)
     }
 
     pub fn stop(&self, id: &str) -> Value {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let plugin = state.plugins.get_mut(id);
         let stopped = plugin.is_some();
         if let Some(p) = plugin {
@@ -220,33 +230,33 @@ impl Manager {
     }
 
     pub fn stop_all(&self) {
-        for plugin in self.state.lock().unwrap().plugins.values_mut() {
+        for plugin in self.lock_state().plugins.values_mut() {
             plugin.stop();
         }
     }
 
     pub fn status(&self) -> Value {
         let mut map = serde_json::Map::new();
-        for (id, plugin) in &mut self.state.lock().unwrap().plugins {
+        for (id, plugin) in &mut self.lock_state().plugins {
             map.insert(id.clone(), plugin.status());
         }
         Value::Object(map)
     }
 
     pub fn logs(&self, id: &str) -> Value {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let Some(plugin) = state.plugins.get_mut(id) else {
             return json!({"id":id, "running":false, "logs":[]});
         };
         let mut info = plugin.status();
         info["id"] = json!(id);
-        info["logs"] = json!(*plugin.rpc.logs.0.lock().unwrap());
+        info["logs"] = json!(*Self::lock_unpoisoned(&plugin.rpc.logs.0));
         info
     }
 
     pub fn tools(&self) -> Vec<Value> {
         let mut tools = Vec::new();
-        for plugin in self.state.lock().unwrap().plugins.values_mut() {
+        for plugin in self.lock_state().plugins.values_mut() {
             if plugin.running()
                 && let Some(items) = &plugin.tools
             {
@@ -264,7 +274,7 @@ impl Manager {
         local_name: &str,
     ) -> Result<impl FnOnce(&Value) -> Result<Value> + Send + use<>> {
         let rpc = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock_state();
             let Some(p) = state.plugins.get_mut(id) else {
                 bail!("Native MCP plugin '{id}' is not running");
             };
@@ -289,9 +299,7 @@ impl Manager {
             if let Err(err) = &result
                 && let Some(state) = state.upgrade()
             {
-                state
-                    .lock()
-                    .unwrap()
+                Self::lock_unpoisoned(&state)
                     .failed_call(&id, &rpc, &err.to_string());
             }
             result
@@ -300,7 +308,7 @@ impl Manager {
 
     // 一覧・再スキャン・ツール呼び出しで、同じ検証結果を停止判定に使う。
     pub fn reconcile(&self, list: &Value, allow: bool) -> Value {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let mut status = serde_json::Map::new();
         for (id, plugin) in &mut state.plugins {
             let valid = allow
@@ -339,7 +347,7 @@ impl Manager {
                 enabled.insert(id);
             }
         }
-        for (id, plugin) in &mut self.state.lock().unwrap().plugins {
+        for (id, plugin) in &mut self.lock_state().plugins {
             if !enabled.contains(id.as_str()) && plugin.running() {
                 plugin.stop();
             }
@@ -347,5 +355,24 @@ impl Manager {
         for id in enabled {
             let _ = self.start(dir, id, allow);
         }
+    }
+}
+
+#[cfg(test)]
+mod poison_tests {
+    use super::*;
+
+    #[test]
+    fn manager_lock_recovers_after_poison() {
+        let manager = Manager::new(18321);
+        let state = manager.state.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = state.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(manager.state.is_poisoned());
+        manager.set_max_processes(3);
+        assert_eq!(manager.status(), json!({}));
     }
 }

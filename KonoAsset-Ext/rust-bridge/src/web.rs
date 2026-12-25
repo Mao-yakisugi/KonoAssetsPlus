@@ -47,12 +47,13 @@ impl Service {
             INVALID
         );
         let booth = host == "booth.pm" || host.ends_with(".booth.pm");
+        let booth_cdn = host == "booth.pximg.net";
         let vtyle = host == "shop.vtyle.com";
         ensure!(
             match self {
                 Self::Booth => booth,
                 Self::Vtyle => vtyle,
-                Self::Image => booth || vtyle,
+                Self::Image => booth || booth_cdn || vtyle,
             },
             INVALID
         );
@@ -153,7 +154,7 @@ pub(crate) fn vtyle(id: &str) -> Result<Value> {
 fn unescape(raw: &str) -> String {
     static ENTITY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"&(#(?:[0-9]{1,8}|[xX][0-9a-fA-F]{1,8})|amp|quot|apos|lt|gt|nbsp|copy);")
-            .unwrap()
+            .expect("static HTML entity regex must be valid")
     });
     ENTITY
         .replace_all(raw.trim(), |cap: &Captures<'_>| match &cap[1] {
@@ -186,12 +187,16 @@ fn meta(id: &str, url: &str, html: &str) -> Value {
         Regex::new(
             r#"(?i)<meta[^>]+(?:property|name)=["']([^"']+)["'][^>]+content=["']([^"']*)["']"#,
         )
-        .unwrap()
+        .expect("static HTML meta tag regex must be valid")
     });
-    static TITLE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("(?is)<title[^>]*>(.*?)</title>").unwrap());
-    static SUFFIX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\s*[-|]\s*VTYLE\s*Shop.*$").unwrap());
+    static TITLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("(?is)<title[^>]*>(.*?)</title>")
+            .expect("static HTML title tag regex must be valid")
+    });
+    static SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\s*[-|]\s*VTYLE\s*Shop.*$")
+            .expect("static VTYLE title suffix regex must be valid")
+    });
     let (mut title, mut description, mut fallback, mut thumbnail) = Default::default();
     for cap in META.captures_iter(html) {
         match cap[1].to_ascii_lowercase().as_str() {
@@ -271,5 +276,29 @@ mod tests {
         );
         assert_eq!(data["title"], "Test A");
         assert_eq!(data["description"], "A & B");
+    }
+
+    #[test]
+    fn image_allows_booth_pximg_https_only() {
+        assert!(
+            Service::Image
+                .url("https://booth.pximg.net/c/620x620/01234567/item.jpg")
+                .is_ok()
+        );
+        assert!(Service::Image.url("https://booth.pm/items/12345").is_ok());
+        for bad in [
+            "https://evil-booth.pximg.net/item.jpg",
+            "https://pximg.net/item.jpg",
+            "http://booth.pximg.net/item.jpg",
+            "https://booth.pximg.net:8443/item.jpg",
+            "https://127.0.0.1/item.jpg",
+        ] {
+            assert!(Service::Image.url(bad).is_err(), "{bad}");
+        }
+        assert!(
+            Service::Booth
+                .url("https://booth.pximg.net/c/620x620/item.jpg")
+                .is_err()
+        );
     }
 }

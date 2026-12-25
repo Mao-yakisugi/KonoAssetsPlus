@@ -22,12 +22,14 @@ use serde_json::{Value, json};
 
 const IMPORT: &str = "konoasset.import_downloads";
 
-fn writable(ctx: &Context) -> bool {
+fn writable(ctx: &Context, scope: &str) -> bool {
     ctx.config["mcp_allow_write"] == true
+        && ctx.config["mcp_local_full_token_enabled"] == true
+        && scope == "local_full"
 }
 
 pub(super) fn list(ctx: &Context, native: &Manager) -> Result<Value> {
-    Ok(Value::Array(catalog::all(ctx, native)?))
+    Ok(Value::Array(catalog::all(ctx, native, None)?))
 }
 
 fn limit(v: &Value, default: i64, max: i64) -> Result<usize> {
@@ -48,42 +50,88 @@ fn text_result(payload: Value) -> Value {
     json!({"content":[{"type":"text","text":payload.to_string()}]})
 }
 
-fn core(ctx: &mut Context, name: &str, args: &Value) -> Result<Value> {
+#[derive(Clone, Copy)]
+pub(super) struct R18Blocked(pub bool);
+
+const NATIVE_WRITE_DENIED: &str = "Native plugin tool requires explicit MCP write permission ('mcp_allow_write=true' with 'local_full' scope) or explicit user approval in 'mcp_trusted_native_readonly_tools'.";
+
+pub(super) fn native_tool_allowed(ctx: &Context, scope: &str, tool: &Value) -> bool {
+    if writable(ctx, scope) {
+        return true;
+    }
+    let name = string(&tool["name"]);
+    tool["readOnly"] == true
+        && !name.is_empty()
+        && values(&ctx.config["mcp_trusted_native_readonly_tools"])
+            .iter()
+            .any(|approved| approved == name)
+}
+
+fn core(app: &crate::App, name: &str, args: &Value, scope: &str) -> Result<(Value, bool)> {
+    if name == IMPORT {
+        let can_write = {
+            let ctx = app
+                .lock()
+                .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+            writable(&ctx, scope)
+        };
+        if !can_write {
+            return Ok((tool_error(import::DENIED), false));
+        }
+        let result = import::run_unlocked(app, args, scope)?;
+        let r18_blocked = result["skippedSensitiveCount"].as_u64().unwrap_or(0) > 0;
+        return Ok((text_result(result), r18_blocked));
+    }
     let (field, kind) = match name {
         "konoasset.get_asset" => ("assetId", "Asset"),
         "konoasset.get_outfit_credits" => ("outfitId", "Outfit"),
         "konoasset.find_compatible_assets" => ("avatarId", "Avatar asset"),
-        IMPORT if !writable(ctx) => return Ok(tool_error(import::DENIED)),
-        IMPORT => return Ok(text_result(import::run(ctx, args)?)),
         _ => ("", ""),
     };
     let id = string(&args[field]).trim();
     if !field.is_empty() && id.is_empty() {
-        return Ok(tool_error(format!("{field} is required")));
+        return Ok((tool_error(format!("{field} is required")), false));
     }
-    let lib = Visible::load(ctx)?;
+    let include_outfits = matches!(
+        name,
+        "konoasset.list_outfits" | "konoasset.get_outfit_credits"
+    );
+    let snap = {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        Visible::snapshot(&ctx, include_outfits)?
+    };
+    let (lib, outfits) = Visible::from_snapshot(snap);
+    let r18_blocked = match name {
+        "konoasset.get_asset" => lib.asset_r18_blocked(id),
+        "konoasset.list_boxes" => lib.boxes_r18_excluded(),
+        _ => lib.any_r18_excluded(),
+    };
     let data = match name {
         "konoasset.list_assets" => Some(lib.query(args)?),
         "konoasset.get_asset" => lib.detail(id),
         "konoasset.list_boxes" => Some(lib.boxes()),
-        "konoasset.list_outfits" => Some(lib.outfits(ctx)?),
-        "konoasset.get_outfit_credits" => lib.credits(ctx, id)?,
+        "konoasset.list_outfits" => Some(lib.outfits(outfits)),
+        "konoasset.get_outfit_credits" => lib.credits(outfits, id),
         "konoasset.find_compatible_assets" => lib.compatible(id, args["includeManualFit"] == true),
         "konoasset.get_statistics" => Some(lib.stats()),
         _ => unreachable!(),
     };
-    Ok(match data {
+    let payload = match data {
         Some(result) => text_result(result),
         None => tool_error(format!("{kind} not found: {}", privacy::scrub(id))),
-    })
+    };
+    Ok((payload, r18_blocked))
 }
 
-// 実行前に承認・ハッシュ・ツール名を検証。外部プロセスの応答待ちでは Context を保持しない。
+// 実行前に承認・ハッシュ・ツール名・書き込み権限を検証。外部プロセスの応答待ちでは Context を保持しない。
 pub(super) fn prepare_native(
     ctx: &Context,
     native: &Manager,
     body: &Value,
-) -> Option<impl FnOnce() -> Response + Send + use<>> {
+    scope: &str,
+) -> Option<Box<dyn FnOnce() -> Response + Send>> {
     if body["method"] != "tools/call" || ctx.config["allow_native_plugins"] != true {
         return None;
     }
@@ -92,10 +140,21 @@ pub(super) fn prepare_native(
     if !name.starts_with("plugin.") {
         return None;
     }
-    let t = catalog::all(ctx, native)
+    let t = catalog::all(ctx, native, None)
         .ok()?
         .into_iter()
         .find(|t| t["name"] == name && t["source"] == "native_mcp")?;
+    let id = body["id"].clone();
+    if !native_tool_allowed(ctx, scope, &t) {
+        return Some(Box::new(move || {
+            let mut res = respond(
+                StatusCode::OK,
+                json!({"jsonrpc":"2.0","id":id,"result":tool_error(NATIVE_WRITE_DENIED)}),
+            );
+            res.extensions_mut().insert(StatusCode::FORBIDDEN);
+            res
+        }));
+    }
     let call = native.prepare_call(string(&t["pluginId"]), string(&t["localName"]));
     let filter = Filter::new(&ctx.config);
     let args = params
@@ -103,46 +162,67 @@ pub(super) fn prepare_native(
         .filter(|a| a.is_object())
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let id = body["id"].clone();
-    Some(move || {
-        let result = match call.and_then(|run| run(&args)) {
+    Some(Box::new(move || {
+        let (result, r18_blocked) = match call.and_then(|run| run(&args)) {
             Ok(v) => privacy::native_result(v, &filter),
-            Err(_) => tool_error("Tool execution failed"),
+            Err(_) => (tool_error("Tool execution failed"), false),
         };
-        respond(
+        let mut res = respond(
             StatusCode::OK,
             json!({"jsonrpc":"2.0","id":id,"result":result}),
-        )
-    })
+        );
+        res.extensions_mut().insert(R18Blocked(r18_blocked));
+        res
+    }))
 }
 
-fn plugin(ctx: &Context, native: &Manager, name: &str, args: &Value) -> Result<Option<Value>> {
-    let Some(t) = catalog::all(ctx, native)?
-        .into_iter()
-        .find(|t| t["name"] == name && t["source"] == "sandbox_declarative")
-    else {
-        return Ok(None);
+fn plugin(
+    app: &crate::App,
+    native: &Manager,
+    name: &str,
+    args: &Value,
+) -> Result<Option<(Value, bool)>> {
+    let (t, snap) = {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        let Some(t) = catalog::all(&ctx, native, None)?
+            .into_iter()
+            .find(|t| t["name"] == name && t["source"] == "sandbox_declarative")
+        else {
+            return Ok(None);
+        };
+        if !values(&t["permissions"]).iter().any(|p| p == "assets:read") {
+            return Ok(Some((
+                tool_error(format!(
+                    "Sandbox plugin '{}' requires 'assets:read' to query assets via MCP",
+                    string(&t["pluginId"])
+                )),
+                false,
+            )));
+        }
+        let snap = Visible::snapshot(&ctx, false)?;
+        (t, snap)
     };
-    if !values(&t["permissions"]).iter().any(|p| p == "assets:read") {
-        return Ok(Some(tool_error(format!(
-            "Sandbox plugin '{}' requires 'assets:read' to query assets via MCP",
-            string(&t["pluginId"])
-        ))));
-    }
-    let data = Visible::load(ctx)?.query(args)?;
-    Ok(Some(text_result(
-        json!({"pluginId":t["pluginId"],"tool":t["localName"],
-        "count":data["totalMatched"],"items":data["items"]}),
+    let (lib, _) = Visible::from_snapshot(snap);
+    let r18_blocked = lib.any_r18_excluded();
+    let data = lib.query(args)?;
+    Ok(Some((
+        text_result(json!({"pluginId":t["pluginId"],"tool":t["localName"],
+            "count":data["totalMatched"],"items":data["items"]})),
+        r18_blocked,
     )))
 }
 
-fn rpc(ctx: &mut Context, native: &Manager, body: &Value) -> Response {
+fn rpc(app: &crate::App, native: &Manager, body: &Value, scope: &str) -> Response {
     let id = &body["id"];
-    let ok = |result: Value| {
-        respond(
+    let ok = |result: Value, r18_blocked: bool| {
+        let mut r = respond(
             StatusCode::OK,
             json!({"jsonrpc":"2.0","id":id,"result":result}),
-        )
+        );
+        r.extensions_mut().insert(R18Blocked(r18_blocked));
+        r
     };
     let err = |code: i32, message: &str| {
         let mut r = respond(
@@ -157,14 +237,21 @@ fn rpc(ctx: &mut Context, native: &Manager, body: &Value) -> Response {
     }
     match string(&body["method"]) {
         "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
-        "ping" => ok(json!({})),
+        "ping" => ok(json!({}), false),
         "initialize" => ok(
             json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":false}},
             "serverInfo":{"name":"konoasset-plus-mcp","version":VERSION}}),
+            false,
         ),
         "tools/list" => {
-            let Ok(tools) = catalog::all(ctx, native) else {
-                return err(-32603, "Internal error");
+            let tools = {
+                let Ok(ctx) = app.lock() else {
+                    return err(-32603, "Internal error");
+                };
+                match catalog::all(&ctx, native, Some(scope)) {
+                    Ok(tools) => tools,
+                    Err(_) => return err(-32603, "Internal error"),
+                }
             };
             let public = tools
                 .iter()
@@ -173,7 +260,7 @@ fn rpc(ctx: &mut Context, native: &Manager, body: &Value) -> Response {
                 "inputSchema":t["inputSchema"]})
                 })
                 .collect::<Vec<_>>();
-            ok(json!({"tools":public}))
+            ok(json!({"tools":public}), false)
         }
         "tools/call" => {
             let params = &body["params"];
@@ -187,7 +274,7 @@ fn rpc(ctx: &mut Context, native: &Manager, body: &Value) -> Response {
                 return err(-32602, "Missing tool name");
             }
             let result = if catalog::CORE.iter().any(|t| t["name"] == name) {
-                core(ctx, name, args).map(Some)
+                core(app, name, args, scope).map(Some)
             } else if let Some(rest) = name.strip_prefix("plugin.") {
                 if !rest.contains('.') {
                     return err(
@@ -195,14 +282,14 @@ fn rpc(ctx: &mut Context, native: &Manager, body: &Value) -> Response {
                         &format!("Invalid plugin tool name: {}", privacy::scrub(name)),
                     );
                 }
-                plugin(ctx, native, name, args)
+                plugin(app, native, name, args)
             } else {
                 Ok(None)
             };
             match result {
-                Ok(Some(result)) => ok(result),
+                Ok(Some((result, r18_blocked))) => ok(result, r18_blocked),
                 Ok(None) => err(-32601, &format!("Tool not found: {}", privacy::scrub(name))),
-                Err(_) => ok(tool_error("Tool execution failed")),
+                Err(_) => ok(tool_error("Tool execution failed"), false),
             }
         }
         method => err(
@@ -228,7 +315,7 @@ fn query(parts: &Parts) -> Value {
     params
 }
 
-fn rest(ctx: &mut Context, parts: &Parts, body: &Value) -> Result<Response> {
+fn rest(app: &crate::App, parts: &Parts, body: &Value, scope: &str) -> Result<Response> {
     let path = parts.uri.path();
     let unknown = || {
         error(
@@ -243,11 +330,22 @@ fn rest(ctx: &mut Context, parts: &Parts, body: &Value) -> Result<Response> {
         if path != "/api/v1/downloads/import" {
             return Ok(unknown());
         }
-        if !writable(ctx) {
+        let can_write = {
+            let ctx = app
+                .lock()
+                .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+            writable(&ctx, scope)
+        };
+        if !can_write {
             return Ok(error(StatusCode::FORBIDDEN, import::DENIED));
         }
-        return Ok(match import::run(ctx, body) {
-            Ok(data) => respond(StatusCode::OK, data),
+        return Ok(match import::run_unlocked(app, body, scope) {
+            Ok(data) => {
+                let r18_blocked = data["skippedSensitiveCount"].as_u64().unwrap_or(0) > 0;
+                let mut res = respond(StatusCode::OK, data);
+                res.extensions_mut().insert(R18Blocked(r18_blocked));
+                res
+            }
             Err(_) => error(StatusCode::BAD_REQUEST, "Import failed"),
         });
     }
@@ -255,59 +353,74 @@ fn rest(ctx: &mut Context, parts: &Parts, body: &Value) -> Result<Response> {
         return Ok(unknown());
     }
     let params = query(parts);
-    let lib = Visible::load(ctx)?;
-    let data = match path {
-        "/api/v1/assets" => lib.query(&params)?,
-        "/api/v1/boxes" => lib.boxes(),
-        "/api/v1/outfits" => lib.outfits(ctx)?,
-        "/api/v1/stats" => lib.stats(),
+    let include_outfits = path == "/api/v1/outfits"
+        || (path.starts_with("/api/v1/outfits/") && path.ends_with("/credits"));
+    let snap = {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        Visible::snapshot(&ctx, include_outfits)?
+    };
+    let (lib, outfits) = Visible::from_snapshot(snap);
+    let (data, r18_blocked) = match path {
+        "/api/v1/assets" => (lib.query(&params)?, lib.any_r18_excluded()),
+        "/api/v1/boxes" => (lib.boxes(), lib.boxes_r18_excluded()),
+        "/api/v1/outfits" => (lib.outfits(outfits), lib.any_r18_excluded()),
+        "/api/v1/stats" => (lib.stats(), lib.any_r18_excluded()),
         _ => {
-            let (kind, id, data) = if let Some(rest) = path.strip_prefix("/api/v1/assets/") {
+            let (kind, id, data, blocked) = if let Some(rest) = path.strip_prefix("/api/v1/assets/") {
                 let compat = rest.strip_suffix("/compatible");
                 let id = percent_decode(compat.unwrap_or(rest).trim_matches('/'));
-                let data = if compat.is_some() {
+                let (data, blocked) = if compat.is_some() {
                     let manual = matches!(
                         string(&params["includeManualFit"]).to_lowercase().as_str(),
                         "1" | "true" | "yes"
                     );
-                    lib.compatible(id.trim(), manual)
+                    let excluded = lib.any_r18_excluded();
+                    (lib.compatible(id.trim(), manual), excluded)
                 } else {
-                    lib.detail(id.trim())
+                    (lib.detail(id.trim()), lib.asset_r18_blocked(id.trim()))
                 };
-                ("Asset", id, data)
+                ("Asset", id, data, blocked)
             } else if let Some(oid) = path
                 .strip_prefix("/api/v1/outfits/")
                 .and_then(|s| s.strip_suffix("/credits"))
             {
                 let id = percent_decode(oid.trim_matches('/'));
-                let data = lib.credits(ctx, id.trim())?;
-                ("Outfit", id, data)
+                let blocked = lib.any_r18_excluded();
+                let data = lib.credits(outfits, id.trim());
+                ("Outfit", id, data, blocked)
             } else {
                 return Ok(unknown());
             };
             let Some(item) = data else {
-                return Ok(error(
+                let mut res = error(
                     StatusCode::NOT_FOUND,
                     format!("{kind} not found: {}", privacy::scrub(&id)),
-                ));
+                );
+                res.extensions_mut().insert(R18Blocked(blocked));
+                return Ok(res);
             };
-            item
+            (item, blocked)
         }
     };
-    Ok(respond(StatusCode::OK, data))
+    let mut res = respond(StatusCode::OK, data);
+    res.extensions_mut().insert(R18Blocked(r18_blocked));
+    Ok(res)
 }
 
 pub(super) fn handle(
-    ctx: &mut Context,
+    app: &crate::App,
     native: &Manager,
     parts: &Parts,
     body: &Value,
+    scope: &str,
 ) -> Result<Response> {
     if parts.uri.path() == "/mcp" {
-        return Ok(rpc(ctx, native, body));
+        return Ok(rpc(app, native, body, scope));
     }
     // 内部エラーの詳細には DB の情報やローカルパスが含まれることがある。
-    Ok(rest(ctx, parts, body)
+    Ok(rest(app, parts, body, scope)
         .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Request failed")))
 }
 
@@ -330,5 +443,62 @@ mod tests {
         assert_eq!(args["query"], "one two");
         assert_eq!(args["boxId"], "b");
         assert_eq!(args["limit"], "4");
+    }
+
+    #[test]
+    fn native_tool_write_policy_requires_explicit_readonly_or_write_permission() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::defaults();
+        cfg["konoasset_data_dir"] = json!(root.path());
+        cfg["plugin_data_dir"] = json!(root.path());
+        cfg["mcp_allow_write"] = json!(false);
+        cfg["mcp_local_full_token_enabled"] = json!(false);
+        let make_ctx = |config: Value| Context {
+            path: root.path().join("config.json"),
+            config,
+            library_root: root.path().to_path_buf(),
+            library_id: None,
+            managed: false,
+            db: None,
+            desktop: Default::default(),
+            watch_cache: Default::default(),
+            settings_changed: tokio::sync::watch::channel(()).0,
+        };
+        let ctx = make_ctx(cfg.clone());
+        let write_tool = json!({"name":"plugin.demo.mutate","source":"native_mcp","readOnly":false});
+        let undeclared_tool = json!({"name":"plugin.demo.unknown","source":"native_mcp"});
+        let readonly_tool = json!({"name":"plugin.demo.inspect","source":"native_mcp","readOnly":true});
+
+        // H-4: 自己申告 readOnly: true は明示承認がない限り拒否される。
+        assert!(!native_tool_allowed(&ctx, "standard", &write_tool));
+        assert!(!native_tool_allowed(&ctx, "standard", &undeclared_tool));
+        assert!(!native_tool_allowed(&ctx, "standard", &readonly_tool));
+
+        // H-4: mcp_local_full_token_enabled == false の場合でも standard トークンで書き込み不可。
+        let mut cfg_write_no_full = cfg.clone();
+        cfg_write_no_full["mcp_allow_write"] = json!(true);
+        cfg_write_no_full["mcp_local_full_token_enabled"] = json!(false);
+        let ctx_write_no_full = make_ctx(cfg_write_no_full);
+        assert!(!writable(&ctx_write_no_full, "standard"));
+        assert!(!native_tool_allowed(&ctx_write_no_full, "standard", &write_tool));
+        assert!(!native_tool_allowed(&ctx_write_no_full, "standard", &readonly_tool));
+
+        // 明示的に承認された readOnly ツールのみ standard スコープで許可。
+        let mut cfg_approved = cfg.clone();
+        cfg_approved["mcp_trusted_native_readonly_tools"] = json!(["plugin.demo.inspect"]);
+        let ctx_approved = make_ctx(cfg_approved);
+        assert!(native_tool_allowed(&ctx_approved, "standard", &readonly_tool));
+        assert!(!native_tool_allowed(&ctx_approved, "standard", &write_tool));
+
+        // local_full 有効時かつ mcp_allow_write=true のときのみ local_full で書き込み許可。
+        let mut cfg_full = cfg;
+        cfg_full["mcp_allow_write"] = json!(true);
+        cfg_full["mcp_local_full_token_enabled"] = json!(true);
+        let ctx_full = make_ctx(cfg_full);
+        assert!(!writable(&ctx_full, "standard"));
+        assert!(writable(&ctx_full, "local_full"));
+        assert!(!native_tool_allowed(&ctx_full, "standard", &write_tool));
+        assert!(native_tool_allowed(&ctx_full, "local_full", &write_tool));
+        assert!(!native_tool_allowed(&ctx_full, "standard", &readonly_tool));
     }
 }

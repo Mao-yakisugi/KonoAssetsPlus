@@ -59,7 +59,10 @@ pub(super) fn scan(db: &Connection, root: &Path) -> Result<Value> {
             if !dir.is_dir() {
                 continue;
             }
-            let id = dir.file_name().unwrap().to_string_lossy();
+            let Some(name) = dir.file_name() else {
+                continue;
+            };
+            let id = name.to_string_lossy();
             skipped += walk(root, &dir, |path, size| {
                 let mut digest = Sha256::new();
                 io::copy(&mut fs::File::open(path)?, &mut digest)?;
@@ -91,8 +94,12 @@ pub(super) fn duplicates(db: &Connection) -> Result<Vec<Value>> {
         if groups.last().is_none_or(|g| g["sha256"] != hash) {
             groups.push(json!({"sha256":hash,"matches":[]}));
         }
-        let group = groups.last_mut().unwrap();
-        let items = group["matches"].as_array_mut().unwrap();
+        let group = groups
+            .last_mut()
+            .expect("groups is guaranteed non-empty after push");
+        let items = group["matches"]
+            .as_array_mut()
+            .expect("matches field initialized as JSON array");
         items.push(json!({"sha256":hash,"asset_id":row.get::<_,String>(1)?,
             "rel_path":row.get::<_,String>(2)?,"file_size":row.get::<_,i64>(3)?,
             "indexed_at":row.get::<_,String>(4)?}));

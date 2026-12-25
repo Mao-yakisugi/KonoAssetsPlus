@@ -157,7 +157,8 @@ pub(super) fn rematch(ctx: &Context, bid: &str) -> Result<Value> {
 
 fn shop_url(a: &Value) -> String {
     static SHOP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"https?://[a-zA-Z0-9-]+\.booth\.pm/(?:[a-z]{2}/)?items/\d+").unwrap()
+        Regex::new(r"https?://[a-zA-Z0-9-]+\.booth\.pm/(?:[a-z]{2}/)?items/\d+")
+            .expect("valid SHOP regex literal")
     });
     let link = codec::url(s(&a["extra"]["booth_shop_url"]));
     if !link.is_empty() {

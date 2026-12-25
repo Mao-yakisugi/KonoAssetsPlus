@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashSet};
 pub(super) struct Visible {
     lib: Library,
     ids: HashSet<String>,
+    excluded_assets: HashSet<String>,
+    excluded_boxes: usize,
 }
 
 fn display(v: &Value) -> String {
@@ -23,26 +25,50 @@ fn scalar(v: &Value) -> Value {
     }
 }
 
+pub(super) struct VisibleSnapshot {
+    lib: Library,
+    outfits: Option<Vec<Value>>,
+}
+
 impl Visible {
-    pub(super) fn load(ctx: &Context) -> Result<Self> {
-        let mut lib = Library::from_assets(ctx, assets::list_enriched_assets(ctx)?)?;
+    /// Mutex<Context> を保持したまま重いフィルタリング・検索・集計を行わないよう、
+    /// DB/メタデータのスナップショット取得のみをロック内で実行する。
+    pub(super) fn snapshot(ctx: &Context, include_outfits: bool) -> Result<VisibleSnapshot> {
+        let lib = Library::from_assets(ctx, assets::list_enriched_assets(ctx)?)?;
+        let outfits = if include_outfits {
+            Some(storage::list_outfits(ctx.conn()?)?)
+        } else {
+            None
+        };
+        Ok(VisibleSnapshot { lib, outfits })
+    }
+
+    pub(super) fn from_snapshot(snap: VisibleSnapshot) -> (Self, Vec<Value>) {
+        let mut lib = snap.lib;
         for b in &lib.boxes {
             if check_text(&lib.filter, string(&b["name"])) {
                 lib.hidden.insert(string(&b["id"]).to_owned());
             }
         }
+        let excluded_boxes = lib
+            .boxes
+            .iter()
+            .filter(|b| lib.hidden.contains(string(&b["id"])))
+            .count();
+        let mut excluded_assets = HashSet::new();
         lib.assets.retain(|a| {
             let id = string(&a["id"]);
-            !id.is_empty()
-                && id == scrub(id)
-                && !lib.sensitive.contains(id)
-                && !DEFAULT.sensitive(a)
-                && !lib
+            if id.is_empty() || id != scrub(id) {
+                return false;
+            }
+            let sensitive = lib.sensitive.contains(id)
+                || DEFAULT.sensitive(a)
+                || lib
                     .links
                     .boxes
                     .get(id)
                     .is_some_and(|ids| ids.iter().any(|x| lib.hidden.contains(x)))
-                && !check_text(
+                || check_text(
                     &lib.filter,
                     &format!(
                         "{} {} {} {}",
@@ -51,14 +77,39 @@ impl Visible {
                         texts(&a["extra"]["avatar_compat_tags"]).join(" "),
                         texts(&a["supportedAvatars"]).join(" ")
                     ),
-                )
+                );
+            if sensitive {
+                excluded_assets.insert(id.to_owned());
+                return false;
+            }
+            true
         });
         let ids = lib
             .assets
             .iter()
             .map(|a| string(&a["id"]).to_owned())
             .collect();
-        Ok(Self { lib, ids })
+        (
+            Self {
+                lib,
+                ids,
+                excluded_assets,
+                excluded_boxes,
+            },
+            snap.outfits.unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn any_r18_excluded(&self) -> bool {
+        !self.excluded_assets.is_empty() || self.excluded_boxes > 0
+    }
+
+    pub(super) fn asset_r18_blocked(&self, id: &str) -> bool {
+        self.excluded_assets.contains(id)
+    }
+
+    pub(super) fn boxes_r18_excluded(&self) -> bool {
+        self.excluded_boxes > 0
     }
 
     fn summary(&self, a: &Value) -> Value {
@@ -196,22 +247,19 @@ impl Visible {
         Some(o)
     }
 
-    pub(super) fn outfits(&self, ctx: &Context) -> Result<Value> {
-        let items = storage::list_outfits(ctx.conn()?)?
+    pub(super) fn outfits(&self, raw_outfits: Vec<Value>) -> Value {
+        let items = raw_outfits
             .into_iter()
             .filter_map(|o| self.outfit(o))
             .collect::<Vec<_>>();
-        Ok(json!({"count":items.len(),"items":items}))
+        json!({"count":items.len(),"items":items})
     }
 
-    pub(super) fn credits(mut self, ctx: &Context, id: &str) -> Result<Option<Value>> {
-        let Some(o) = storage::list_outfits(ctx.conn()?)?
+    pub(super) fn credits(mut self, raw_outfits: Vec<Value>, id: &str) -> Option<Value> {
+        let o = raw_outfits
             .into_iter()
             .find(|o| o["id"] == id)
-            .and_then(|o| self.outfit(o))
-        else {
-            return Ok(None);
-        };
+            .and_then(|o| self.outfit(o))?;
         for a in &mut self.lib.assets {
             for key in ["name", "creator"] {
                 a["description"][key] = json!(clean(&a["description"][key]));
@@ -235,7 +283,7 @@ impl Visible {
             .collect::<Vec<_>>();
         credits["count"] = json!(items.len());
         credits["markdown"] = json!(lines.join("\n"));
-        Ok(Some(json!({"outfitId":id,"credits":credits})))
+        Some(json!({"outfitId":id,"credits":credits}))
     }
 
     pub(super) fn compatible(mut self, id: &str, manual: bool) -> Option<Value> {

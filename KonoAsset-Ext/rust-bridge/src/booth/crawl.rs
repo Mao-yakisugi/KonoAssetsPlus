@@ -13,7 +13,9 @@ pub(super) fn enriched(ctx: &Context) -> Result<Value> {
     })?;
     let mut rows = items(ctx.conn()?)?;
     for it in &mut rows {
-        let found = existing.get(&it["booth_item_id"].as_i64().unwrap());
+        let found = it["booth_item_id"]
+            .as_i64()
+            .and_then(|id| existing.get(&id));
         it["alreadyInKonoAsset"] = json!(found.is_some());
         it["existingAssetId"] = json!(found.map(|(id, _)| id));
         it["existingAssetName"] = json!(found.map(|(_, name)| name));
@@ -139,17 +141,19 @@ pub(crate) fn tags(body: &Value) -> Result<Value> {
     for id in spaced(ids, delay(body, 0.35)) {
         match metadata(id) {
             Ok(mut item) => {
-                item.as_object_mut().unwrap().retain(|k, _| {
-                    matches!(
-                        k.as_str(),
-                        "boothItemId"
-                            | "title"
-                            | "creator"
-                            | "categoryHint"
-                            | "shopItemUrl"
-                            | "tags"
-                    )
-                });
+                if let Some(obj) = item.as_object_mut() {
+                    obj.retain(|k, _| {
+                        matches!(
+                            k.as_str(),
+                            "boothItemId"
+                                | "title"
+                                | "creator"
+                                | "categoryHint"
+                                | "shopItemUrl"
+                                | "tags"
+                        )
+                    });
+                }
                 items.push(item);
             }
             Err(e) => errors.push(json!({"boothItemId":id,"error":e.to_string()})),
@@ -160,27 +164,51 @@ pub(crate) fn tags(body: &Value) -> Result<Value> {
     )
 }
 
-pub(super) fn fetch(ctx: &Context, body: &Value) -> Result<Value> {
-    let db = ctx.conn()?;
+pub(crate) fn fetch_unlocked(app: &crate::App, body: &Value) -> Result<Value> {
     let filter = selection(body)?;
-    let targets = items(db)?.into_iter().filter(|item| match &filter {
-        Some(f) => f.contains(&item["booth_item_id"].as_i64().unwrap()),
-        None => matches!(string(&item["status"]), "queued" | "error"),
-    });
+    let wait = delay(body, 0.6);
+    let targets: Vec<(i64, String)> = {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        let db = ctx.conn()?;
+        items(db)?
+            .into_iter()
+            .filter_map(|item| {
+                let id = item["booth_item_id"].as_i64()?;
+                let keep = match &filter {
+                    Some(f) => f.contains(&id),
+                    None => matches!(string(&item["status"]), "queued" | "error"),
+                };
+                keep.then(|| (id, string(&item["url"]).to_owned()))
+            })
+            .collect()
+    };
+    // C-2: 外部 HTTP 取得およびレート制限待機は Mutex<Context> を解放した状態で実行する。
+    let mut fetched = Vec::with_capacity(targets.len());
+    for (id, orig_url) in spaced(targets, wait) {
+        fetched.push((id, orig_url, metadata(id)));
+    }
     let mut rows = vec![];
     let mut errors = 0;
-    for item in spaced(targets, delay(body, 0.6)) {
-        let id = item["booth_item_id"].as_i64().unwrap();
-        let meta = metadata(id);
+    for (id, orig_url, meta) in fetched {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        let db = ctx.conn()?;
         ctx.check_identity()?;
         let saved = match meta {
             Ok(m) => {
-                let url = preferred_url(string(&item["url"]), string(&m["shopItemUrl"]), Some(id));
+                let url = preferred_url(&orig_url, string(&m["shopItemUrl"]), Some(id));
+                let lic_json = assets::normalize_license_candidate(&Value::Null, string(&m["description"]))
+                    .and_then(|v| serde_json::to_string(&v).ok())
+                    .unwrap_or_default();
                 db.query_row("UPDATE booth_crawl_list SET url=?,title=?,creator=?,category_hint=?,price=?,
-                    thumbnail_url=?,status='fetched',error_message='',is_adult=MAX(is_adult,?),fetched_at=?
+                    thumbnail_url=?,status='fetched',error_message='',is_adult=MAX(is_adult,?),
+                    license_json=COALESCE(NULLIF(?, ''), license_json),fetched_at=?
                     WHERE booth_item_id=? RETURNING *",
                     params![url,string(&m["title"]),string(&m["creator"]),string(&m["categoryHint"]),string(&m["price"]),
-                        string(&m["thumbnailUrl"]),m["isAdult"]==true,crate::now(),id],row)?
+                        string(&m["thumbnailUrl"]),m["isAdult"]==true,lic_json,crate::now(),id],row)?
             }
             Err(e) => {
                 errors += 1;
@@ -195,12 +223,13 @@ pub(super) fn fetch(ctx: &Context, body: &Value) -> Result<Value> {
     )
 }
 
-fn capture_item(
+fn capture_item_with_meta(
     ctx: &Context,
     raw: &Value,
     id: i64,
     mut url: String,
     purchased: bool,
+    prefetched_meta: Option<&Value>,
 ) -> Result<Value> {
     let db = ctx.conn()?;
     let mut fields = [
@@ -214,8 +243,7 @@ fn capture_item(
     .map(|k| field(raw, k));
     let mut tags = clean(&raw["tags"]);
     let mut adult = flag(raw, "isAdult", false) || flag(raw, "is_adult", false);
-    let needs_meta = [0, 1, 4, 5].iter().any(|i| fields[*i].is_empty()) || !record::shop_url(&url);
-    if needs_meta && let Ok(m) = metadata(id) {
+    if let Some(m) = prefetched_meta {
         for (value, key) in fields.iter_mut().zip([
             "title",
             "creator",
@@ -225,7 +253,7 @@ fn capture_item(
             "description",
         ]) {
             if value.is_empty() {
-                *value = field(&m, key)
+                *value = field(m, key)
             }
         }
         if tags.is_empty() {
@@ -249,10 +277,15 @@ fn capture_item(
     };
     let kind = if purchased { "purchased" } else { "wishlist" };
     let now = crate::now();
+    let norm_license = assets::normalize_license_candidate(&raw["license"], &description);
+    let license_json = norm_license
+        .as_ref()
+        .and_then(|v| serde_json::to_string(v).ok())
+        .unwrap_or_default();
     let mut saved=db.query_row(
         "INSERT INTO booth_crawl_list(booth_item_id,url,title,creator,category_hint,price,thumbnail_url,
-            status,list_type,source,booth_tags,is_adult,added_at,fetched_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            status,list_type,source,booth_tags,is_adult,license_json,added_at,fetched_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(booth_item_id) DO UPDATE SET
             url=excluded.url, title=COALESCE(NULLIF(excluded.title,''),title),
             creator=COALESCE(NULLIF(excluded.creator,''),creator),
@@ -261,20 +294,37 @@ fn capture_item(
             thumbnail_url=COALESCE(NULLIF(excluded.thumbnail_url,''),thumbnail_url),
             booth_tags=COALESCE(NULLIF(excluded.booth_tags,'[]'),booth_tags),
             is_adult=MAX(is_adult,excluded.is_adult),
+            license_json=COALESCE(NULLIF(excluded.license_json,''),license_json),
             list_type=CASE WHEN excluded.list_type='purchased' THEN 'purchased' ELSE list_type END,
             source=excluded.source,
             status=CASE WHEN status IN ('registered','pending') OR excluded.title='' THEN status ELSE 'fetched' END,
             fetched_at=excluded.fetched_at RETURNING *",
-        params![id,url,title,creator,category,price,image,status,kind,source,json_strings(&tags),adult,now,
+        params![id,url,title,creator,category,price,image,status,kind,source,json_strings(&tags),adult,license_json,now,
             if title.is_empty(){""}else{now.as_str()}],row)?;
     if !description.is_empty() {
         saved["description"] = json!(description)
+    }
+    if let Some(lic) = norm_license {
+        saved["license"] = lic;
     }
     saved["meta"] = record::meta(&raw["meta"], "booth", &json!(price));
     Ok(saved)
 }
 
-pub(super) fn capture(ctx: &Context, body: &Value) -> Result<Value> {
+pub(crate) fn capture_unlocked(app: &crate::App, body: &Value) -> Result<Value> {
+    capture_unlocked_with(app, body, metadata, register::fetch_thumbnail_with_fallback)
+}
+
+pub(super) fn capture_unlocked_with<Fm, Ft>(
+    app: &crate::App,
+    body: &Value,
+    mut meta_fetcher: Fm,
+    thumb_fetcher: Ft,
+) -> Result<Value>
+where
+    Fm: FnMut(i64) -> Result<Value>,
+    Ft: FnMut(i64, &str) -> Option<(&'static str, Vec<u8>)>,
+{
     let input = if body["items"].is_null()
         && (body.get("url").is_some() || body.get("boothItemId").is_some())
     {
@@ -283,16 +333,27 @@ pub(super) fn capture(ctx: &Context, body: &Value) -> Result<Value> {
         ensure!(body["items"].is_array(), "items must be a list");
         values(&body["items"])
     };
-    let option = |key: &str, cfg: &str| {
-        if body[key].is_null() {
-            ctx.config[cfg] == true
-        } else {
-            flag(body, key, false)
-        }
+    let (expected_library_id, capture_all, auto_register_purchased, allow_if_running) = {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        let option = |key: &str, cfg: &str| {
+            if body[key].is_null() {
+                ctx.config[cfg] == true
+            } else {
+                flag(body, key, false)
+            }
+        };
+        (
+            ctx.library_id.clone(),
+            option("captureUnpurchased", "booth_capture_unpurchased"),
+            option("autoRegisterPurchased", "booth_auto_register_purchased"),
+            crate::resolve_allow_if_running(&ctx.config, body),
+        )
     };
-    let capture_all = option("captureUnpurchased", "booth_capture_unpurchased");
-    let mut captured = vec![];
-    let mut purchased_ids = vec![];
+
+    // M-01: 外部 BOOTH メタデータ取得は Mutex<Context> を解放した状態で実行する。
+    let mut prepared: Vec<(&Value, i64, String, bool, Option<Value>)> = Vec::new();
     let mut skipped = 0;
     for raw in input {
         let purchased = flag(raw, "purchased", false);
@@ -307,30 +368,75 @@ pub(super) fn capture(ctx: &Context, body: &Value) -> Result<Value> {
             booth_id(&raw["boothItemId"]).map(|id| (id, normalize_url(url, Some(id))))
         };
         let Some((id, url)) = pair else { continue };
-        captured.push(capture_item(ctx, raw, id, url, purchased)?);
-        if purchased {
-            purchased_ids.push(id)
-        }
+        let needs_meta = ["title", "creator", "thumbnailUrl", "description"]
+            .iter()
+            .any(|k| field(raw, k).is_empty())
+            || !record::shop_url(&url);
+        let prefetched = if needs_meta {
+            meta_fetcher(id).ok()
+        } else {
+            None
+        };
+        prepared.push((raw, id, url, purchased, prefetched));
     }
+
+    let (mut captured, purchased_ids) = {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        ensure!(
+            ctx.library_id == expected_library_id,
+            "ライブラリが変更されました。画面を再読み込みしてください"
+        );
+        ctx.check_identity()?;
+        let mut captured = Vec::with_capacity(prepared.len());
+        let mut purchased_ids = Vec::new();
+        for (raw, id, url, purchased, prefetched) in prepared {
+            captured.push(capture_item_with_meta(
+                &ctx,
+                raw,
+                id,
+                url,
+                purchased,
+                prefetched.as_ref(),
+            )?);
+            if purchased {
+                purchased_ids.push(id);
+            }
+        }
+        (captured, purchased_ids)
+    };
+
     let mut result = Value::Null;
     let mut deferred = false;
-    if !purchased_ids.is_empty() && option("autoRegisterPurchased", "booth_auto_register_purchased")
-    {
-        match register::booth(
-            ctx,
+    if !purchased_ids.is_empty() && auto_register_purchased {
+        match register::booth_items_unlocked_with(
+            app,
             &json!({"defaultTags":["自動登録"]}),
             &purchased_ids,
             &captured,
+            allow_if_running,
+            thumb_fetcher,
         ) {
             Ok(v) => result = v,
             Err(e) if e.is::<protection::Running>() => {
+                let ctx = app
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+                ensure!(
+                    ctx.library_id == expected_library_id,
+                    "ライブラリが変更されました。画面を再読み込みしてください"
+                );
                 ctx.check_identity()?;
                 let tx = ctx.conn()?.unchecked_transaction()?;
                 for item in &mut captured {
-                    if item["list_type"] == "purchased" && item["status"] != "registered" {
+                    if item["list_type"] == "purchased"
+                        && item["status"] != "registered"
+                        && let Some(bid) = item["booth_item_id"].as_i64()
+                    {
                         tx.execute(
                             "UPDATE booth_crawl_list SET status='pending' WHERE booth_item_id=?",
-                            [item["booth_item_id"].as_i64().unwrap()],
+                            [bid],
                         )?;
                         item["status"] = json!("pending");
                     }

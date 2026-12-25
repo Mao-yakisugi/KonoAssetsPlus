@@ -22,7 +22,6 @@ const SAFE: &[&str] = &[
     "unity_toggle_hotkey_enabled",
     "unity_toggle_hotkey",
     "app_shortcuts_enabled",
-    "allowed_origins",
 ];
 
 fn s(v: &Value) -> &str {
@@ -123,7 +122,9 @@ fn preview(bundle: &Value, map: &Lookup) -> Value {
             "assetExtras":array(&bundle["assetExtras"]).len(),"assetLicenses":array(&bundle["assetLicenses"]).len(),
             "plugins":bundle["plugins"].as_object().map_or(0,|m|m.len()),
             "hasClientPrefs":bundle["clientPrefs"].as_object().is_some_and(|p|!p.is_empty())},
-        "configKeys":keys,"securityNote":"認証トークン・MCP/API有効化状態・ネイティブプラグイン許可は安全のため自動復元されません。"
+        "configKeys":keys,
+        "securityNoteCode":"migration_security_note_excluded",
+        "securityNote":"認証トークン・MCP/API有効化状態・ネイティブプラグイン許可は安全のため自動復元されません。"
     })
 }
 

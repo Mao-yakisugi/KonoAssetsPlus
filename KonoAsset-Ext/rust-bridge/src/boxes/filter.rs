@@ -17,6 +17,291 @@ const DEFAULTS: &[&str] = &[
     "hentai",
     "センシティブ",
 ];
+fn is_invisible_or_combining(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c as u32,
+            0x00AD
+                | 0x0300..=0x036F
+                | 0x061C
+                | 0x115F..=0x1160
+                | 0x17B4..=0x17B5
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x206F
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0xE0100..=0xE01EF
+        )
+}
+
+fn map_math_alphanumeric(cp: u32) -> Option<char> {
+    let offset = |start: u32, len: u32, base: u8| -> Option<char> {
+        if cp >= start && cp < start + len {
+            Some((base + (cp - start) as u8) as char)
+        } else {
+            None
+        }
+    };
+    // Mathematical Bold / Italic / Bold Italic / Script / Fraktur / Sans-Serif / Monospace
+    for &(upper_start, lower_start) in &[
+        (0x1D400, 0x1D41A),
+        (0x1D434, 0x1D44E),
+        (0x1D468, 0x1D482),
+        (0x1D49C, 0x1D4B6),
+        (0x1D4D0, 0x1D4EA),
+        (0x1D504, 0x1D51E),
+        (0x1D538, 0x1D552),
+        (0x1D56C, 0x1D586),
+        (0x1D5A0, 0x1D5BA),
+        (0x1D5D4, 0x1D5EE),
+        (0x1D608, 0x1D622),
+        (0x1D63C, 0x1D656),
+        (0x1D670, 0x1D68A),
+    ] {
+        if let Some(ch) = offset(upper_start, 26, b'A').or_else(|| offset(lower_start, 26, b'a')) {
+            return Some(ch);
+        }
+    }
+    // Mathematical Digits (Bold, Double-struck, Sans-serif, Sans-serif Bold, Monospace)
+    for &digit_start in &[0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6] {
+        if let Some(ch) = offset(digit_start, 10, b'0') {
+            return Some(ch);
+        }
+    }
+    None
+}
+
+fn halfwidth_kana_base(c: char) -> Option<char> {
+    Some(match c {
+        '｡' => '。',
+        '｢' => '「',
+        '｣' => '」',
+        '､' => '、',
+        '･' => '・',
+        'ｦ' => 'ヲ',
+        'ｧ' => 'ァ',
+        'ｨ' => 'ィ',
+        'ｩ' => 'ゥ',
+        'ｪ' => 'ェ',
+        'ｫ' => 'ォ',
+        'ｬ' => 'ャ',
+        'ｭ' => 'ュ',
+        'ｮ' => 'ョ',
+        'ｯ' => 'ッ',
+        'ｰ' => 'ー',
+        'ｱ' => 'ア',
+        'ｲ' => 'イ',
+        'ｳ' => 'ウ',
+        'ｴ' => 'エ',
+        'ｵ' => 'オ',
+        'ｶ' => 'カ',
+        'ｷ' => 'キ',
+        'ｸ' => 'ク',
+        'ｹ' => 'ケ',
+        'ｺ' => 'コ',
+        'ｻ' => 'サ',
+        'ｼ' => 'シ',
+        'ｽ' => 'ス',
+        'ｾ' => 'セ',
+        'ｿ' => 'ソ',
+        'ﾀ' => 'タ',
+        'ﾁ' => 'チ',
+        'ﾂ' => 'ツ',
+        'ﾃ' => 'テ',
+        'ﾄ' => 'ト',
+        'ﾅ' => 'ナ',
+        'ﾆ' => 'ニ',
+        'ﾇ' => 'ヌ',
+        'ﾈ' => 'ネ',
+        'ﾉ' => 'ノ',
+        'ﾊ' => 'ハ',
+        'ﾋ' => 'ヒ',
+        'ﾌ' => 'フ',
+        'ﾍ' => 'ヘ',
+        'ﾎ' => 'ホ',
+        'ﾏ' => 'マ',
+        'ﾐ' => 'ミ',
+        'ﾑ' => 'ム',
+        'ﾒ' => 'メ',
+        'ﾓ' => 'モ',
+        'ﾔ' => 'ヤ',
+        'ﾕ' => 'ユ',
+        'ﾖ' => 'ヨ',
+        'ﾗ' => 'ラ',
+        'ﾘ' => 'リ',
+        'ﾙ' => 'ル',
+        'ﾚ' => 'レ',
+        'ﾛ' => 'ロ',
+        'ﾜ' => 'ワ',
+        'ﾝ' => 'ン',
+        'ﾞ' => '゛',
+        'ﾟ' => '゜',
+        _ => return None,
+    })
+}
+
+fn combine_voiced_kana(base: char, mark: char) -> Option<char> {
+    match mark {
+        'ﾞ' => Some(match base {
+            'ウ' => 'ヴ',
+            'カ' => 'ガ',
+            'キ' => 'ギ',
+            'ク' => 'グ',
+            'ケ' => 'ゲ',
+            'コ' => 'ゴ',
+            'サ' => 'ザ',
+            'シ' => 'ジ',
+            'ス' => 'ズ',
+            'セ' => 'ゼ',
+            'ソ' => 'ゾ',
+            'タ' => 'ダ',
+            'チ' => 'ヂ',
+            'ツ' => 'ヅ',
+            'テ' => 'デ',
+            'ト' => 'ド',
+            'ハ' => 'バ',
+            'ヒ' => 'ビ',
+            'フ' => 'ブ',
+            'ヘ' => 'ベ',
+            'ホ' => 'ボ',
+            _ => return None,
+        }),
+        'ﾟ' => Some(match base {
+            'ハ' => 'パ',
+            'ヒ' => 'ピ',
+            'フ' => 'プ',
+            'ヘ' => 'ペ',
+            'ホ' => 'ポ',
+            _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+/// NFKC 互換正規化と制御文字・ゼロ幅文字・不可視文字の除去を行い、フィルタ回避を防ぐ。
+pub(crate) fn normalize_for_filter(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if is_invisible_or_combining(c) {
+            continue;
+        }
+        let cp = c as u32;
+        // Fullwidth ASCII variants (FF01..=FF5E -> 21..=7E)
+        if (0xFF01..=0xFF5E).contains(&cp) {
+            out.push((cp - 0xFEE0) as u8 as char);
+            continue;
+        }
+        // Ideographic space
+        if c == '\u{3000}' {
+            out.push(' ');
+            continue;
+        }
+        // Unicode hyphens / dashes / minus signs -> ASCII '-'
+        if matches!(
+            cp,
+            0x2010..=0x2015 | 0x2212 | 0xFE58 | 0xFE63
+        ) {
+            out.push('-');
+            continue;
+        }
+        // Circled numbers 1..=20 (①..⑳)
+        if (0x2460..=0x2473).contains(&cp) {
+            let n = cp - 0x2460 + 1;
+            out.push_str(&n.to_string());
+            continue;
+        }
+        // Parenthesized / period numbers 1..=20
+        if (0x2474..=0x2487).contains(&cp) {
+            let n = cp - 0x2474 + 1;
+            out.push_str(&n.to_string());
+            continue;
+        }
+        if (0x2488..=0x249B).contains(&cp) {
+            let n = cp - 0x2488 + 1;
+            out.push_str(&n.to_string());
+            continue;
+        }
+        // Circled Latin letters A..=Z / a..=z and circled 0
+        if (0x24B6..=0x24CF).contains(&cp) {
+            out.push((b'A' + (cp - 0x24B6) as u8) as char);
+            continue;
+        }
+        if (0x24D0..=0x24E9).contains(&cp) {
+            out.push((b'a' + (cp - 0x24D0) as u8) as char);
+            continue;
+        }
+        if cp == 0x24EA {
+            out.push('0');
+            continue;
+        }
+        // Superscript / subscript digits
+        match c {
+            '⁰' | '₀' => {
+                out.push('0');
+                continue;
+            }
+            '¹' | '₁' => {
+                out.push('1');
+                continue;
+            }
+            '²' | '₂' => {
+                out.push('2');
+                continue;
+            }
+            '³' | '₃' => {
+                out.push('3');
+                continue;
+            }
+            '⁴' | '₄' => {
+                out.push('4');
+                continue;
+            }
+            '⁵' | '₅' => {
+                out.push('5');
+                continue;
+            }
+            '⁶' | '₆' => {
+                out.push('6');
+                continue;
+            }
+            '⁷' | '₇' => {
+                out.push('7');
+                continue;
+            }
+            '⁸' | '₈' => {
+                out.push('8');
+                continue;
+            }
+            '⁹' | '₉' => {
+                out.push('9');
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(mapped) = map_math_alphanumeric(cp) {
+            out.push(mapped);
+            continue;
+        }
+        if let Some(base) = halfwidth_kana_base(c) {
+            if let Some(&next) = chars.peek()
+                && let Some(combined) = combine_voiced_kana(base, next)
+            {
+                chars.next();
+                out.push(combined);
+            } else {
+                out.push(base);
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return true;
@@ -41,7 +326,7 @@ impl Filter {
     pub fn new(config: &Value) -> Self {
         let mut keywords: Vec<_> = array(&config["sensitive_keywords"])
             .iter()
-            .map(|x| s(x).trim().to_lowercase())
+            .map(|x| normalize_for_filter(s(x)).trim().to_lowercase())
             .filter(|x| !x.is_empty())
             .collect();
         if keywords.is_empty() {
@@ -69,11 +354,15 @@ impl Filter {
         if text.is_empty() {
             return false;
         }
-        let bytes = text.as_bytes();
+        let normalized = normalize_for_filter(text);
+        if normalized.is_empty() {
+            return false;
+        }
+        let bytes = normalized.as_bytes();
         if self
             .ascii_words
             .iter()
-            .any(|k| contains_ascii_word_ignore_case(text, k))
+            .any(|k| contains_ascii_word_ignore_case(&normalized, k))
             || self
                 .ascii_substrings
                 .iter()
@@ -84,11 +373,10 @@ impl Filter {
         if self.unicode_substrings.is_empty() {
             return false;
         }
-        // Unicode キーワードは ASCII のみのテキストにはほぼ含まれないため、非 ASCII 文字があるか直接照合する。
-        if text.is_ascii() {
+        if normalized.is_ascii() {
             return false;
         }
-        let lower = text.to_lowercase();
+        let lower = normalized.to_lowercase();
         self.unicode_substrings.iter().any(|k| lower.contains(k))
     }
     pub fn sensitive(&self, it: &Value) -> bool {

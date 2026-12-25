@@ -95,12 +95,17 @@ pub(crate) fn load_raw(root: &Path, kind: &str) -> Result<Snapshot> {
 
 impl crate::Context {
     // SQLite の確定が失敗したときだけ、今回保存したバイト列と一致する場合に復旧する。
-    pub(crate) fn rollback_raw(&self, kind: &str, snapshot: &Snapshot) -> Result<()> {
+    pub(crate) fn rollback_raw(
+        &self,
+        kind: &str,
+        snapshot: &Snapshot,
+        allow_if_running: bool,
+    ) -> Result<()> {
         use std::io::Write;
         let root = &self.library_root;
         let lock = library_lock(root)?;
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.check_write(false)?;
+        self.check_write(allow_if_running)?;
         let (_, path) = metadata_file(root, kind)?;
         let mut expected = serde_json::to_vec_pretty(&snapshot.data)?;
         expected.push(b'\n');
@@ -113,7 +118,7 @@ impl crate::Context {
         } else {
             None
         };
-        self.check_write(false)?;
+        self.check_write(allow_if_running)?;
         check_path(root, &path)?;
         ensure!(
             fs::read(&path)? == expected,
@@ -221,7 +226,7 @@ fn load_cached_assets(path: &Path, filename: &str) -> Result<Option<Arc<Vec<Valu
     validate_header(&raw, filename)?;
     let assets: Vec<Value> = raw["data"]
         .as_array_mut()
-        .unwrap()
+        .ok_or_else(|| anyhow::anyhow!("データ配列が不正です {filename}"))?
         .drain(..)
         .map(|asset| {
             ensure!(asset.is_object(), "レコードが不正です {filename}");

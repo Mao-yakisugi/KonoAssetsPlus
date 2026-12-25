@@ -56,7 +56,9 @@ impl Stage {
             self.count <= MAX_FILES,
             "Plugin exceeds max file count (200)"
         );
-        fs::create_dir_all(path.parent().unwrap())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let mut dest = fs::File::create_new(&path)?;
         self.total += std::io::copy(&mut reader.take(MAX_BYTES - self.total + 1), &mut dest)?;
         ensure!(
@@ -108,16 +110,27 @@ impl Stage {
         let name = text(&body["folderPath"]);
         ensure!(!name.is_empty(), "folderPath is required");
         let path = Path::new(name);
-        if !path.is_dir() {
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(missing(format!("Source folder not found: {name}")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(!meta.is_symlink(), "Symlink folder is not allowed");
+        if !meta.is_dir() {
             return Err(missing(format!("Source folder not found: {name}")));
         }
+        check_path(path, path)?;
         let src = crate::resolve(path)?;
+        validate_source_folder(&src)?;
         ensure!(
-            !self.root.path().starts_with(src),
+            !self.root.path().starts_with(&src),
             "Cannot stage a parent of the temporary directory"
         );
-        walk(path, |rel, p| {
+        walk(&src, |rel, p| {
             if !hidden(rel) {
+                check_path(&src, p)?;
                 self.add(rel, fs::File::open(p)?)?;
                 fs::set_permissions(self.root.path().join(rel), p.metadata()?.permissions())?;
             }
@@ -235,7 +248,9 @@ fn commit(dir: &Path, root: &Path, overwrite: bool, allow: bool) -> Result<Value
             "Plugin exceeds max unpacked size (26214400 bytes)"
         );
         let path = new.join(rel);
-        fs::create_dir_all(path.parent().unwrap())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         bytes += fs::copy(p, path)?;
         ensure!(
             bytes <= MAX_BYTES,
@@ -281,10 +296,9 @@ fn commit(dir: &Path, root: &Path, overwrite: bool, allow: bool) -> Result<Value
     let mut result = summary(&manifest);
     let fields = json!({"ok":true,"runtime":manifest["runtime"],"provenance":provenance(&manifest,false),
         "enabled":enabled,"overwritten":existed,"contentHash":digest,"warnings":warnings});
-    result
-        .as_object_mut()
-        .unwrap()
-        .extend(fields.as_object().unwrap().clone());
+    if let (Some(dst), Some(src)) = (result.as_object_mut(), fields.as_object()) {
+        dst.extend(src.clone());
+    }
     Ok(result)
 }
 
@@ -348,9 +362,13 @@ pub(super) fn bundled_list(dir: &Path, bundled: &Path) -> Result<Value> {
             "category":default(&extra["category"],"utility"),"defaultEnabled":extra["defaultEnabled"].as_bool().unwrap_or(true),
             "installed":inst.is_some(),"installedVersion":version,"updateAvailable":inst.is_some()&&version!=m["version"],
             "enabled":inst.is_some()&&data[pid]["enabled"]==true,"storageInfo":info(&data[pid]["storage"]),"warnings":warnings});
-        item.as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
+        let item_obj = item
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("Plugin summary is not a JSON object"))?;
+        let fields_obj = fields
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("Plugin fields is not a JSON object"))?;
+        item_obj.extend(fields_obj.clone());
         items.push(item);
     }
     Ok(
@@ -498,4 +516,80 @@ pub(super) fn bundled_sync(
     }
     let changed = !already_initialized || touched || seeded != prev;
     Ok((seeded.into_iter().collect(), changed))
+}
+
+fn is_system_dir(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let norm = path.to_string_lossy().to_ascii_lowercase();
+        let norm = norm.strip_prefix(r"\\?\").unwrap_or(&norm);
+        let mut forbidden: Vec<String> = ["WINDIR", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"]
+            .into_iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .map(|v| v.to_ascii_lowercase())
+            .collect();
+        forbidden.extend([
+            r"c:\windows".to_owned(),
+            r"c:\program files".to_owned(),
+            r"c:\program files (x86)".to_owned(),
+            r"c:\programdata".to_owned(),
+        ]);
+        forbidden.iter().any(|sys| {
+            let sys = sys.trim_end_matches(['\\', '/']);
+            !sys.is_empty()
+                && (norm == sys
+                    || norm
+                        .strip_prefix(sys)
+                        .is_some_and(|rest| rest.starts_with('\\') || rest.starts_with('/')))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        const FORBIDDEN: &[&str] = &[
+            "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/sys", "/dev", "/var",
+            "/boot", "/root", "/System", "/Library",
+        ];
+        FORBIDDEN.iter().any(|sys| path.starts_with(sys))
+    }
+}
+
+fn validate_source_folder(src: &Path) -> Result<()> {
+    ensure!(!is_system_dir(src), "System directory or drive root is not allowed");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_install_rejects_drive_root_system_dir_and_symlinks() -> Result<()> {
+        let mut stage = Stage {
+            root: tempfile::tempdir()?,
+            count: 0,
+            total: 0,
+            allow: false,
+        };
+        #[cfg(windows)]
+        {
+            assert!(stage.folder(&json!({"folderPath": "C:\\"})).is_err());
+            assert!(stage.folder(&json!({"folderPath": "C:\\Windows"})).is_err());
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(stage.folder(&json!({"folderPath": "/"})).is_err());
+            assert!(stage.folder(&json!({"folderPath": "/etc"})).is_err());
+        }
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("plugin_src");
+        fs::create_dir_all(&src)?;
+        let file = src.join("manifest.json");
+        fs::write(&file, b"{}")?;
+        fs::hard_link(&file, tmp.path().join("hardlink.json"))?;
+        assert!(stage.folder(&json!({"folderPath": src})).is_err());
+        Ok(())
+    }
 }

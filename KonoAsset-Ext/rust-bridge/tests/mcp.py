@@ -7,7 +7,13 @@ def run(root, path, api):
     for call, base in ((api.py, api.py_root), (api.rs, api.rs_root)):
         status, config = call("/api/mcp/config", {"enabled": True, "restApiEnabled": True})
         assert status == 200
-        clients.append((call, {"Authorization": "Bearer " + config["token"]}))
+        if call == api.rs and "token" not in config:
+            reveal_status, revealed = call("/api/mcp/token/reveal", {})
+            assert reveal_status == 200
+            token = revealed["token"]
+        else:
+            token = config["token"]
+        clients.append((call, {"Authorization": "Bearer " + token}))
         plugin = base / "plugin/plugins/wardrobe"
         plugin.mkdir(parents=True)
         manifest = {"id": "wardrobe", "runtime": "sandbox", "name": "Wardrobe", "version": "1.0.0",
@@ -107,7 +113,14 @@ def run(root, path, api):
 
     for call, _ in clients:
         assert call("/api/mcp/config", {"allowWrite": True, "sensitiveKeywords": ["avatar"]})[0] == 200
-    assert "konoasset.import_downloads" in {t["name"] for t in rpc("tools/list")["result"]["tools"]}
+    assert "konoasset.import_downloads" in {t["name"] for t in api.py("/mcp", {"jsonrpc": "2.0", "id": "abc", "method": "tools/list", "params": {}}, clients[0][1])[1]["result"]["tools"]}
+    assert "konoasset.import_downloads" not in {t["name"] for t in api.rs("/mcp", {"jsonrpc": "2.0", "id": "abc", "method": "tools/list", "params": {}}, clients[1][1])[1]["result"]["tools"]}
+    from paired import write_signed_approval_ticket
+    assert api.rs("/api/mcp/local-token", {"enabled": True, "acknowledgedWarning": True})[0] == 400
+    ticket = "mcp-test-approval-ticket"
+    write_signed_approval_ticket(api.rs_root / "plugin", ticket)
+    assert api.rs("/api/mcp/local-token", {"enabled": True, "acknowledgedWarning": True, "approvalToken": ticket})[0] == 200
+    assert "konoasset.import_downloads" in {t["name"] for t in api.rs("/mcp", {"jsonrpc": "2.0", "id": "abc", "method": "tools/list", "params": {}}, {"Authorization": "Bearer private-full"})[1]["result"]["tools"]}
     assert tool("konoasset.list_assets")["totalLibrary"] == 0
 
     # サンドボックスの宣言だけで assets:read を代替できないことも確認する。

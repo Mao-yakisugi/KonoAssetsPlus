@@ -129,7 +129,7 @@ fn projects(ctx: &mut Context, body: Option<&Value>) -> Result<Value> {
         let label = [text(&p["name"]).trim(), name(&path), "(名称未設定)"]
             .into_iter()
             .find(|s| !s.is_empty())
-            .unwrap();
+            .unwrap_or("(名称未設定)");
         items.push(json!({"name":label,"path":raw,"exists":exists,"isValidUnityProject":valid}));
     }
     Ok(json!({"items":items}))

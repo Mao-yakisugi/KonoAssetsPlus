@@ -62,7 +62,7 @@ fn score<'a>(rule: &'a Value, name: &str, context: &[String], files: &Hints) -> 
         return None;
     }
     let group = match string(&rule["group"]) {
-        "" => category.split('・').next().unwrap(),
+        "" => category.split('・').next().unwrap_or(category),
         g => g,
     };
     let mut hit = Hit {
@@ -170,7 +170,9 @@ fn suggest(
     }) else {
         unreachable!()
     };
-    result.as_object_mut().unwrap().extend(summary);
+    if let Some(obj) = result.as_object_mut() {
+        obj.extend(summary);
+    }
     result
 }
 

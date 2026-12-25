@@ -308,6 +308,15 @@ fn apply(
 }
 
 fn restore(ctx: &Context, id: &str, body: &Value) -> Result<(u16, Value)> {
+    restore_with_running(ctx, id, body, crate::store::is_konoasset_running())
+}
+
+fn restore_with_running(
+    ctx: &Context,
+    id: &str,
+    body: &Value,
+    running: Option<bool>,
+) -> Result<(u16, Value)> {
     let mode = body.get("mode").map_or(Some("partial"), Value::as_str);
     let full = mode == Some("full");
     let expected = &body["expectedRemoved"];
@@ -315,7 +324,8 @@ fn restore(ctx: &Context, id: &str, body: &Value) -> Result<(u16, Value)> {
         !full || expected.is_array(),
         "メタデータ完全復元には除去予定ファイルの確認が必要です"
     );
-    ctx.check_write(body["allowIfRunning"] == true)?;
+    let allow_if_running = crate::resolve_allow_if_running(&ctx.config, body);
+    ctx.check_write_with_running(running, allow_if_running)?;
     ensure!(
         matches!(mode, Some("partial" | "full")),
         "Invalid restore mode"
@@ -348,7 +358,7 @@ fn restore(ctx: &Context, id: &str, body: &Value) -> Result<(u16, Value)> {
     let (existing, before) = snapshots(&base, &safety, false)?;
     let removed = removed(existing)?;
     changes.extend(removed.iter().map(|&name| (name, None)));
-    ctx.check_write(body["allowIfRunning"] == true)?;
+    ctx.check_write_with_running(running, allow_if_running)?;
     apply(
         root,
         changes,
@@ -470,6 +480,67 @@ mod tests {
         ] {
             assert!(read_manifest(base, bad).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn restore_denies_allow_if_running_body_when_config_disables_it() -> Result<()> {
+        let _lock = crate::config::TEST_ROOT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir()?;
+        let prev = std::env::var_os("KONOASSET_TEST_ROOT");
+        unsafe {
+            std::env::set_var("KONOASSET_TEST_ROOT", temp.path());
+        }
+        struct Guard(Option<std::ffi::OsString>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("KONOASSET_TEST_ROOT", v),
+                        None => std::env::remove_var("KONOASSET_TEST_ROOT"),
+                    }
+                }
+            }
+        }
+        let _guard = Guard(prev);
+
+        let lib = temp.path().join("test_konoasset_data");
+        let plugin = temp.path().join("plugin_data_test");
+        fs::create_dir_all(lib.join("metadata"))?;
+        fs::create_dir_all(&plugin)?;
+        fs::write(
+            lib.join("metadata").join("avatars.json"),
+            r#"{"version":3,"data":[]}"#,
+        )?;
+        let cfg_path = temp.path().join("config.json");
+        fs::write(
+            &cfg_path,
+            serde_json::to_vec_pretty(&json!({
+                "konoasset_data_dir": lib,
+                "plugin_data_dir": plugin,
+                "port": 18322,
+                "allow_write_while_running": false,
+                "watch_dirs": [],
+                "unity_projects": []
+            }))?,
+        )?;
+        let ctx = Context::open(cfg_path)?;
+        let backup = create_backup(&ctx, "test", true)?;
+        let id = backup["id"].as_str().context("missing backup id")?;
+
+        let err = restore_with_running(
+            &ctx,
+            id,
+            &json!({"mode": "partial", "allowIfRunning": true}),
+            Some(true),
+        )
+        .unwrap_err();
+        assert!(
+            err.downcast_ref::<crate::protection::Running>().is_some(),
+            "expected Running error, got: {err}"
+        );
         Ok(())
     }
 }

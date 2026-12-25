@@ -31,28 +31,46 @@ def compare(root, running, request):
         manager._get_foreground = lambda: 0
         manager._focus_window = lambda *_: False
 
-        def check(endpoint, body=None, status=200, headers=None):
+        def strip_rust_ext_fields(value):
+            if isinstance(value, dict) and isinstance(value.get("browserExtension"), dict):
+                value = dict(value)
+                ext = dict(value["browserExtension"])
+                ext.pop("onlineWindowSec", None)
+                ext.pop("recentlySeen", None)
+                value["browserExtension"] = ext
+            return value
+
+        def check(endpoint, body=None, status=200, headers=None, rs_status=None):
             results = []
             for base, port, call in [(api.py_root, api.py_port, api.py),
                                      (api.rs_root, api.rs_port, api.rs)]:
                 data = body(base) if callable(body) else body
                 code, value = call(endpoint, data, headers)
-                results.append((code, stable(value, base, port)))
-            assert results[0] == results[1] and results[0][0] == status, (endpoint, results)
+                st = stable(value, base, port)
+                if call == api.rs:
+                    st = strip_rust_ext_fields(st)
+                results.append((code, st))
+            expected_rs = status if rs_status is None else rs_status
+            assert results[0][0] == status and results[1][0] == expected_rs, (endpoint, results)
+            assert results[0][1] == results[1][1], (endpoint, results)
             return results[1][1]
 
         # 配布時の実行ファイル横と同じパスで有無を判定する。
         setup = "/api/extension/setup-info"
         api.py_ctx.extension_dir = Path(api.rs(setup)[1]["extensionDir"])
         info = check(setup)
-        check(setup, status=403, headers={})
+        check(setup, status=401, headers={})
         check("/api/extension/ping", {"version": " 1.0+foo<", "browser": "Fire!fox"})
         state = check(setup)["browserExtension"]
         assert state["connected"] and state["version"] == "1.0+foo" and state["browser"] == "Firefox"
+        rs_ext = api.rs(setup)[1]["browserExtension"]
+        assert rs_ext["recentlySeen"] is True and rs_ext["onlineWindowSec"] == 300
         check("/api/extension/open-folder", {}, 200 if info["manifestExists"] else 404)
         check("/api/extension/open-guide", {"lang": "zh-CN"}, 200 if info["guideAvailable"] else 404)
-        check("/api/extension/open-guide", {}, 403, {
-            "Origin": "chrome-extension://fixture", "X-KonoAsset-Token": "fixture"})
+        ext_headers = {"Origin": "chrome-extension://fixture", "X-KonoAsset-Token": "fixture"}
+        for call in (api.py, api.rs):
+            code, value = call("/api/extension/open-guide", {}, ext_headers)
+            assert code == 403 and value["error"].startswith("Origin not allowed"), (code, value)
 
         shortcut = "/api/shortcuts/config"
         check("/api/shortcuts/status")

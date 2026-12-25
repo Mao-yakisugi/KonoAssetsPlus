@@ -89,13 +89,22 @@ async fn main() -> Result<()> {
         .filter(|s| !s.is_empty())
         .or_else(|| ctx.config["host"].as_str())
         .context("Invalid host")?;
+    let allow_non_loopback = env::var("KAP_ALLOW_NON_LOOPBACK_BIND").as_deref() == Ok("1");
+    check_bind_host(host, allow_non_loopback)?;
     let configured = u16::try_from(ctx.config["port"].as_u64().context("Invalid port")?)?;
     let port = args.port.unwrap_or(configured);
     ensure!(
         port == 0 || (port == 18322) == (configured == 18322),
         "テスト環境と通常環境のポートは兼用できません"
     );
-    let listener = tokio::net::TcpListener::bind((host, port)).await?;
+    let listener = match tokio::net::TcpListener::bind((host, port)).await {
+        Ok(listener) => listener,
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+            eprintln!("BRIDGE_ERROR:ADDR_IN_USE {host}:{port} ({err})");
+            std::process::exit(98);
+        }
+        Err(err) => return Err(err.into()),
+    };
     let addr = listener.local_addr()?;
     let state = Arc::new(Mutex::new(ctx));
     let mut extension = root.join("extension");
@@ -137,4 +146,37 @@ async fn main() -> Result<()> {
     }
     result?;
     Ok(())
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "::1" | "[::1]" | "localhost"
+    )
+}
+
+fn check_bind_host(host: &str, allow_non_loopback: bool) -> Result<()> {
+    ensure!(
+        allow_non_loopback || is_loopback_host(host),
+        "Refusing to bind to non-loopback host '{host}'. Use 127.0.0.1, ::1, or localhost (or set KAP_ALLOW_NON_LOOPBACK_BIND=1 explicitly)."
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_host_validation_rejects_non_loopback_without_opt_in() {
+        for ok in ["127.0.0.1", "::1", "[::1]", "localhost", "LOCALHOST", " 127.0.0.1 "] {
+            assert!(is_loopback_host(ok), "expected loopback: {ok}");
+            assert!(check_bind_host(ok, false).is_ok());
+        }
+        for bad in ["0.0.0.0", "::", "192.168.1.10", "example.com", ""] {
+            assert!(!is_loopback_host(bad), "expected non-loopback: {bad}");
+            assert!(check_bind_host(bad, false).is_err());
+            assert!(check_bind_host(bad, true).is_ok());
+        }
+    }
 }

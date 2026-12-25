@@ -131,10 +131,14 @@ fn sandbox(manifest: &Value) -> Vec<Value> {
     tools
 }
 
-pub(super) fn all(ctx: &Context, native: &Manager) -> Result<Vec<Value>> {
+pub(super) fn all(ctx: &Context, native: &Manager, scope: Option<&str>) -> Result<Vec<Value>> {
+    let allow_import = match scope {
+        Some(s) => super::writable(ctx, s),
+        None => ctx.config["mcp_allow_write"] == true,
+    };
     let mut tools = CORE
         .iter()
-        .filter(|t| t["name"] != super::IMPORT || super::writable(ctx))
+        .filter(|t| t["name"] != super::IMPORT || allow_import)
         .cloned()
         .collect::<Vec<_>>();
     let dir = config::plugin(&ctx.config).join("plugins");
@@ -142,11 +146,102 @@ pub(super) fn all(ctx: &Context, native: &Manager) -> Result<Vec<Value>> {
     let manifest = plugins::list(&dir, allow, None).inspect_err(|_| native.stop_all())?;
     native.reconcile(&manifest, allow);
     let filter = crate::boxes::Filter::new(&ctx.config);
-    for mut tool in sandbox(&manifest).into_iter().chain(native.tools()) {
+    let native_read_only = |plugin_id: &str, local_name: &str| -> bool {
+        values(&manifest["plugins"])
+            .iter()
+            .find(|p| string(&p["id"]) == plugin_id)
+            .is_some_and(|p| {
+                values(&p["mcp"]["tools"]).iter().any(|entry| {
+                    string(&entry["name"]) == local_name && entry["readOnly"] == true
+                })
+            })
+    };
+    let native_tools = native.tools().into_iter().map(|mut tool| {
+        let ro = native_read_only(string(&tool["pluginId"]), string(&tool["localName"]));
+        tool["readOnly"] = json!(ro);
+        tool
+    });
+    for mut tool in
+        filter_visible_tools(ctx, scope, sandbox(&manifest).into_iter().chain(native_tools))
+    {
         for key in ["description", "inputSchema"] {
             super::privacy::sanitize(&mut tool[key], &filter);
         }
         tools.push(tool);
     }
     Ok(tools)
+}
+
+fn filter_visible_tools(
+    ctx: &Context,
+    scope: Option<&str>,
+    tools: impl IntoIterator<Item = Value>,
+) -> Vec<Value> {
+    tools
+        .into_iter()
+        .filter(|tool| {
+            if let Some(active_scope) = scope
+                && tool["source"] == "native_mcp"
+                && !super::native_tool_allowed(ctx, active_scope, tool)
+            {
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_ctx(root: &std::path::Path, config: Value) -> Context {
+        Context {
+            path: root.join("config.json"),
+            config,
+            library_root: root.to_path_buf(),
+            library_id: None,
+            managed: false,
+            db: None,
+            desktop: Default::default(),
+            watch_cache: Default::default(),
+            settings_changed: tokio::sync::watch::channel(()).0,
+        }
+    }
+
+    #[test]
+    fn filter_visible_tools_hides_unapproved_readonly_native_tool_for_standard_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = crate::config::defaults();
+        cfg["konoasset_data_dir"] = json!(dir.path());
+        cfg["plugin_data_dir"] = json!(dir.path());
+        cfg["mcp_trusted_native_readonly_tools"] = json!([]);
+        let ctx = make_ctx(dir.path(), cfg.clone());
+
+        let native_tool = json!({
+            "name": "plugin.demo.inspect",
+            "source": "native_mcp",
+            "readOnly": true
+        });
+        let hidden = filter_visible_tools(&ctx, Some("standard"), [native_tool.clone()]);
+        assert!(hidden.is_empty());
+        assert!(!super::super::native_tool_allowed(
+            &ctx,
+            "standard",
+            &native_tool
+        ));
+
+        let mut approved = cfg;
+        approved["mcp_trusted_native_readonly_tools"] = json!(["plugin.demo.inspect"]);
+        let ctx_approved = make_ctx(dir.path(), approved);
+
+        let visible = filter_visible_tools(&ctx_approved, Some("standard"), [native_tool.clone()]);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0]["name"], "plugin.demo.inspect");
+        assert!(super::super::native_tool_allowed(
+            &ctx_approved,
+            "standard",
+            &native_tool
+        ));
+    }
 }

@@ -113,23 +113,32 @@ impl Context {
     }
 
     fn check_write(&self, allow: bool) -> Result<()> {
+        self.check_write_with_running(store::is_konoasset_running(), allow)
+    }
+
+    pub(crate) fn check_write_with_running(
+        &self,
+        running: Option<bool>,
+        allow: bool,
+    ) -> Result<()> {
         self.check_identity()?;
         ensure!(
             self.library_root.is_dir(),
             std::io::Error::new(std::io::ErrorKind::NotFound, "保存先に再接続してください")
         );
         config::verify_target(&self.config, &self.library_root)?;
-        protection::permit_write(
-            store::is_konoasset_running(),
-            self.config["share_original"] == true,
-            allow,
-        )
+        protection::permit_write(running, allow)
     }
 
-    // Phase 3 の取り込みでは、稼働時の上書き許可や本家との共有承認があっても登録しない。
+    // allow_if_running が true なら共有保存先 (share_original == true) でも稼働中の書き込みを許可する。
+    // ただしプロセス状態が不明 (None) または allow_if_running == false の場合は拒否する。
+    pub(crate) fn check_import_with(&self, allow_if_running: bool) -> Result<()> {
+        self.check_write(allow_if_running)
+    }
+
+    // Phase 3 の取り込み既定 (downloads/imports 等) では稼働時の上書きを許可しない。
     fn check_import(&self) -> Result<()> {
-        ensure!(self.config["share_original"] != true, protection::Running);
-        self.check_write(false)
+        self.check_import_with(false)
     }
 
     pub fn open(path: PathBuf) -> Result<Self> {
@@ -277,5 +286,58 @@ impl Context {
         }
         self.configure_desktop();
         self.public_config()
+    }
+}
+
+pub(crate) fn resolve_allow_if_running(config: &Value, body: &Value) -> bool {
+    if config["allow_write_while_running"] != true {
+        return false;
+    }
+    body.get("allowIfRunning")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+#[cfg(test)]
+mod allow_write_while_running_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_never_overrides_disabled_config_with_body_true() {
+        let cfg_on = json!({"allow_write_while_running": true});
+        let cfg_off = json!({"allow_write_while_running": false});
+        assert!(!resolve_allow_if_running(&cfg_off, &json!({"allowIfRunning": true})));
+        assert!(resolve_allow_if_running(&cfg_on, &json!({"allowIfRunning": true})));
+        assert!(!resolve_allow_if_running(&cfg_on, &json!({"allowIfRunning": false})));
+    }
+
+    #[test]
+    fn resolve_falls_back_to_config_when_missing_or_null() {
+        let cfg_on = json!({"allow_write_while_running": true});
+        let cfg_off = json!({"allow_write_while_running": false});
+        assert!(resolve_allow_if_running(&cfg_on, &json!({})));
+        assert!(resolve_allow_if_running(&cfg_on, &json!({"allowIfRunning": null})));
+        assert!(resolve_allow_if_running(&cfg_on, &Value::Null));
+        assert!(!resolve_allow_if_running(&cfg_off, &json!({})));
+        assert!(!resolve_allow_if_running(&cfg_off, &json!({"allowIfRunning": null})));
+        assert!(!resolve_allow_if_running(&json!({}), &json!({})));
+    }
+
+    #[test]
+    fn resolve_ignores_non_bool_values_and_uses_config() {
+        let cfg_off = json!({"allow_write_while_running": false});
+        let cfg_on = json!({"allow_write_while_running": true});
+        assert!(!resolve_allow_if_running(&cfg_off, &json!({"allowIfRunning": "true"})));
+        assert!(resolve_allow_if_running(&cfg_on, &json!({"allowIfRunning": "false"})));
+    }
+
+    #[test]
+    fn permit_write_allows_running_only_when_explicitly_enabled() {
+        assert!(protection::permit_write(Some(true), true).is_ok());
+        assert!(protection::permit_write(Some(true), false).is_err());
+        assert!(protection::permit_write(None, true).is_err());
+        assert!(protection::permit_write(None, false).is_err());
+        assert!(protection::permit_write(Some(false), false).is_ok());
+        assert!(protection::permit_write(Some(false), true).is_ok());
     }
 }

@@ -18,7 +18,9 @@ mod sidecar;
 pub(crate) use archive::{allowed, copy_unique, hash, local};
 pub(crate) use categorize::suggest_import;
 pub(crate) use settings::{load_groups, load_rules};
-pub(crate) use sidecar::{list_extras, normalize_meta, upsert_extra, upsert_license};
+pub(crate) use sidecar::{
+    list_extras, normalize_license_candidate, normalize_meta, upsert_extra, upsert_license,
+};
 
 pub(crate) fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
@@ -93,7 +95,8 @@ pub(crate) fn box_assets(ctx: &Context) -> Result<Vec<Value>> {
 
 pub(crate) fn list_enriched_assets(ctx: &Context) -> Result<Vec<Value>> {
     static SHOP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"https?://[a-zA-Z0-9-]+\.booth\.pm/(?:[a-z]{2}/)?items/\d+").unwrap()
+        Regex::new(r"https?://[a-zA-Z0-9-]+\.booth\.pm/(?:[a-z]{2}/)?items/\d+")
+            .expect("static BOOTH shop item URL regex must be valid")
     });
     let mut licenses = sidecar::list_licenses_map(ctx.conn()?)?;
     let mut extras = sidecar::list_extras_map(ctx.conn()?)?;

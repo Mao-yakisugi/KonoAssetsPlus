@@ -20,7 +20,10 @@ fn update(
         }
         let mut snapshot = store::load_raw(&ctx.library_root, kind)?;
         let mut changed = false;
-        for item in snapshot.data["data"].as_array_mut().unwrap() {
+        let items = snapshot.data["data"]
+            .as_array_mut()
+            .ok_or_else(|| anyhow::anyhow!("Invalid asset data array for {kind}"))?;
+        for item in items {
             changed |= edit(kind, item);
         }
         if changed && !dry {
@@ -117,7 +120,7 @@ impl Spec {
                 "SupportedAvatars",
             );
         }
-        if updates.as_object().unwrap().is_empty() {
+        if updates.as_object().is_none_or(|map| map.is_empty()) {
             return None;
         }
         let name = item["description"]

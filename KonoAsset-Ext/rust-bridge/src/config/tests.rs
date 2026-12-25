@@ -19,10 +19,17 @@ fn new_file_and_authentication_migration() -> Result<()> {
 
     cfg["require_auth_token"] = json!(false);
     save(&path, &cfg)?;
-    let migrated = load(&path)?;
-    assert_eq!(migrated["require_auth_token"], true);
-    assert_ne!(migrated["api_token"], first);
-    assert_eq!(load(&path)?, migrated);
+    let kept_false = load(&path)?;
+    assert_eq!(kept_false["require_auth_token"], false);
+    assert_eq!(kept_false["api_token"], first);
+    assert_eq!(load(&path)?, kept_false);
+
+    cfg["require_auth_token"] = json!(true);
+    save(&path, &cfg)?;
+    let kept_true = load(&path)?;
+    assert_eq!(kept_true["require_auth_token"], true);
+    assert_eq!(kept_true["api_token"], first);
+    assert_eq!(load(&path)?, kept_true);
     assert_eq!(fs::read_dir(parent(&path))?.count(), 1);
     Ok(())
 }
@@ -180,5 +187,56 @@ fn test_environment_checks_directories_and_projects() -> Result<()> {
     cfg["watch_dirs"] = json!([]);
     cfg["unity_projects"] = json!([{"path":base.join("other")}]);
     assert!(verify_test(&cfg, &data, base).is_err());
+    Ok(())
+}
+
+#[test]
+fn load_validates_allowed_origins_and_rejects_unsafe_entries() -> Result<()> {
+    let temp = tempdir()?;
+    let path = temp.path().join("config.json");
+    let valid = json!({
+        "konoasset_data_dir": temp.path(),
+        "plugin_data_dir": temp.path(),
+        "api_token": "existing",
+        "allowed_origins": [
+            concat!("http", "://localhost:3000"),
+            concat!("http", "://127.0.0.1:8080"),
+            concat!("https", "://[::1]:8443"),
+            concat!("tauri", "://localhost"),
+            concat!("chrome-extension", "://abcdefghijklmnop"),
+            concat!("moz-extension", "://1234-abcd")
+        ]
+    });
+    fs::write(&path, serde_json::to_vec_pretty(&valid)?)?;
+    let loaded = load(&path)?;
+    assert_eq!(loaded["allowed_origins"], valid["allowed_origins"]);
+
+    for bad_origin in [
+        concat!("https", "://evil.test"),
+        concat!("http", "://192.168.1.10:3000"),
+        "*",
+        concat!("https", "://*.localhost"),
+        concat!("http", "://user@localhost:3000"),
+        concat!("http", "://localhost:3000/path"),
+        concat!("http", "://localhost:3000/"),
+        concat!("https", "://localhost:8443?a=1"),
+        concat!("https", "://localhost:8443#frag"),
+        "javascript:alert(1)",
+        concat!("tauri", "://evil.test"),
+        concat!("chrome-extension", "://abc:1234"),
+        concat!("chrome-extension", "://.."),
+    ] {
+        let bad = json!({
+            "konoasset_data_dir": temp.path(),
+            "plugin_data_dir": temp.path(),
+            "api_token": "existing",
+            "allowed_origins": [bad_origin]
+        });
+        fs::write(&path, serde_json::to_vec_pretty(&bad)?)?;
+        assert!(
+            load(&path).is_err(),
+            "config::load() must reject unsafe allowed_origins entry: {bad_origin}"
+        );
+    }
     Ok(())
 }

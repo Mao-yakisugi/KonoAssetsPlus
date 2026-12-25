@@ -1,4 +1,6 @@
-use super::{Context, Result, Value, json, limit, privacy, string, values};
+#[cfg(test)]
+use super::Context;
+use super::{Result, Value, json, limit, privacy, string, values};
 use crate::{booth, boxes::Filter, downloads};
 use anyhow::{Context as _, ensure};
 
@@ -61,8 +63,7 @@ fn candidates(
     (entries, skipped)
 }
 
-pub(super) fn run(ctx: &mut Context, args: &Value) -> Result<Value> {
-    ensure!(super::writable(ctx), DENIED);
+pub(super) fn run_unlocked(app: &crate::App, args: &Value, scope: &str) -> Result<Value> {
     let max = limit(&args["maxItems"], 20, 50)?;
     let kind = args["assetType"].as_str().unwrap_or("AvatarWearable");
     ensure!(
@@ -72,17 +73,35 @@ pub(super) fn run(ctx: &mut Context, args: &Value) -> Result<Value> {
         ),
         "Invalid asset type"
     );
-    // 外部入力から履歴 DB やファイル、登録対象を指定させない。
-    let (_, scan) = downloads::route(ctx, "/api/downloads/scan", "", Some(&json!({"limit":max})))?
-        .context("scan")?;
-    let (entries, skipped) = candidates(&scan, &Filter::new(&ctx.config), booth::external_metadata);
+    // Phase 1: 短時間ロックで権限確認・スキャン・フィルタ構築のみ実行し、即解放する。
+    let (scan, filter) = {
+        let mut ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        ensure!(super::writable(&ctx, scope), DENIED);
+        // 外部入力から履歴 DB やファイル、登録対象を指定させない。
+        let (_, scan) =
+            downloads::route(&mut ctx, "/api/downloads/scan", "", Some(&json!({"limit":max})))?
+                .context("scan")?;
+        let filter = Filter::new(&ctx.config);
+        (scan, filter)
+    };
+    // Phase 2: BOOTH 外部 HTTP 通信を含むセンシティブ判定はロック外で実行する。
+    let (entries, skipped) = candidates(&scan, &filter, booth::external_metadata);
     let mut items = vec![];
     if !entries.is_empty() {
         let request = json!({"entries":entries,"assetType":kind,
             "archiveOriginal":args["archiveOriginal"].as_bool().unwrap_or(true),
             "moveOriginal":args["moveOriginal"] == true});
-        let (status, output) = downloads::route(ctx, "/api/downloads/import", "", Some(&request))?
-            .context("import")?;
+        // Phase 3: 登録実行時のみ短時間ロックを再取得し、権限を再確認する。
+        let (status, output) = {
+            let mut ctx = app
+                .lock()
+                .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+            ensure!(super::writable(&ctx, scope), DENIED);
+            downloads::route(&mut ctx, "/api/downloads/import", "", Some(&request))?
+                .context("import")?
+        };
         ensure!(status == 200, "Registration failed");
         for item in values(&output["items"]) {
             if item["isAdult"] == true {
@@ -103,6 +122,31 @@ pub(super) fn run(ctx: &mut Context, args: &Value) -> Result<Value> {
         json!({"importedCount":items.len(),"createdNewCount":items.iter().filter(|i|i["createdNew"]==true).count(),
         "skippedSensitiveCount":skipped,"items":items,"privacyNote":note}),
     )
+}
+
+#[cfg(test)]
+fn run(ctx: &mut Context, args: &Value, scope: &str) -> Result<Value> {
+    let app = std::sync::Arc::new(std::sync::Mutex::new(std::mem::replace(
+        ctx,
+        Context {
+            config: Value::Null,
+            library_id: None,
+            managed: false,
+            path: std::path::PathBuf::new(),
+            db: None,
+            library_root: std::path::PathBuf::new(),
+            desktop: Default::default(),
+            watch_cache: Default::default(),
+            settings_changed: tokio::sync::watch::channel(()).0,
+        },
+    )));
+    let res = run_unlocked(&app, args, scope);
+    *ctx = std::sync::Arc::try_unwrap(app)
+        .ok()
+        .expect("single owner")
+        .into_inner()
+        .unwrap();
+    res
 }
 
 #[cfg(test)]
@@ -129,7 +173,10 @@ mod tests {
             settings_changed: tokio::sync::watch::channel(()).0,
         };
         let input = json!({"historyPaths":["outside"],"entries":[{"localPath":"outside"}]});
-        let data = run(&mut ctx, &input)?;
+        assert!(run(&mut ctx, &input, "standard").is_err());
+        ctx.config["mcp_local_full_token_enabled"] = json!(true);
+        assert!(run(&mut ctx, &input, "standard").is_err());
+        let data = run(&mut ctx, &input, "local_full")?;
         assert_eq!(
             data,
             json!({"importedCount":0,"createdNewCount":0,"skippedSensitiveCount":0,

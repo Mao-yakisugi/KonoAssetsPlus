@@ -13,6 +13,8 @@ pub(super) const LICENSE_KEYS: [&str; 4] = [
 ];
 type Ids = HashMap<String, String>;
 
+const MAX_IMPORT_ITEMS: usize = 20_000;
+
 pub(super) fn restore(ctx: &mut Context, b: &Value, map: &Lookup, mode: &str) -> Result<Value> {
     let mode = if mode.is_empty() {
         "merge".to_owned()
@@ -23,6 +25,19 @@ pub(super) fn restore(ctx: &mut Context, b: &Value, map: &Lookup, mode: &str) ->
         mode == "merge" || mode == "replace",
         "mode must be 'merge' or 'replace'"
     );
+    for key in [
+        "boxes",
+        "assetBoxes",
+        "sharedBoxItems",
+        "outfits",
+        "assetExtras",
+        "assetLicenses",
+    ] {
+        ensure!(
+            array(&b[key]).len() <= MAX_IMPORT_ITEMS,
+            "Import bundle exceeds maximum item limit for '{key}' ({MAX_IMPORT_ITEMS})"
+        );
+    }
     let replace = mode == "replace";
     let (cfg, keys) = state::config_patch(ctx, &b["config"]);
     let (plugins, count) = state::plugin_patch(ctx, &b["plugins"], replace)?;
@@ -37,7 +52,7 @@ pub(super) fn restore(ctx: &mut Context, b: &Value, map: &Lookup, mode: &str) ->
             DELETE FROM boxes WHERE is_r18_default=0; DELETE FROM outfits;",
         )?;
     }
-    let (ids, boxes) = restore_boxes(&tx, b, replace)?;
+    let (ids, boxes, skipped_boxes) = restore_boxes(&tx, b, replace)?;
     let (links, unmatched, shared) = restore_links(&tx, b, &ids, map)?;
     let outfits = restore_outfits(&tx, b, map)?;
     let (extras, licenses) = restore_extras(&tx, b, map)?;
@@ -66,14 +81,14 @@ pub(super) fn restore(ctx: &mut Context, b: &Value, map: &Lookup, mode: &str) ->
     state::redact(&mut prefs, &ctx.config);
     Ok(json!({
         "ok":true,"mode":mode,"safetyBackupId":safety["id"],
-        "restored":{"configKeys":keys,"boxes":boxes,"assetBoxLinks":links,
+        "restored":{"configKeys":keys,"boxes":boxes,"skippedBoxes":skipped_boxes,"assetBoxLinks":links,
             "assetBoxLinksUnmatched":unmatched,"sharedBoxItems":shared,"outfits":outfits,
             "assetExtras":extras,"assetLicenses":licenses,"plugins":count},
         "clientPrefs":prefs
     }))
 }
 
-fn restore_boxes(db: &Connection, b: &Value, replace: bool) -> Result<(Ids, usize)> {
+fn restore_boxes(db: &Connection, b: &Value, replace: bool) -> Result<(Ids, usize, usize)> {
     let mut ids = Ids::new();
     let mut names = Ids::new();
     let mut normal = HashSet::new();
@@ -86,6 +101,7 @@ fn restore_boxes(db: &Connection, b: &Value, replace: bool) -> Result<(Ids, usiz
         }
     }
     let mut count = 0;
+    let mut skipped = 0;
     for bx in array(&b["boxes"]).iter().filter(|v| v.is_object()) {
         let orig = s(&bx["id"]).trim();
         let name: String = s(&bx["name"]).trim().chars().take(40).collect();
@@ -114,6 +130,7 @@ fn restore_boxes(db: &Connection, b: &Value, replace: bool) -> Result<(Ids, usiz
             id.clone()
         } else {
             if normal.len() >= 300 {
+                skipped += 1;
                 continue;
             }
             let bx = boxes::create_box(db, &name, &icon, hidden)?;
@@ -126,7 +143,7 @@ fn restore_boxes(db: &Connection, b: &Value, replace: bool) -> Result<(Ids, usiz
         };
         ids.insert(key.to_owned(), target);
     }
-    Ok((ids, count))
+    Ok((ids, count, skipped))
 }
 
 fn restore_links(
@@ -201,9 +218,20 @@ fn restore_extras(db: &Connection, b: &Value, map: &Lookup) -> Result<(usize, us
         ] {
             patch[key] = s(&ex[key]).into();
         }
-        // Python 版は移行用 meta の各フィールドをパッチの最上位へ展開する。
+        // 移行用 meta は許可キーのホワイトリストのみをパッチへ反映する。
+        const ALLOWED_META_KEYS: &[&str] = &[
+            "release_date",
+            "purchase_date",
+            "booth_shop_url",
+            "polygon_count",
+            "material_count",
+            "spec_notes",
+            "manual_fit",
+            "avatar_compat_tags",
+            "meta",
+        ];
         for (k, v) in ex["meta"].as_object().into_iter().flatten() {
-            if !state::confidential(k) && k != "is_adult" && k != "sensitive_override" {
+            if ALLOWED_META_KEYS.contains(&k.as_str()) {
                 patch[k] = v.clone();
             }
         }

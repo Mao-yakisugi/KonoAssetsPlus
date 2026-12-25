@@ -55,6 +55,24 @@ class Pair:
         return self.call(self.rs_port, path, body, headers)
 
 
+TEST_APPROVAL_SECRET = "test-parent-approval-secret-0123456789"
+
+
+def write_signed_approval_ticket(plugin_dir: Path, token: str, secret: str = TEST_APPROVAL_SECRET):
+    import hashlib
+    import hmac
+    import time
+
+    now = int(time.time())
+    expires = now + 60
+    canonical = f"v1:{token}:{now}:{expires}".encode("utf-8")
+    mac = hmac.new(secret.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+    (plugin_dir / ".local_full_approval.json").write_text(
+        json.dumps({"token": token, "issuedAt": now, "expiresAt": expires, "mac": mac}),
+        encoding="utf-8",
+    )
+
+
 @contextmanager
 def paired(root, running, request):
     pair = Pair(root, request)
@@ -66,7 +84,11 @@ def paired(root, running, request):
     thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
     thread.start()
     try:
-        env = dict(os.environ, LOCALAPPDATA=str(pair.rs_root / "local"))
+        env = dict(
+            os.environ,
+            LOCALAPPDATA=str(pair.rs_root / "local"),
+            KAP_APPROVAL_SECRET=TEST_APPROVAL_SECRET,
+        )
         with running(pair.rs_root / "plugin/config.json", env) as pair.rs_port:
             for call in (pair.py, pair.rs):
                 status, config = call("/api/config?view=connection")

@@ -86,7 +86,7 @@ fn parse(raw: &str) -> Result<Hotkey> {
 fn binding(config: &Value) -> (bool, Hotkey) {
     match parse(text(&config["unity_toggle_hotkey"])) {
         Ok(key) => (config["unity_toggle_hotkey_enabled"] == true, key),
-        Err(_) => (false, parse("F9").unwrap()),
+        Err(_) => (false, parse("F9").expect("valid fallback hotkey literal F9")),
     }
 }
 
@@ -289,8 +289,11 @@ fn defaults() -> Value {
 
 pub(super) fn status(ctx: &Context) -> Value {
     let mut merged = defaults();
-    if let Some(overrides) = ctx.config["app_shortcut_bindings"].as_object() {
-        merged.as_object_mut().unwrap().extend(overrides.clone());
+    if let (Some(target), Some(overrides)) = (
+        merged.as_object_mut(),
+        ctx.config["app_shortcut_bindings"].as_object(),
+    ) {
+        target.extend(overrides.clone());
     }
     json!({"appShortcutsEnabled":ctx.config["app_shortcuts_enabled"],"appShortcutBindings":merged,
         "defaultAppShortcutBindings":defaults(),"unityToggle":ctx.desktop.shortcuts.status(&ctx.config)})

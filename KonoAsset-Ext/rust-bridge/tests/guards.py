@@ -22,12 +22,22 @@ def run(root, path, api):
                        valid | {"X-KonoAsset-Library-Id": "stale"}):
             py = api.py(endpoint, body, header)
             rs = api.rs(endpoint, body, header)
-            assert py == rs and rs[0] in (403, 409), (endpoint, py, rs)
+            if header == {}:
+                assert py[0] == 401 and rs[0] == 401 and py[1] == rs[1], (endpoint, py, rs)
+            elif "Origin" in header:
+                assert py[0] == 403 and rs[0] == 403, (endpoint, py, rs)
+                assert py[1]["error"].startswith("Origin not allowed") and rs[1]["error"].startswith("Origin not allowed"), (endpoint, py, rs)
+            else:
+                assert py == rs and rs[0] == 409, (endpoint, py, rs)
     for call in (api.py, api.rs):
         assert call("/api/outfits", {"name": "none"}, auth)[0] == 409
         assert call("/api/outfits", {"libraryId": "wrong", "name": "none"}, valid)[0] == 409
         assert call("/api/outfits", {"libraryId": api.library_id, "name": "ok", "id": "ok"}, auth)[0] == 200
-        assert call("/api/boxes", {"name": "global"}, auth)[0] == 200
+        if call == api.rs:
+            assert call("/api/boxes", {"name": "global"}, auth)[0] == 409
+            assert call("/api/boxes", {"name": "global"}, valid)[0] == 200
+        else:
+            assert call("/api/boxes", {"name": "global"}, auth)[0] == 200
         assert call("/api/migration/preview", {"bundle": {"format": "konoasset-plus-migration-v1"}}, auth)[0] == 200
         assert call("/api/backups/../restore", {"allowIfRunning": True})[0] == 400
 

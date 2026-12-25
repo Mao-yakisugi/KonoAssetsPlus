@@ -30,7 +30,7 @@ def compare(root, running, request):
             (fixtures / f"booth-{bid}.json").write_text(json.dumps(product), encoding="utf-8")
 
     publish()
-    (fixtures / "image.png").write_bytes(b"sample" * 32)
+    (fixtures / "image.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 184)
     (fixtures / "vtyle-a_1.html").write_text(
         '<meta property="og:title" content="帽子 &amp; 靴 - VTYLE Shop">'
         '<meta name="description" content="Avatar用">', encoding="utf-8")

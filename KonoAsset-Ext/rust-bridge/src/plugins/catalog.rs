@@ -18,8 +18,10 @@ pub(super) fn state(dir: &Path) -> Result<Value> {
         if !item["storage"].is_object() {
             item["storage"] = json!({});
         }
-        if !item["trust"].is_object() {
-            item.as_object_mut().unwrap().remove("trust");
+        if !item["trust"].is_object()
+            && let Some(obj) = item.as_object_mut()
+        {
+            obj.remove("trust");
         }
     }
     Ok(data)
@@ -72,12 +74,11 @@ pub(super) fn find(dir: &Path, pid: &str) -> Result<PathBuf> {
 
 pub(super) fn require(dir: &Path, pid: &str, permission: &str) -> Result<()> {
     let (m, _) = parse(&find(dir, pid)?)?;
+    let perms = m["permissions"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Invalid permissions manifest for plugin: {pid}"))?;
     ensure!(
-        m["permissions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == permission),
+        perms.iter().any(|v| v == permission),
         "Permission required: {permission}"
     );
     Ok(())
@@ -120,7 +121,9 @@ pub(super) fn storage(dir: &Path, pid: &str, body: Option<&Value>) -> Result<Val
         "Invalid storage key (1..128 chars)"
     );
     if body["value"].is_null() {
-        storage.as_object_mut().unwrap().remove(key);
+        if let Some(obj) = storage.as_object_mut() {
+            obj.remove(key);
+        }
     } else {
         storage[key] = body["value"].clone();
     }
@@ -135,7 +138,10 @@ pub(super) fn storage(dir: &Path, pid: &str, body: Option<&Value>) -> Result<Val
 
 fn orphans(data: &Value, installed: &HashSet<String>) -> Vec<Value> {
     let mut items = vec![];
-    for (pid, v) in data.as_object().unwrap() {
+    let Some(map) = data.as_object() else {
+        return items;
+    };
+    for (pid, v) in map {
         if installed.contains(pid) {
             continue;
         }
@@ -173,7 +179,9 @@ pub(super) fn purge(dir: &Path, pid: &str) -> Result<Value> {
             true
         }
         Err(e) if is_missing(&e) => {
-            data.as_object_mut().unwrap().remove(pid);
+            if let Some(obj) = data.as_object_mut() {
+                obj.remove(pid);
+            }
             false
         }
         Err(e) => return Err(e),
@@ -191,9 +199,11 @@ pub(super) fn uninstall(dir: &Path, pid: &str, delete: bool) -> Result<Value> {
     fs::remove_dir_all(path)?;
     if keep {
         data[pid]["enabled"] = json!(false);
-        data[pid].as_object_mut().unwrap().remove("trust");
-    } else {
-        data.as_object_mut().unwrap().remove(pid);
+        if let Some(obj) = data[pid].as_object_mut() {
+            obj.remove("trust");
+        }
+    } else if let Some(obj) = data.as_object_mut() {
+        obj.remove(pid);
     }
     save(dir, &data)?;
     if delete {
@@ -281,9 +291,9 @@ pub(crate) fn list(dir: &Path, allow: bool, bundled: Option<&Path>) -> Result<Va
             let fields = json!({"permissionDetails":details(&m),"contentHash":digest,"trustStatus":status,"trust":t,
                 "provenance":provenance(&m,hashes.get(pid)==Some(&digest)),"process":null,"storageInfo":info(&data[pid]["storage"]),
                 "dirName":name,"enabled":enabled,"error":null,"warnings":warnings});
-            m.as_object_mut()
-                .unwrap()
-                .extend(fields.as_object().unwrap().clone());
+            if let (Some(dst), Some(src)) = (m.as_object_mut(), fields.as_object()) {
+                dst.extend(src.clone());
+            }
             Ok(m)
         })();
         plugins.push(result.unwrap_or_else(|e|json!({"id":name,"runtime":"sandbox","name":name,"version":"","author":"",
@@ -293,10 +303,12 @@ pub(crate) fn list(dir: &Path, allow: bool, bundled: Option<&Path>) -> Result<Va
             "dirName":name,"enabled":false,"error":e.to_string(),"warnings":[]})));
     }
     // 読み取れないマニフェストや削除済みの実体に承認を残さない。
-    for (pid, item) in data.as_object_mut().unwrap() {
-        if item["trust"]["approved"] == true && !trusted.contains(pid) {
-            invalidate(item);
-            dirty = true;
+    if let Some(map) = data.as_object_mut() {
+        for (pid, item) in map {
+            if item["trust"]["approved"] == true && !trusted.contains(pid) {
+                invalidate(item);
+                dirty = true;
+            }
         }
     }
     if dirty {

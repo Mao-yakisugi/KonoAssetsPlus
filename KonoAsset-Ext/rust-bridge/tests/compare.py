@@ -151,13 +151,9 @@ def http(root, path):
         cases = [
             ("/api/health",), ("/api/health", {"Host": "invalid.test"}),
             ("/api/health", {"Origin": "https://invalid.test"}),
-            ("/api/session", CLIENT), ("/api/session", {}),
-            ("/api/session", {"Origin": "http://localhost:1420"}),
-            ("/api/session", {"Origin": "chrome-extension://fixture"}),
             ("/api/config", CLIENT, "OPTIONS"),
             ("/api/config", {"Origin": "null"}, "OPTIONS"),
             ("/api/config", {}), ("/api/config", AUTH | CLIENT),
-            ("/api/config", AUTH | {"Origin": "chrome-extension://fixture"}),
             ("/api/config?view=connection", AUTH),
             ("/api/stats", {"X-KonoAsset-Token": "wrong"}),
             ("/api/stats", AUTH), ("/api/config", {}, {}),
@@ -170,7 +166,7 @@ def http(root, path):
             ("/api/config", AUTH),
         ]
         cases += [(p, CLIENT) for p in [
-            "/", "/dashboard.html", "/dashboard.js", "/dashboard-health.js",
+            "/dashboard.js", "/dashboard-health.js",
             "/dashboard-storage.js", "/plugin-frame", "/i18n.js", "/locales/xx.json",
             "/locales/../ja.json", *["/locales/" + f.name for f in (EXT / "extension/locales").glob("*.json")]
         ]]
@@ -179,10 +175,35 @@ def http(root, path):
         # 反映前に戻し、Python が生成した DB と台帳をそのまま Rust に渡す。
         path.write_bytes(initial)
         with running(path) as port:
+            assert request(port, "/api/config", AUTH | {"Origin": "chrome-extension://fixture"})[0] == 403
+            for headers in (CLIENT, {}, {"Origin": "http://localhost:1420"}, {"Origin": "chrome-extension://fixture"}):
+                assert request(port, "/api/session", headers)[0] == 403
+            for page in ("/", "/dashboard.html"):
+                status, headers, body = request(port, page, CLIENT)
+                assert status == 200 and b"fixture" not in body
+                assert "frame-ancestors 'self'" in headers["content-security-policy"]
             for case, reference in zip(cases, expected):
                 actual = request(port, *case)
-                assert actual[:2] == reference[:2], (case, actual[:2], reference[:2])
-                assert actual[2] == reference[2], (case, str(actual[2])[:450], str(reference[2])[:450])
+                # M-12: トークン欠落・不一致のみ Rust 側は 401 を返す（Origin/Host 拒否は 403）。
+                if (
+                    actual[0] == 401
+                    and reference[0] == 403
+                    and actual[2] == {"error": "Invalid or missing X-KonoAsset-Token"}
+                    and reference[2] == {"error": "Invalid or missing X-KonoAsset-Token"}
+                ):
+                    assert actual[1] == reference[1], (case, actual[1], reference[1])
+                elif (
+                    case[0] == "/locales/../ja.json"
+                    and actual[0] == 400
+                    and reference[0] == 400
+                    and actual[2] == {"error": "Invalid request path"}
+                    and reference[2] == {"error": "Invalid locale path"}
+                ):
+                    # Rust 側は全ルート共通のパストラバーサル検証で前段拒否するため 400 文言のみ異なる。
+                    assert actual[1] == reference[1], (case, actual[1], reference[1])
+                else:
+                    assert actual[:2] == reference[:2], (case, actual[:2], reference[:2])
+                    assert actual[2] == reference[2], (case, str(actual[2])[:450], str(reference[2])[:450])
         assert json.loads(path.read_bytes()) == saved
         assert (meta / "avatars.json").read_bytes() == original
         assert "existing" in ctx.db.list_licenses()
@@ -199,9 +220,9 @@ def managed(root, path):
     target.mkdir()
     (local / "preference.json").write_text(json.dumps({"dataDirPath": str(target)}))
     with running(path) as port:
-        assert request(port, "/api/stats")[0] == 403
+        assert request(port, "/api/stats")[0] == 401
         assert request(port, "/api/stats", AUTH)[0] == 409
-        assert request(port, "/api/session", CLIENT)[0] == 200
+        assert request(port, "/api/session", CLIENT)[0] == 403
         assert request(port, "/api/session", {"Origin": "http://localhost:1420"})[0] == 403
         assert request(port, "/api/config", AUTH)[2]["libraryId"] is None
         marker = "11111111-1111-4111-8111-111111111199"
@@ -222,7 +243,7 @@ def lifecycle(root, path):
     path.unlink()
     with running(path) as port:
         cfg = json.loads(path.read_bytes())
-        assert cfg["require_auth_token"] and len(cfg["api_token"]) == 32
+        assert cfg["require_auth_token"] is True and len(cfg["api_token"]) == 32
         if os.name == "nt":
             # Python 版とも設定パス単位の Mutex を共有する。
             with subprocess.Popen([sys.executable, "-B", "-m", "backend.server", *command(path)[1:]],
@@ -242,7 +263,7 @@ def lifecycle(root, path):
         assert request(port, "/api/health")[0] == 200
     with socket.socket() as slow:
         with running(path) as port:
-            assert request(port, "/api/session", CLIENT)[2]["token"] == cfg["api_token"]
+            assert request(port, "/api/session", CLIENT)[0] == 403
             slow.connect(("127.0.0.1", port))
             slow.sendall(("POST /api/config HTTP/1.1\r\nHost: localhost\r\nX-KonoAsset-Token: "
                           + cfg["api_token"] + "\r\nContent-Length: 42\r\n\r\n{").encode())
@@ -280,10 +301,11 @@ def isolation(root, path):
         assert request(port, "/api/config", AUTH)[2]["environment"] == "TEST"
         assert request(port, "/api/config", AUTH, {"watch_dirs": [str(root)]})[0] == 400
         assert request(port, "/api/config", AUTH, {"projectPath": str(root)})[0] == 400
-        assert request(port, "/api/boxes", AUTH, {"projectPath": str(root)})[0] == 400
-        assert request(port, "/api/config", AUTH, {"plugin_data_dir": str(root)})[0] == 400
         library = request(port, "/api/config", AUTH)[2]["libraryId"]
         scoped = AUTH | {"X-KonoAsset-Library-Id": library}
+        assert request(port, "/api/boxes", AUTH, {"projectPath": str(root)})[0] == 409
+        assert request(port, "/api/boxes", scoped, {"projectPath": str(root)})[0] == 400
+        assert request(port, "/api/config", AUTH, {"plugin_data_dir": str(root)})[0] == 400
         assert request(port, "/api/unity/projects", AUTH, {"projects": [{"path": str(root)}]})[0] == 400
         assert request(port, "/api/unity/send", scoped, {"mode": "open_in_unity"})[0] == 400
         assert request(port, "/api/extension/ping", AUTH, {"browser": "x" * 16384})[0] == 413
@@ -293,7 +315,11 @@ def isolation(root, path):
             response.truncate(4 * 1024 * 1024 + 1)
         code, _, tags = request(port, "/api/booth/tags/fetch", AUTH, {"boothItemId": 54321})
         assert code == 200 and tags["errorCount"] == 1 and "上限" in tags["errors"][0]["error"]
-        assert request(port, "/", {})[1]["content-security-policy"] == "frame-ancestors 'self'"
+        assert request(port, "/", {})[1]["content-security-policy"] == (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob: https://booth.pximg.net https://avatars.githubusercontent.com https://raw.githubusercontent.com; "
+            "font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+        )
 
 
 def settings(root, path):
@@ -348,22 +374,27 @@ def auto_flush(root):
     items = json.loads(metadata.read_bytes())["data"]
     assert [a["description"]["boothItemId"] for a in items] == [10002, 87654]
 
-    # 停止中でも共有保存先への新規登録や終了時の反映はしない。
+    # 共有保存先でも KonoAsset 停止中や allowIfRunning=True 指定時は BOOTH 登録を許可する。
     shared = root / "plugin_data_test"
     shared_config = shared / "config.json"
     data = root / "test_konoasset_data"
+    (data / "metadata").mkdir(parents=True, exist_ok=True)
+    (data / "metadata/avatarWearables.json").write_text('{"version":3,"data":[]}', encoding="utf-8")
     PluginConfig(str(data), str(shared), api_token="fixture", share_original=True,
                  booth_auto_register_purchased=True).save(shared_config)
     with running(shared_config, dict(env, KONOASSET_TEST_ROOT=str(root)), watch=True) as port:
         cfg = request(port, "/api/config", AUTH)[2]
         auth = AUTH | {"X-KonoAsset-Library-Id": cfg["libraryId"]}
-        body = {"boothItemId": 55555, "purchased": True, "allowIfRunning": True}
-        response = request(port, "/api/booth/auto-capture", auth, body)
-        assert response[0] == 200 and response[2]["deferredBecauseRunning"]
-        for endpoint in ("booth/flush-purchased", "booth/crawl/register", "vtyle/register", "downloads/import"):
-            assert request(port, "/api/" + endpoint, auth, body)[0] == 409, endpoint
-        assert request(port, "/api/config", AUTH)[2]["pendingCount"] == 1
-    assert not (data / "metadata/avatarWearables.json").exists()
+        body_allowed = {
+            "boothItemId": 55555,
+            "purchased": True,
+            "title": "Shared Forced Item",
+            "shopName": "TestShop",
+            "allowIfRunning": True,
+        }
+        response = request(port, "/api/booth/auto-capture", auth, body_allowed)
+        assert response[0] == 200 and not response[2].get("deferredBecauseRunning"), response
+        assert request(port, "/api/config", AUTH)[2]["pendingCount"] == 0
 
 
 with TemporaryDirectory() as tmp:

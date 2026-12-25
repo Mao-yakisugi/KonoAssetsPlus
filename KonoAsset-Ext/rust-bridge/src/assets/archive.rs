@@ -49,8 +49,13 @@ pub(crate) fn hash(path: &Path) -> Result<String> {
 }
 
 pub(crate) fn copy_unique(src: &Path, dir: &Path) -> Result<PathBuf> {
-    let name = src.file_name().unwrap();
-    let stem = src.file_stem().unwrap().to_string_lossy();
+    let name = src
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("Invalid source file name"))?;
+    let stem = src
+        .file_stem()
+        .ok_or_else(|| anyhow::anyhow!("Invalid source file stem"))?
+        .to_string_lossy();
     let suffix = src
         .extension()
         .map(|s| format!(".{}", s.to_string_lossy()))
@@ -147,9 +152,13 @@ pub(super) fn write(ctx: &Context, id: &str, body: &Value) -> Result<(u16, Value
             Ok(())
         })?;
     }
+    let file_name = dest
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     Ok((
         200,
-        json!({"assetId":id,"srcPath":src,"destPath":dest,"fileName":dest.file_name().unwrap().to_string_lossy(),
+        json!({"assetId":id,"srcPath":src,"destPath":dest,"fileName":file_name,
         "moved":moved,"sizeBytes":size,"sha256":sha}),
     ))
 }

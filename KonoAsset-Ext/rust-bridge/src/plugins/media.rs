@@ -255,13 +255,18 @@ pub(super) fn serve(
         total <= (limit * MIB) as u64,
         "Plugin file exceeds maximum allowed size"
     );
+    let suffix = ext(&path);
     let mut res = Response::builder()
         .header("cache-control", "no-store")
         .header("x-content-type-options", "nosniff")
+        .header("content-security-policy", "sandbox")
         .header(
             "content-type",
-            mime(&ext(&path)).context("Unknown asset type")?,
+            mime(&suffix).context("Unknown asset type")?,
         );
+    if suffix == "svg" {
+        res = res.header("content-disposition", "attachment");
+    }
     let mut len = total;
     if let Some(h) = headers {
         res = res.header("accept-ranges", "bytes");
@@ -291,6 +296,43 @@ pub(super) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serve_plugin_svg_sets_sandbox_csp_and_attachment_disposition() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let plugin_dir = root.path().join("demo");
+        fs::create_dir_all(&plugin_dir)?;
+        fs::write(
+            plugin_dir.join("manifest.json"),
+            r#"{"id":"demo","name":"Demo","version":"1.0.0","runtime":"sandbox","permissions":["ui:panel"]}"#,
+        )?;
+        fs::write(
+            plugin_dir.join("icon.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#,
+        )?;
+        let res = serve(root.path(), "demo", "icon.svg", None)?;
+        assert_eq!(res.status(), 200);
+        assert_eq!(
+            res.headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox")
+        );
+        assert_eq!(
+            res.headers()
+                .get("content-disposition")
+                .and_then(|v| v.to_str().ok()),
+            Some("attachment")
+        );
+        assert_eq!(
+            res.headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        Ok(())
+    }
+
     #[test]
     fn ranges_and_signatures() {
         assert_eq!(byte_range("bytes=-12", 10), Some((0, 9)));

@@ -19,19 +19,23 @@ static BOOTH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)https?://(?:[a-z0-9-]+\.)?booth\.pm/(?:[a-z-]+/)?items/([0-9]+)[^\s)\]】」>"']*"#,
     )
-    .unwrap()
+    .expect("static BOOTH regex must compile")
 });
-static CODE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"KAPB[0-9]*:([A-Za-z0-9_-]{8,})").unwrap());
+static CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"KAPB[0-9]*:([A-Za-z0-9_-]{8,})").expect("static CODE regex must compile")
+});
 
 pub(super) fn scrub(text: &str) -> String {
-    static WIN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"[a-zA-Z]:\\[^\s"'<>|]+"#).unwrap());
+    static WIN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"[a-zA-Z]:\\[^\s"'<>|]+"#).expect("static WIN regex must compile")
+    });
     static UNIX: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?:^|\s)/(?:Users|home|mnt|var|tmp|opt)/[^\s"'<>|]+"#).unwrap()
+        Regex::new(r#"(?:^|\s)/(?:Users|home|mnt|var|tmp|opt)/[^\s"'<>|]+"#)
+            .expect("static UNIX regex must compile")
     });
     static FILE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)\b[^\s/\\:"']*?\.(?:psd|psb|clip|fbx|blend|unitypackage|zip|7z|rar|png|jpg|jpeg|webp|tga|wav|mp3|ogg)\b"#).unwrap()
+        Regex::new(r#"(?i)\b[^\s/\\:"']*?\.(?:psd|psb|clip|fbx|blend|unitypackage|zip|7z|rar|png|jpg|jpeg|webp|tga|wav|mp3|ogg)\b"#)
+            .expect("static FILE regex must compile")
     });
     let cleaned = WIN.replace_all(text, "[local-path-redacted]");
     let cleaned = UNIX.replace_all(&cleaned, " [local-path-redacted]");
@@ -290,11 +294,16 @@ pub(super) fn parse(body: &Value) -> Result<Input> {
     parse_text(text)
 }
 fn parse_text(text: &str) -> Result<Input> {
-    static MARKDOWN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\((https?://[^)\s]+)\)").unwrap());
-    static BULLET: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(?:\d+[.):]|[-*・•])\s*").unwrap());
-    static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[（(]\s*\d+\s*件.*$").unwrap());
+    static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+            .expect("static MARKDOWN regex must compile")
+    });
+    static BULLET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:\d+[.):]|[-*・•])\s*").expect("static BULLET regex must compile")
+    });
+    static COUNT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[（(]\s*\d+\s*件.*$").expect("static COUNT regex must compile")
+    });
     let mut lines = text
         .lines()
         .map(str::trim)

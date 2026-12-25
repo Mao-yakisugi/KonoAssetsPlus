@@ -38,6 +38,13 @@ def run(root, path, api):
                 for field in py[key].keys() | rs[key].keys():
                     assert py[key].get(field) == rs[key].get(field), (field, str(py[key].get(field))[:250],
                                                                      str(rs[key].get(field))[:250])
+            elif key == "securityNoteCode":
+                assert rs.get(key) == "migration_security_note_excluded"
+            elif key == "preview":
+                py_preview = dict(py.get(key) or {})
+                rs_preview = dict(rs.get(key) or {})
+                rs_preview.pop("securityNoteCode", None)
+                assert py_preview == rs_preview, (key, py.get(key), rs.get(key))
             else:
                 assert py.get(key) == rs.get(key), (key, py.get(key), rs.get(key))
         return [r[1] for r in results]
@@ -101,8 +108,10 @@ def run(root, path, api):
             cfg = json.loads((base / "plugin/config.json").read_bytes())
             assert cfg["ui_lang"] == "ko" and cfg["api_token"] == "fixture"
             assert not cfg["allow_native_plugins"] and not cfg["mcp_enabled"]
-            assert call("/api/health", headers={"Origin": "https://example.test"})[0] == 200
+            assert "https://example.test" not in cfg.get("allowed_origins", [])
+            assert call("/api/health", headers={"Origin": "https://example.test"})[0] == 403
             assert call("/api/outfits")[1]["items"][0]["asset_ids"] == [api.wearable]
+        assert restored[0]["restored"].pop("skippedBoxes") == 0
         assert restored[0] == restored[1], restored
         compare(export)
 

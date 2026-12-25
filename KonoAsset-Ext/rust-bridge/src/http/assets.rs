@@ -11,6 +11,8 @@ use super::error;
 
 const HTML: &str = "text/html; charset=utf-8";
 const JS: &str = "application/javascript; charset=utf-8";
+const PNG: &str = "image/png";
+const MAX_THUMBNAIL_BYTES: u64 = 20 * 1024 * 1024;
 
 // 配布版では実行ファイル内の資材を使い、開発時は指定されたフォルダーを優先する。
 fn bundled(name: &str) -> io::Result<Bytes> {
@@ -29,6 +31,7 @@ fn bundled(name: &str) -> io::Result<Bytes> {
         "dashboard-storage.js",
         "i18n.js",
         "plugin-frame.js",
+        "icons/icon-32.png",
         "locales/en.json",
         "locales/ja.json",
         "locales/ko.json",
@@ -75,7 +78,11 @@ pub(super) fn get(
         };
         return Ok(([
             (header::CONTENT_TYPE, HTML),
-            (header::CONTENT_SECURITY_POLICY, "default-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            ),
         ], fs::read(file)?).into_response());
     }
     let name = match path {
@@ -83,6 +90,7 @@ pub(super) fn get(
         "/dashboard.js" | "/dashboard-health.js" | "/dashboard-storage.js" | "/i18n.js" => {
             &path[1..]
         }
+        "/icons/icon-32.png" => "icons/icon-32.png",
         "/plugin-frame" => "plugin-frame.js",
         _ => {
             if let Some(name) = path.strip_prefix("/locales/") {
@@ -104,36 +112,37 @@ pub(super) fn get(
     if name == "plugin-frame.js" {
         return plugin_frame(std::str::from_utf8(&bytes)?);
     }
+    if name == "icons/icon-32.png" {
+        return Ok((
+            [
+                (header::CONTENT_TYPE, PNG),
+                (header::CACHE_CONTROL, "private, max-age=3600"),
+            ],
+            bytes,
+        )
+            .into_response());
+    }
     if name != "dashboard.html" {
         return Ok(([(header::CONTENT_TYPE, JS)], bytes).into_response());
     }
-    let html = insert_token(std::str::from_utf8(&bytes)?, token);
+    // C-3: 実 API トークンを未認証 HTML レスポンスに埋め込まない。
+    let _ = token;
+    let html = std::str::from_utf8(&bytes)?.to_owned();
+    let base_csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://booth.pximg.net https://avatars.githubusercontent.com https://raw.githubusercontent.com; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
+    let csp = if frame_policy.is_empty() {
+        base_csp.to_owned()
+    } else {
+        format!("{base_csp}; {frame_policy}")
+    };
     Ok((
         [
             (header::CONTENT_TYPE, HTML),
             (header::REFERRER_POLICY, "no-referrer"),
-            (header::CONTENT_SECURITY_POLICY, frame_policy),
+            (header::CONTENT_SECURITY_POLICY, csp.as_str()),
         ],
         html,
     )
         .into_response())
-}
-
-fn insert_token(html: &str, token: &str) -> String {
-    if token.is_empty() {
-        return html.to_owned();
-    }
-    let escaped = token
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;");
-    html.replacen(
-        "</head>",
-        &format!("  <meta name=\"kap-api-token\" content=\"{escaped}\">\n</head>"),
-        1,
-    )
 }
 
 fn locale(extension: &Path, name: &str) -> anyhow::Result<Response> {
@@ -176,17 +185,133 @@ fn plugin_frame(script: &str) -> anyhow::Result<Response> {
         .into_response())
 }
 
+fn thumbnail_mime(name: &str) -> Option<&'static str> {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())?
+        .to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "avif" => "image/avif",
+        _ => return None,
+    })
+}
+
+fn valid_image_filename(name: &str) -> bool {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
+pub(super) fn resolve_thumbnail(
+    library_root: &Path,
+    raw_asset_id: &str,
+) -> anyhow::Result<Option<(std::path::PathBuf, &'static str)>> {
+    let asset_id = crate::percent_decode(raw_asset_id);
+    if asset_id.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut filename: Option<String> = None;
+    crate::store::visit_assets_ref(library_root, |_, asset| {
+        if filename.is_none()
+            && asset["id"].as_str() == Some(asset_id.as_str())
+            && let Some(name) = asset["description"]["imageFilename"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            filename = Some(name.to_owned());
+        }
+    })?;
+    let Some(name) = filename else {
+        return Ok(None);
+    };
+    if !valid_image_filename(&name) {
+        return Ok(None);
+    }
+    let Some(mime) = thumbnail_mime(&name) else {
+        return Ok(None);
+    };
+    let images_dir = library_root.join("images");
+    if !images_dir.is_dir() {
+        return Ok(None);
+    }
+    let target = images_dir.join(&name);
+    if crate::protection::check_path(&images_dir, &target).is_err() {
+        return Ok(None);
+    }
+    let Ok(meta) = target.symlink_metadata() else {
+        return Ok(None);
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_THUMBNAIL_BYTES {
+        return Ok(None);
+    }
+    Ok(Some((target, mime)))
+}
+
+pub(super) fn serve_thumbnail(target: &Path, mime: &'static str) -> anyhow::Result<Response> {
+    let bytes = match fs::read(target) {
+        Ok(b) => Bytes::from(b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(error(StatusCode::NOT_FOUND, "Thumbnail not found"));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn dashboard_does_not_embed_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("extension");
+        let secret = "tok-secret-\"<script>";
+        let resp = get(&root, "/dashboard.html", secret, "").unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(!html.contains(secret));
+        assert!(!html.contains("kap-api-token"));
+    }
+
     #[test]
-    fn dashboard_escapes_token_once() {
-        let html = insert_token("</head></head>", "&\"<>'");
-        assert_eq!(
-            html,
-            "  <meta name=\"kap-api-token\" content=\"&amp;&quot;&lt;&gt;&#x27;\">\n</head></head>"
-        );
+    fn dashboard_response_sets_hardened_csp_with_frame_ancestors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("extension");
+        let resp = get(&root, "/dashboard.html", "tok", "frame-ancestors 'self' tauri://localhost").unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.contains("default-src 'self'"));
+        assert!(csp.contains("script-src 'self'"));
+        assert!(csp.contains("style-src 'self' 'unsafe-inline'"));
+        assert!(csp.contains("img-src 'self' data: blob: https:"));
+        assert!(csp.contains("font-src 'self' data:"));
+        assert!(csp.contains("object-src 'none'"));
+        assert!(csp.contains("base-uri 'none'"));
+        assert!(csp.contains("form-action 'none'"));
+        assert!(csp.contains("frame-ancestors 'self' tauri://localhost"));
     }
 
     #[tokio::test]
@@ -276,6 +401,100 @@ mod tests {
             assert_eq!(
                 locale(Path::new("."), path).unwrap().status(),
                 StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
+    #[test]
+    fn thumbnail_serves_valid_image_and_rejects_traversal_and_symlinks() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as symlink_file;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        let meta_dir = root.join("metadata");
+        let images_dir = root.join("images");
+        fs::create_dir_all(&meta_dir).unwrap();
+        fs::create_dir_all(&images_dir).unwrap();
+
+        let outside = dir.path().join("secret.png");
+        fs::write(&outside, b"\x89PNG\r\n\x1a\nsecret").unwrap();
+        fs::write(images_dir.join("ok.png"), b"\x89PNG\r\n\x1a\nok").unwrap();
+        fs::write(images_dir.join("note.txt"), b"not image").unwrap();
+        symlink_file(&outside, images_dir.join("link.png")).unwrap();
+
+        let payload = serde_json::json!({
+            "version": 3,
+            "data": [
+                {"id": "a1", "description": {"name": "OK", "creator": "C", "imageFilename": "ok.png", "tags": [], "memo": null, "boothItemId": null, "dependencies": [], "createdAt": 0, "publishedAt": null}, "category": "", "supportedAvatars": []},
+                {"id": "a2", "description": {"name": "Trav", "creator": "C", "imageFilename": "../secret.png", "tags": [], "memo": null, "boothItemId": null, "dependencies": [], "createdAt": 0, "publishedAt": null}, "category": "", "supportedAvatars": []},
+                {"id": "a3", "description": {"name": "Sym", "creator": "C", "imageFilename": "link.png", "tags": [], "memo": null, "boothItemId": null, "dependencies": [], "createdAt": 0, "publishedAt": null}, "category": "", "supportedAvatars": []},
+                {"id": "a4", "description": {"name": "Ext", "creator": "C", "imageFilename": "note.txt", "tags": [], "memo": null, "boothItemId": null, "dependencies": [], "createdAt": 0, "publishedAt": null}, "category": "", "supportedAvatars": []},
+                {"id": "a5", "description": {"name": "None", "creator": "C", "imageFilename": null, "tags": [], "memo": null, "boothItemId": null, "dependencies": [], "createdAt": 0, "publishedAt": null}, "category": "", "supportedAvatars": []}
+            ]
+        });
+        fs::write(
+            meta_dir.join("avatarWearables.json"),
+            serde_json::to_vec(&payload).unwrap(),
+        )
+        .unwrap();
+
+        let resolved = resolve_thumbnail(&root, "a1").unwrap().unwrap();
+        assert_eq!(resolved.1, "image/png");
+        let resp = serve_thumbnail(&resolved.0, resolved.1).unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+
+        assert!(resolve_thumbnail(&root, "a2").unwrap().is_none());
+        assert!(resolve_thumbnail(&root, "a3").unwrap().is_none());
+        assert!(resolve_thumbnail(&root, "a4").unwrap().is_none());
+        assert!(resolve_thumbnail(&root, "a5").unwrap().is_none());
+        assert!(resolve_thumbnail(&root, "missing").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn extension_setup_guide_sets_strict_csp_and_referrer_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        let ext = dir.path().join("extension");
+        fs::create_dir_all(&docs).unwrap();
+        fs::create_dir_all(&ext).unwrap();
+        fs::write(
+            docs.join("extension-setup-guide.html"),
+            "<!doctype html><html><body><h1>Guide</h1></body></html>",
+        )
+        .unwrap();
+
+        let resp = get(&ext, "/extension-setup-guide.html", "tok", "").unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], HTML);
+        assert_eq!(resp.headers()[header::REFERRER_POLICY], "no-referrer");
+        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert_eq!(
+            csp,
+            "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        );
+        assert!(!csp.contains("default-src 'self' 'unsafe-inline'"));
+    }
+
+    #[test]
+    fn docs_extension_setup_guide_has_no_inline_scripts() {
+        let guide = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/extension-setup-guide.html");
+        let html = fs::read_to_string(&guide).expect("docs/extension-setup-guide.html must exist");
+        let lower = html.to_ascii_lowercase();
+        assert!(
+            !lower.contains("<script"),
+            "extension-setup-guide.html must not contain <script> tags under script-src 'none'"
+        );
+        for attr in ["onclick=", "onchange=", "onload=", "onerror=", "javascript:"] {
+            assert!(
+                !lower.contains(attr),
+                "extension-setup-guide.html must not contain inline handler or URI '{attr}'"
             );
         }
     }

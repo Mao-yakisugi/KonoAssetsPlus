@@ -50,6 +50,7 @@ def package():
     manifest = json.loads(sample.read_text(encoding="utf-8"))
     manifest["id"] = PLUGIN
     manifest["backend"].update(args=[ARG], startupTimeoutSec=2)
+    manifest["mcp"] = {"tools": [{"name": "echo", "readOnly": True}]}
     data = io.BytesIO()
     with ZipFile(data, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))
@@ -58,13 +59,27 @@ def package():
     return {"zipBase64": base64.b64encode(data.getvalue()).decode("ascii")}
 
 
-def exercise(call, root, port, archive):
+def exercise(call, root, port, archive, use_native_ticket=False):
     def request(path, body=None, expected=200, headers=None):
         status, value = call(path, body, headers)
         assert status == expected, (path, status, value)
         return value
 
-    token = request("/api/mcp/config", {"enabled": True})["token"]
+    request("/api/mcp/config", {"enabled": True, "allowWrite": True})
+    if use_native_ticket:
+        from paired import write_signed_approval_ticket
+        # 承認チケットなしでは有効化できないことを確認
+        request("/api/mcp/local-token", {"enabled": True, "acknowledgedWarning": True}, 400)
+        ticket_token = "test-native-approval-ticket"
+        write_signed_approval_ticket(root / "plugin", ticket_token)
+        request("/api/mcp/local-token", {
+            "enabled": True,
+            "acknowledgedWarning": True,
+            "approvalToken": ticket_token,
+        })
+        token = request("/api/mcp/local-token/reveal", {})["localFullToken"]
+    else:
+        token = request("/api/mcp/local-token", {"enabled": True, "acknowledgedWarning": True})["localFullToken"]
 
     def mcp(method, params=None):
         msg = {"jsonrpc": "2.0", "id": 37, "method": method, "params": params or {}}
@@ -105,8 +120,8 @@ def exercise(call, root, port, archive):
 def run(root, path, api):
     archive = package()
     try:
-        expected = exercise(api.py, api.py_root, api.py_port, archive)
-        actual = exercise(api.rs, api.rs_root, api.rs_port, archive)
+        expected = exercise(api.py, api.py_root, api.py_port, archive, use_native_ticket=False)
+        actual = exercise(api.rs, api.rs_root, api.rs_port, archive, use_native_ticket=True)
         assert expected == actual, (expected, actual)
     finally:
         api.py_ctx.stop_all_native_plugins()
@@ -140,7 +155,7 @@ lines.on("line", line => {
         code, approved = api.rs(route + "/approve", {"expectedHash": installed["contentHash"],
                                 "expectedPermissions": manifest["permissions"], "enable": True})
         assert code == 200 and approved["process"]["mcpInitialized"], approved
-        token = api.rs("/api/mcp/status")[1]["token"]
+        token = api.rs("/api/mcp/local-token/reveal", {})[1]["localFullToken"]
         code, response = api.rs("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                 "params": {"name": "plugin.node-echo.echo"}},
                                 headers={"Authorization": "Bearer " + token})
