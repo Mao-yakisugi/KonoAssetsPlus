@@ -44,7 +44,7 @@ jobs:
           package_json_file: KonoAsset-Plus/package.json
       - uses: actions/setup-node@v4
         with:
-          node-version: "26.14.0"
+          node-version: "22"
           cache: pnpm
           cache-dependency-path: KonoAsset-Plus/pnpm-lock.yaml
       - name: Install dependencies
@@ -67,6 +67,8 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -77,10 +79,22 @@ jobs:
         run: python -B -m unittest discover -s tests -p test_bridge_lifecycle.py
       - name: Test Rust bridge compatibility
         working-directory: KonoAsset-Ext/rust-bridge
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo test --locked
       - name: Lint Rust bridge
         working-directory: KonoAsset-Ext/rust-bridge
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Verify updater config placeholders are not enabled in CI
+        shell: pwsh
+        run: |
+          $conf = Get-Content -Raw KonoAsset-Plus/src-backend/tauri/tauri.conf.json | ConvertFrom-Json
+          if ($conf.bundle.createUpdaterArtifacts -eq $true) {
+            $raw = Get-Content -Raw KonoAsset-Plus/src-backend/tauri/tauri.conf.json
+            foreach ($p in @('YOUR_PUBKEY', 'YOUR_OWNER', 'YOUR_REPO')) {
+              if ($raw.Contains($p)) { throw "Updater placeholder $p found while createUpdaterArtifacts=true" }
+            }
+          }
       - name: Build Rust bridge executable for Tauri bundle resource
         working-directory: KonoAsset-Ext/rust-bridge
         shell: pwsh
@@ -88,9 +102,14 @@ jobs:
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cargo build --locked --release --target x86_64-pc-windows-msvc
           Copy-Item target\x86_64-pc-windows-msvc\release\KonoAsset-Bridge.exe ..\KonoAsset-Bridge.exe -Force
-      - name: Test Windows bridge, updater and write guards
+      - name: Test Windows desktop backend (konoasset --lib)
         working-directory: KonoAsset-Plus/src-backend
-        run: cargo test --locked -p konoasset --lib -- local_bridge::tests updater::update_handler::tests import_additional_data_rejects_missing_or_replaced_data_dir
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test --locked -p konoasset --lib
+      - name: Clippy Windows desktop backend (konoasset)
+        working-directory: KonoAsset-Plus/src-backend
+        run: cargo clippy --locked -p konoasset --all-targets -- -D warnings
 
   rust-crates:
     name: Rust Pure Crates Test & Clippy
@@ -107,6 +126,8 @@ jobs:
         with:
           workspaces: KonoAsset-Plus/src-backend
       - name: Test pure-Rust crates
+        env:
+          RUSTFLAGS: "-D warnings"
         run: >
           cargo test --locked
           -p booth

@@ -51,8 +51,8 @@
 
 ![ボックス共有モーダル（Discord 共有コード・アセット本体なし）](docs/images/02_box_share_discord.png)
 
-### 3. 公式プラグイン5種 ＆ 内蔵 MCP ハブ（Safe モード / Kill Switch）
-サンドボックス型のプラグイン基盤（公式 5 プラグイン同梱）に加え、Claude Desktop / Cursor / ローカル LLM から連携できる内蔵 MCP ＆ REST API（`/api/v1/*`）を搭載。R-18 遮断・パス保護を行う **Safe モード（既定 ON）** と **ワンクリック緊急全停止（Kill Switch）** を備えています。
+### 3. 公式プラグイン9種 ＆ 内蔵 MCP ハブ（Safe モード / Kill Switch）
+サンドボックス型のプラグイン基盤（公式 9 プラグイン同梱）に加え、Claude Desktop / Cursor / ローカル LLM から連携できる内蔵 MCP ＆ REST API（`/api/v1/*`）を搭載。R-18 遮断・パス保護を行う **Safe モード（既定 ON）** と **ワンクリック緊急全停止（Kill Switch）** を備えています。
 
 ![公式プラグイン一覧と内蔵 MCP ハブ設定画面](docs/images/03_plugins_mcp.png)
 
@@ -86,7 +86,7 @@
 
 ### 5. プラグイン基盤 ＆ 5 言語対応
 - サンドボックス型プラグイン基盤（ZIP / フォルダ導入・同梱テーマパック・権限表示・アンインストール時データ保持選択）。
-- 本体・拡張ともに **5 言語（日本語 / English / 한국어 / 简体中文 / 繁體中文）** に対応。拡張ブリッジ停止中でも Plus 本体の翻訳はオフラインで動作します。
+- 拡張 UI（`KonoAsset-Ext/extension/locales/`）は **5 言語（日本語 / English / 한국어 / 简体中文 / 繁體中文）** に対応。Plus 本体（`KonoAsset-Plus/src/locales/`）のベース翻訳は `ja-JP` / `en-US` / `en-GB` / `zh-CN` の 4 言語を収録し、`ko` / `zh-TW` は拡張 UI 側辞書とフォールバックで補完します。拡張ブリッジ停止中でも Plus 本体の翻訳はオフラインで動作します。
 
 ---
 

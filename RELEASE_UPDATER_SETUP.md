@@ -1,19 +1,21 @@
 # 自動アップデート（署名付き Tauri Updater）有効化ガイド
 
-KonoAsset+Plus 本体には、本家 KonoAsset と同等の **署名付き自動アップデート機能（Tauri Updater）** と **一般設定の ON/OFF トグル（`autoUpdate`）** がすでに組み込まれています。
+KonoAsset+Plus 本体には、**KonoAsset+Plus 専用の署名付き自動アップデート機能（Tauri Updater）** と、一般設定および拡張機能設定（`#kp-plus-updater-card`）双方から連動操作できる更新チャンネル設定・手動確認機能が組み込まれています。
 
-公開前は `plugins.updater` を追加せず、`bundle.createUpdaterArtifacts` を `false` のままにします。公開時に以下の 3 ステップを実施してください。
+現在はテスト構成として、`KonoAsset-Plus/src-backend/tauri/tauri.conf.json` の `plugins.updater` 1か所に仮エンドポイントと仮公開鍵を集約しています（`bundle.createUpdaterArtifacts` は `false`）。仮設定のままでも起動時・手動確認時にクラッシュせず、ビルド時には `cargo:warning` で「自動更新無効（手動更新のみ）」を明示警告し、アプリ UI 上（`#kp-plus-updater-card`）にも「自動更新無効（手動更新のみ）」状態を常時表示します。
 
-## 更新確認の動作
+## 安全ガードと更新確認の動作
 
-- 更新確認・変更履歴の取得・更新ファイルのダウンロードを開始する時点の一般設定（`autoUpdate`）を読みます。初回セットアップや更新通知後に OFF へ変更した場合を含め、OFF の間、E2E 実行時、または配信設定がない場合は、既存候補のダウンロードを含め更新のための通信を行いません。
-- 公開鍵を読み取れない場合、配信先が空・不正・下記の仮の URL の場合、HTTPS や証明書の検証を無効化した場合は、更新機能を登録しません。
-- ON の状態で最初にトップ画面を表示したとき、その時点のチャンネルで非同期に確認します。応答待ちは配信先ごとに最大 5 秒です。オフラインや未公開などで確認できなかった場合も、次回起動まで再試行しません。
-- 更新ファイルは Tauri Updater が署名を検証します。検証に失敗したファイルはインストールできません。
+- **本家 KonoAsset との完全分離**: `siloneco/KonoAsset` および `konoasset.dev` 系のエンドポイントは URL 正規化後に自動拒否され、`get_changelog` も本家 `releases.konoasset.dev` へ通信しません。
+- **暗号学的境界**: 本家 KonoAsset とは別の **KonoAsset+Plus 専用 Minisign キーペア** を使用するため、本家や第三者の署名ファイルは検証に失敗しインストールできません。
+- **未設定・OFF 時の非通信**: 仮の `YOUR_OWNER` / `YOUR_REPO` / `YOUR_PUBKEY` のままの場合、公開鍵が不正な場合、HTTPS 以外・証明書検証無効化の場合、または設定が「アップデートしない（`autoUpdate = false`）」および E2E 実行時は更新通信を一切行いません。
+- **ビルド時誤出荷ガード＆警告**: `bundle.createUpdaterArtifacts` を `true` にしてリリースビルドを実行した場合（または環境変数 `KAP_ENFORCE_UPDATER_CONFIG=1` を指定した場合）、`tauri.conf.json` に `YOUR_PUBKEY` / `YOUR_OWNER` / `YOUR_REPO` が残っていると `build.rs` がビルドを即座に停止します。`createUpdaterArtifacts: false` のビルドでもプレースホルダが残存している場合は `cargo:warning` で自動更新無効（手動更新のみ）であることをビルドログに明示します。
+- **UI 明示表示**: 未設定ビルドでは、`#kp-plus-updater-card` の初期表示時点で「自動更新無効（手動更新のみ）」ステータスを表示し、黙って無効化される状態を防ぎます。
+- **起動時／手動確認**: 起動時は初回のみ非同期確認（タイムアウト 5 秒）。拡張機能設定の「今すぐ確認」からは手動再確認（タイムアウト 10 秒・多重実行防止付き）を行えます。
 
 ---
 
-## 1. 署名用キーペアを 1 回だけ生成する
+## 1. KonoAsset+Plus 専用の署名用キーペアを 1 回だけ生成する
 
 `KonoAsset-Plus` ディレクトリで以下を実行します（秘密鍵は Git にコミットせず、安全な場所・GitHub Actions Secrets に保管してください）。
 
@@ -21,19 +23,19 @@ KonoAsset+Plus 本体には、本家 KonoAsset と同等の **署名付き自動
 pnpm tauri signer generate -w "$env:USERPROFILE\.tauri\konoassets-plus.key"
 ```
 
-生成された **公開鍵（`.pub` ファイルの中身）** をメモします。
+生成された **公開鍵（`.pub` ファイルの中身）** を控えます。
 
 ---
 
-## 2. `tauri.conf.json` に配信先と公開鍵を設定する
+## 2. `tauri.conf.json` の仮設定（1か所）を本番値へ差し替える
 
-`KonoAsset-Plus/src-backend/tauri/tauri.conf.json` を開き、以下の 2 箇所を更新します（`YOUR_OWNER/YOUR_REPO` は公開先リポジトリへ置き換えてください）。
+`KonoAsset-Plus/src-backend/tauri/tauri.conf.json` を開き、以下の 2 点を本番値へ更新します。
 
 1. `bundle.createUpdaterArtifacts` を `true` に変更：
    ```json
    "createUpdaterArtifacts": true
    ```
-2. `plugins` に `updater` を追加：
+2. `plugins.updater` の仮 `pubkey` と `YOUR_OWNER/YOUR_REPO` を本番リポジトリと公開鍵に差し替え：
    ```json
    "updater": {
      "pubkey": "ここに生成した公開鍵文字列を貼り付け",
@@ -46,9 +48,9 @@ pnpm tauri signer generate -w "$env:USERPROFILE\.tauri\konoassets-plus.key"
 
 ---
 
-## 3. 署名付きビルドを作成して GitHub Releases へアップロード
+## 3. 署名付きビルドを作成して GitHub Releases へ `latest.json` を配置
 
-秘密鍵のパス（と設定したパスワード）を環境変数へ設定して `pnpm tauri build` を実行すると、インストーラと一緒に `.sig` 署名ファイルが自動生成されます。
+秘密鍵とパスワードを環境変数へ設定して `pnpm tauri build` を実行すると、インストーラ（`*-setup.exe`）と一緒に `.sig` 署名ファイルが自動生成されます。
 
 ```powershell
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\konoassets-plus.key" -Raw
@@ -56,4 +58,4 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "設定したパスワード"
 pnpm tauri build
 ```
 
-GitHub Releases にインストーラ（`*-setup.exe`）と `latest.json`（バージョン・署名文字列・ダウンロード URL を記載）をアップロードすると、アプリ側で「自動アップデート確認」が ON のユーザーへ本家同様の更新通知・ワンクリック更新が動作します。
+GitHub Releases のリリースアセットに、生成されたインストーラ（`*-setup.exe`）と `latest.json`（バージョン・公開日時・`.sig` の署名文字列・インストーラのダウンロード URL を記載）をアップロードすると、KonoAsset+Plus の自動更新および「今すぐ確認」が有効化されます。
