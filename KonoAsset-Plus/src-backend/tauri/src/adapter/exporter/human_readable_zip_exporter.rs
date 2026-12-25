@@ -88,16 +88,18 @@ where
             "Uncategorized"
         };
 
+        let Some(items) = avatar_wearables.get(key) else {
+            continue;
+        };
         write_categorized_assets(
             &mut writer,
             category,
-            avatar_wearables.get(key).unwrap(),
+            items,
             "AvatarWearables/",
             |name| {
-                if app.is_none() {
+                let Some(app) = app else {
                     return;
-                }
-                let app = app.unwrap();
+                };
 
                 let percentage = ((processed_assets as f32) / (total_assets as f32)) * 100f32;
                 if let Err(e) = ProgressEvent::new(percentage, name).emit(app) {
@@ -118,16 +120,18 @@ where
             "Uncategorized"
         };
 
+        let Some(items) = world_objects.get(key) else {
+            continue;
+        };
         write_categorized_assets(
             &mut writer,
             category,
-            world_objects.get(key).unwrap(),
+            items,
             "WorldObjects/",
             |name| {
-                if app.is_none() {
+                let Some(app) = app else {
                     return;
-                }
-                let app = app.unwrap();
+                };
 
                 let percentage = ((processed_assets as f32) / (total_assets as f32)) * 100f32;
                 if let Err(e) = ProgressEvent::new(percentage, name).emit(app) {
@@ -148,16 +152,18 @@ where
             "Uncategorized"
         };
 
+        let Some(items) = other_assets.get(key) else {
+            continue;
+        };
         write_categorized_assets(
             &mut writer,
             category,
-            other_assets.get(key).unwrap(),
+            items,
             "OtherAssets/",
             |name| {
-                if app.is_none() {
+                let Some(app) = app else {
                     return;
-                }
-                let app = app.unwrap();
+                };
 
                 let percentage = ((processed_assets as f32) / (total_assets as f32)) * 100f32;
                 if let Err(e) = ProgressEvent::new(percentage, name).emit(app) {
@@ -236,7 +242,10 @@ where
         let entry_path = entry.path();
 
         if entry_path.is_dir() {
-            let file_name = entry_path.file_name().unwrap().to_str().unwrap();
+            let file_name = entry_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| format!("Invalid directory name: {}", entry_path.display()))?;
             let new_relative_path = format!("{}{}/", zip_relative_path, file_name);
 
             new_zip_dir(writer, &new_relative_path).await?;

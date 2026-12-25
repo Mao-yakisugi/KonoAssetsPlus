@@ -18,25 +18,13 @@ where
         return Err(format!("File not found: {}", src.display()));
     }
 
-    let file_name = src.file_name();
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| format!("Failed to get filename from path: {}", src.display()))?;
 
-    if file_name.is_none() {
-        return Err(format!(
-            "Failed to get filename from path: {}",
-            src.display()
-        ));
-    }
-    let file_name = file_name.unwrap();
-
-    let file_name = file_name.to_str();
-
-    if file_name.is_none() {
-        return Err(format!(
-            "Failed to convert filename to string: {}",
-            src.display()
-        ));
-    }
-    let file_name = file_name.unwrap();
+    let file_name = file_name
+        .to_str()
+        .ok_or_else(|| format!("Failed to convert filename to string: {}", src.display()))?;
 
     if !file_name.starts_with("temp_") {
         return Ok(None);

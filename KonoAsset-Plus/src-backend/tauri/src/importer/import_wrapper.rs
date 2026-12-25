@@ -50,8 +50,7 @@ where
     let asset = request.pre_asset.create();
     let file_count = request.absolute_paths.len();
 
-    for i in 0..file_count {
-        let path_str = request.absolute_paths.get(i).unwrap();
+    for (i, path_str) in request.absolute_paths.iter().enumerate() {
 
         let src_import_asset_path: PathBuf = PathBuf::from(path_str);
         let destination = basic_store
@@ -89,8 +88,8 @@ where
     }
 
     if request.delete_source {
-        for i in 0..file_count {
-            let path: PathBuf = PathBuf::from(request.absolute_paths.get(i).unwrap());
+        for path_str in &request.absolute_paths {
+            let path: PathBuf = PathBuf::from(path_str);
 
             if !path.exists() {
                 continue;

@@ -9,7 +9,7 @@
   ],
   "labels": ["dependencies"],
   "schedule": ["at 19:00 on Friday"],
-  "assignees": ["siloneco"],
+  "assignees": ["Mao-yakisugi"],
   "minimumReleaseAge": "3 days",
   "constraints": {
     "ghActionsLock": "v0.4.1"

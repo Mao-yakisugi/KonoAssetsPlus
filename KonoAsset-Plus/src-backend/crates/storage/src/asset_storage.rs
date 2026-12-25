@@ -17,7 +17,15 @@ use uuid::Uuid;
 
 use crate::{definitions::AssetUpdatePayload, utils::execute_image_fixation};
 
-use super::json_asset_container::JsonAssetContainer;
+use super::json_asset_container::{ExternalFileChanges, JsonAssetContainer};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReloadSummary {
+    pub total_assets: u32,
+    pub added_count: u32,
+    pub updated_count: u32,
+    pub removed_count: u32,
+}
 
 pub struct AssetStorage {
     data_dir: PathBuf,
@@ -72,6 +80,48 @@ impl AssetStorage {
         }
 
         Ok(())
+    }
+
+    pub async fn check_external_metadata_changes(&self) -> Result<ExternalFileChanges, String> {
+        let mut total = ExternalFileChanges::default();
+        total.merge(&self.avatar_store.check_external_changes().await?);
+        total.merge(&self.avatar_wearable_store.check_external_changes().await?);
+        total.merge(&self.world_object_store.check_external_changes().await?);
+        total.merge(&self.other_asset_store.check_external_changes().await?);
+        Ok(total)
+    }
+
+    pub async fn reload_all_assets_from_files(&self) -> Result<ReloadSummary, String> {
+        let p_avatars = self.avatar_store.prepare_reload().await?;
+        let p_wearables = self.avatar_wearable_store.prepare_reload().await?;
+        let p_worlds = self.world_object_store.prepare_reload().await?;
+        let p_others = self.other_asset_store.prepare_reload().await?;
+
+        let mut diff = ExternalFileChanges::default();
+        diff.merge(p_avatars.diff());
+        diff.merge(p_wearables.diff());
+        diff.merge(p_worlds.diff());
+        diff.merge(p_others.diff());
+
+        let total_assets = p_avatars
+            .total_count()
+            .saturating_add(p_wearables.total_count())
+            .saturating_add(p_worlds.total_count())
+            .saturating_add(p_others.total_count());
+
+        self.avatar_store.apply_prepared_reload(p_avatars).await;
+        self.avatar_wearable_store
+            .apply_prepared_reload(p_wearables)
+            .await;
+        self.world_object_store.apply_prepared_reload(p_worlds).await;
+        self.other_asset_store.apply_prepared_reload(p_others).await;
+
+        Ok(ReloadSummary {
+            total_assets,
+            added_count: diff.added,
+            updated_count: diff.updated,
+            removed_count: diff.removed,
+        })
     }
 
     pub fn get_avatar_store(&self) -> &JsonAssetContainer<Avatar> {

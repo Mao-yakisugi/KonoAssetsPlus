@@ -34,7 +34,7 @@ pub fn handle(
             Response::builder()
                 .status(StatusCode::NOT_FOUND)
                 .body(Vec::new())
-                .unwrap()
+                .unwrap_or_else(|_| Response::new(Vec::new()))
         }));
     });
 }

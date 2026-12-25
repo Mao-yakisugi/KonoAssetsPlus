@@ -81,12 +81,8 @@ export const AssetCard = ({ asset, ref, openEditAssetDialog }: Props) => {
             assetType={asset.assetType}
             filename={asset.imageFilename ?? undefined}
           />
-          <div className="mt-2 h-8 w-full flex flex-row justify-between items-center gap-1.5">
-            <AssetCardTypeBadge
-              type={asset.assetType}
-              onClick={() => updateFilter({ assetType: asset.assetType })}
-            />
-            <div className="flex items-center gap-1">
+          <div className="mt-2 w-full min-w-0 flex flex-col gap-1.5">
+            <div className="flex items-center gap-1 min-h-8 shrink-0">
               <Button
                 type="button"
                 variant={isRelatedAnchor ? 'default' : 'outline'}
@@ -106,12 +102,19 @@ export const AssetCard = ({ asset, ref, openEditAssetDialog }: Props) => {
                 <Button
                   aria-label={t('general:memo')}
                   variant="outline"
-                  className="size-8"
+                  className="size-8 shrink-0"
                   onClick={() => openMemoDialog(asset.id)}
                 >
                   <NotebookText />
                 </Button>
               )}
+            </div>
+            <div className="flex items-center w-full min-w-0 min-h-[22px]">
+              <AssetCardTypeBadge
+                type={asset.assetType}
+                className="w-fit max-w-full"
+                onClick={() => updateFilter({ assetType: asset.assetType })}
+              />
             </div>
           </div>
           <CardTitle

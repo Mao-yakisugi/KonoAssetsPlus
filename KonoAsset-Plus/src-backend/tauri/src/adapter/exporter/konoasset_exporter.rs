@@ -119,7 +119,7 @@ mod tests {
         path_vec
             .iter()
             .map(|p| {
-                let relative_path = p.strip_prefix(base).unwrap();
+                let relative_path = p.strip_prefix(base).unwrap_or(p.as_path());
                 let relative_path_str = relative_path.to_string_lossy().to_string();
 
                 if MAIN_SEPARATOR == '\\' {

@@ -1,10 +1,11 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read, Write},
     mem::DropGuard,
     path::{Component, Path, PathBuf},
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     thread,
 };
@@ -63,10 +64,36 @@ struct FileJob {
     name: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ExtractLimits {
+    max_entries: usize,
+    max_file_size: u64,
+    max_total_size: u64,
+}
+
+const MAX_ZIP_ENTRIES: usize = 50_000;
+const MAX_ZIP_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
+const MAX_ZIP_TOTAL_BYTES: u64 = 20 * 1024 * 1024 * 1024; // 20 GiB
+
+const DEFAULT_LIMITS: ExtractLimits = ExtractLimits {
+    max_entries: MAX_ZIP_ENTRIES,
+    max_file_size: MAX_ZIP_FILE_BYTES,
+    max_total_size: MAX_ZIP_TOTAL_BYTES,
+};
+
 fn extract_zip_blocking(
     src: &Path,
     dest: &Path,
     progress: &UnboundedSender<(f32, String)>,
+) -> Result<()> {
+    extract_zip_blocking_with_limits(src, dest, progress, DEFAULT_LIMITS)
+}
+
+fn extract_zip_blocking_with_limits(
+    src: &Path,
+    dest: &Path,
+    progress: &UnboundedSender<(f32, String)>,
+    limits: ExtractLimits,
 ) -> Result<()> {
     let dest = std::path::absolute(dest)?;
     if dest.is_file() {
@@ -79,21 +106,38 @@ fn extract_zip_blocking(
     // 展開のために必要なエントリ単位の job などを集計する
     let (dirs, files, catalog_bytes) = {
         let mut archive = ZipArchive::new(fs::File::open(src)?)?;
+        if archive.len() > limits.max_entries {
+            return Err(ZipExtractError::Unknown(format!(
+                "ZIP archive exceeds maximum entry count ({} > {})",
+                archive.len(),
+                limits.max_entries
+            )));
+        }
+
         let mut dirs = Vec::new();
         let mut files = Vec::new();
         let mut name_bytes = 0u64;
+        let mut declared_total = 0u64;
 
         for index in 0..archive.len() {
-            let (raw_name, is_dir) = {
+            let (raw_name, is_dir, declared_size) = {
                 let file = archive.by_index(index)?;
+                if file.is_symlink() {
+                    return Err(ZipExtractError::Unknown(format!(
+                        "Symlink entry is not allowed in ZIP: {}",
+                        decode_name(file.name_raw())
+                    )));
+                }
 
                 let raw_name = file.name_raw().to_vec();
                 name_bytes += raw_name.len() as u64;
 
-                (raw_name, file.is_dir())
+                (raw_name, file.is_dir(), file.size())
             };
 
-            let filename = sanitize_name(&decode_name(&raw_name));
+            let decoded = decode_name(&raw_name);
+            reject_raw_traversal(&decoded)?;
+            let filename = sanitize_name(&decoded);
             if filename.is_empty() {
                 log::warn!("Ignoring empty filename");
                 continue;
@@ -105,6 +149,19 @@ fn extract_zip_blocking(
             if is_dir {
                 dirs.push((path, filename));
             } else {
+                if declared_size > limits.max_file_size {
+                    return Err(ZipExtractError::Unknown(format!(
+                        "ZIP entry exceeds maximum file size ({declared_size} > {}): {filename}",
+                        limits.max_file_size
+                    )));
+                }
+                declared_total = declared_total.saturating_add(declared_size);
+                if declared_total > limits.max_total_size {
+                    return Err(ZipExtractError::Unknown(format!(
+                        "ZIP archive exceeds maximum total unpacked size ({declared_total} > {})",
+                        limits.max_total_size
+                    )));
+                }
                 files.push(FileJob {
                     index,
                     path,
@@ -129,15 +186,27 @@ fn extract_zip_blocking(
         })
     });
     fs::create_dir_all(&dest)?;
+    let canonical_dest = fs::canonicalize(&dest)?;
 
     // ディレクトリを先に作成する
     for (path, name) in dirs {
+        ensure_path_within_canonical_dest(&path, &canonical_dest)?;
         fs::create_dir_all(&path)?;
+        ensure_existing_dir_within_canonical_dest(&path, &canonical_dest)?;
         report(&done, total, &name, progress);
     }
 
     // ファイルを展開する
-    extract_files(src, &files, total, catalog_bytes, &done, progress)?;
+    extract_files(
+        src,
+        &files,
+        &canonical_dest,
+        total,
+        catalog_bytes,
+        &done,
+        progress,
+        limits,
+    )?;
 
     // 完了した場合はディレクトリの自動削除をキャンセル
     if let Some(guard) = guard {
@@ -150,13 +219,16 @@ fn extract_zip_blocking(
 const ENTRY_METADATA_ESTIMATE: u64 = 1024;
 const INFLIGHT_SCRATCH: u64 = 256 * 1024;
 
+#[allow(clippy::too_many_arguments)]
 fn extract_files(
     src: &Path,
     jobs: &[FileJob],
+    canonical_dest: &Path,
     total: usize,
     catalog_bytes: u64,
     done: &AtomicUsize,
     progress: &UnboundedSender<(f32, String)>,
+    limits: ExtractLimits,
 ) -> Result<()> {
     if jobs.is_empty() {
         return Ok(());
@@ -169,6 +241,7 @@ fn extract_files(
     let workers = workers_for(cores, jobs.len(), available_memory_bytes(), catalog_bytes);
 
     let next = AtomicUsize::new(0);
+    let total_written = AtomicU64::new(0);
     let error = Mutex::new(None);
 
     thread::scope(|scope| {
@@ -180,14 +253,15 @@ fn extract_files(
                 }) {
                     Ok(archive) => archive,
                     Err(e) => {
-                        *error.lock().unwrap() = Some(ZipExtractError::from(e));
+                        *error.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(ZipExtractError::from(e));
                         return;
                     }
                 };
 
                 loop {
                     // 他のスレッドがエラーを吐いている場合は処理をせずに終了する
-                    if error.lock().unwrap().is_some() {
+                    if error.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
                         return;
                     }
 
@@ -198,8 +272,8 @@ fn extract_files(
                     };
 
                     // エントリを展開する
-                    if let Err(e) = write_file(&mut archive, job) {
-                        *error.lock().unwrap() = Some(e);
+                    if let Err(e) = write_file(&mut archive, job, canonical_dest, &total_written, limits) {
+                        *error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
                         return;
                     }
 
@@ -209,7 +283,7 @@ fn extract_files(
         }
     });
 
-    match error.into_inner().unwrap() {
+    match error.into_inner().unwrap_or_else(|e| e.into_inner()) {
         Some(e) => Err(e),
         None => Ok(()),
     }
@@ -243,22 +317,64 @@ fn available_memory_bytes() -> Option<u64> {
 }
 
 /// 指定したエントリを archive から展開して、job に指定されたパスに配置する
-fn write_file(archive: &mut ZipArchive<fs::File>, job: &FileJob) -> Result<()> {
-    let mut file = archive.by_index(job.index)?;
-
-    // ディレクトリがない場合は作成
-    if let Some(parent) = job.path.parent() {
-        fs::create_dir_all(parent)?;
+fn write_file(
+    archive: &mut ZipArchive<fs::File>,
+    job: &FileJob,
+    canonical_dest: &Path,
+    total_written: &AtomicU64,
+    limits: ExtractLimits,
+) -> Result<()> {
+    let file = archive.by_index(job.index)?;
+    if file.is_symlink() {
+        return Err(ZipExtractError::Unknown(format!(
+            "Symlink entry is not allowed in ZIP: {}",
+            job.name
+        )));
     }
 
-    // ファイルを展開
+    // ディレクトリがない場合は作成し、既存シンボリックリンク／ジャンクション経由の脱出を拒否する
+    if let Some(parent) = job.path.parent() {
+        ensure_path_within_canonical_dest(parent, canonical_dest)?;
+        fs::create_dir_all(parent)?;
+        ensure_existing_dir_within_canonical_dest(parent, canonical_dest)?;
+    }
+
+    // ファイルを展開（1ファイル上限および累計上限を実展開バイト数で厳密に強制する）
     let mut outfile = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&job.path)?;
 
-    // BufWriter にしようと思ったけど io::copy も 8KiB のバッファを使うし、あんまり速度向上は見込めないと考えた
-    io::copy(&mut file, &mut outfile)?;
+    let mut limited = file.take(limits.max_file_size.saturating_add(1));
+    let mut buf = [0u8; 64 * 1024];
+    let mut file_written = 0u64;
+
+    loop {
+        let n = limited.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let n_u64 = n as u64;
+        file_written = file_written.saturating_add(n_u64);
+        if file_written > limits.max_file_size {
+            drop(outfile);
+            let _ = fs::remove_file(&job.path);
+            return Err(ZipExtractError::Unknown(format!(
+                "ZIP entry exceeds maximum unpacked file size ({} bytes): {}",
+                limits.max_file_size, job.name
+            )));
+        }
+        let prev_total = total_written.fetch_add(n_u64, Ordering::Relaxed);
+        if prev_total.saturating_add(n_u64) > limits.max_total_size {
+            drop(outfile);
+            let _ = fs::remove_file(&job.path);
+            return Err(ZipExtractError::Unknown(format!(
+                "ZIP archive exceeds maximum total unpacked size ({} bytes)",
+                limits.max_total_size
+            )));
+        }
+        outfile.write_all(&buf[..n])?;
+    }
 
     Ok(())
 }
@@ -280,6 +396,38 @@ fn decode_name(raw: &[u8]) -> String {
         Ok(name) => name.to_string(),
         Err(_) => encoding_rs::SHIFT_JIS.decode(raw).0.into_owned(),
     }
+}
+
+fn reject_raw_traversal(decoded: &str) -> Result<()> {
+    let normalized = decoded.replace('\\', "/");
+    if normalized.split('/').any(|seg| seg == "..") {
+        return Err(ZipExtractError::Unknown(format!(
+            "Path traversal entry is not allowed in ZIP: {decoded}"
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_path_within_canonical_dest(path: &Path, canonical_dest: &Path) -> Result<()> {
+    let mut ancestor = Some(path);
+    while let Some(cur) = ancestor {
+        if cur.exists() {
+            return ensure_existing_dir_within_canonical_dest(cur, canonical_dest);
+        }
+        ancestor = cur.parent();
+    }
+    Ok(())
+}
+
+fn ensure_existing_dir_within_canonical_dest(dir: &Path, canonical_dest: &Path) -> Result<()> {
+    let canonical = fs::canonicalize(dir)?;
+    if !canonical.starts_with(canonical_dest) {
+        return Err(ZipExtractError::Unknown(format!(
+            "Extraction path escapes destination directory: {}",
+            dir.display()
+        )));
+    }
+    Ok(())
 }
 
 fn sanitize_name(name: &str) -> String {
@@ -593,5 +741,145 @@ mod tests {
         let file2 = "確認用フォルダ/これはShift-JISでエンコードされたファイル名が正しくデコードされるかを確認するためのファイル2.txt";
         assert_eq!(fs::read(dest.join(file1)).unwrap(), b"dummy1");
         assert_eq!(fs::read(dest.join(file2)).unwrap(), b"dummy2");
+    }
+
+    #[test]
+    fn rejects_zip_exceeding_entry_limit() {
+        let tmp = TestDir::new("entry-limit");
+        let src = tmp.path().join("many.zip");
+        let dest = tmp.path().join("dest");
+        write_zip(&src, |writer| {
+            for i in 0..5 {
+                writer
+                    .start_file(format!("file-{i}.txt"), SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(b"ok").unwrap();
+            }
+        });
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let limits = super::ExtractLimits {
+            max_entries: 3,
+            max_file_size: 1024,
+            max_total_size: 4096,
+        };
+        let err = super::extract_zip_blocking_with_limits(&src, &dest, &tx, limits).unwrap_err();
+        assert!(err.to_string().contains("entry count"), "unexpected: {err}");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn rejects_zip_exceeding_file_size_limit() {
+        let tmp = TestDir::new("file-size-limit");
+        let src = tmp.path().join("big.zip");
+        let dest = tmp.path().join("dest");
+        write_zip(&src, |writer| {
+            writer
+                .start_file("big.bin", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&vec![b'A'; 2048]).unwrap();
+        });
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let limits = super::ExtractLimits {
+            max_entries: 10,
+            max_file_size: 1024,
+            max_total_size: 8192,
+        };
+        let err = super::extract_zip_blocking_with_limits(&src, &dest, &tx, limits).unwrap_err();
+        assert!(err.to_string().contains("file size"), "unexpected: {err}");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn rejects_zip_exceeding_total_unpacked_size_limit() {
+        let tmp = TestDir::new("total-size-limit");
+        let src = tmp.path().join("bomb.zip");
+        let dest = tmp.path().join("dest");
+        write_zip(&src, |writer| {
+            for i in 0..4 {
+                writer
+                    .start_file(format!("part-{i}.bin"), SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(&vec![b'B'; 600]).unwrap();
+            }
+        });
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let limits = super::ExtractLimits {
+            max_entries: 10,
+            max_file_size: 1024,
+            max_total_size: 1500,
+        };
+        let err = super::extract_zip_blocking_with_limits(&src, &dest, &tx, limits).unwrap_err();
+        assert!(
+            err.to_string().contains("total unpacked size"),
+            "unexpected: {err}"
+        );
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn rejects_any_symlink_entry_cross_platform() {
+        let tmp = TestDir::new("symlink-cross");
+        let src = tmp.path().join("symlink.zip");
+        let dest = tmp.path().join("dest");
+        write_zip(&src, |writer| {
+            writer
+                .add_symlink("link.txt", "target.txt", SimpleFileOptions::default())
+                .unwrap();
+        });
+        let err = extract_at(&src, &dest).await.unwrap_err();
+        assert!(err.contains("Symlink"), "unexpected: {err}");
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn rejects_mid_path_and_backslash_traversal_entries() {
+        for bad_entry in ["sub/../escaped.txt", "..\\escaped.txt", "sub\\..\\escaped.txt"] {
+            let tmp = TestDir::new("mid-traversal");
+            let src = tmp.path().join("traversal.zip");
+            let dest = tmp.path().join("dest");
+            write_zip(&src, |writer| {
+                writer
+                    .start_file(bad_entry, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(b"evil").unwrap();
+            });
+            let err = extract_at(&src, &dest).await.unwrap_err();
+            assert!(
+                err.contains("traversal") || err.contains("Invalid path"),
+                "expected traversal rejection for {bad_entry}, got: {err}"
+            );
+            assert!(!dest.exists());
+            assert!(!tmp.path().join("escaped.txt").exists());
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn rejects_writing_through_preexisting_junction_inside_dest() {
+        let tmp = TestDir::new("junction-escape");
+        let outside = tmp.path().join("outside");
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        let link = dest.join("sub");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j"])
+            .arg(&link)
+            .arg(&outside)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let src = tmp.path().join("archive.zip");
+        write_zip(&src, |writer| {
+            writer
+                .start_file("sub/pwned.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"pwned").unwrap();
+        });
+
+        let err = extract_at(&src, &dest).await.unwrap_err();
+        assert!(err.contains("escapes destination"), "unexpected: {err}");
+        assert!(!outside.join("pwned.txt").exists());
     }
 }

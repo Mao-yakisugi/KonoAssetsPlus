@@ -26,13 +26,13 @@ Contributing to KonoAsset does not necessarily mean modifying the code. You can 
 - Creating an Issue for bug reports or feature requests
 - Creating or improving translation files
 - Writing or improving documentation
-- Answering questions in [Discussions](https://github.com/siloneco/KonoAsset/discussions)
+- Answering questions in [Discussions](https://github.com/Mao-yakisugi/KonoAssetsPlus/discussions)
 
 
 ### Issues
 
-Before modifying code, we recommend creating an [Issue](https://github.com/siloneco/KonoAsset/issues) to discuss the proposed changes.  
-For unrelated questions or troubleshooting, please use [Discussions](https://github.com/siloneco/KonoAsset/discussions).
+Before modifying code, we recommend creating an [Issue](https://github.com/Mao-yakisugi/KonoAssetsPlus/issues) to discuss the proposed changes.  
+For unrelated questions or troubleshooting, please use [Discussions](https://github.com/Mao-yakisugi/KonoAssetsPlus/discussions).
 
 If you decide to work on an Issue, please assign yourself to avoid conflicts.
 If you lack permission to self-assign, leave a comment to indicate your intent.
@@ -56,7 +56,7 @@ After creating a PR, you can request translation contributions from others.
 
 ### Security Reports
 
-If you discover a vulnerability or security-related bug, report it through [GitHub Security Advisories](https://github.com/siloneco/KonoAsset/security/advisories/new).  
+If you discover a vulnerability or security-related bug, report it through [GitHub Security Advisories](https://github.com/Mao-yakisugi/KonoAssetsPlus/security/advisories/new).  
 If you plan to commit a fix yourself, follow these guidelines based on the severity:
 - If revealing a PoC (Proof of Concept) before the fix is released is risky:
   - Create the fix in a [Private Fork](https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/collaborating-in-a-temporary-private-fork-to-resolve-a-repository-security-vulnerability) and share it with contributors.

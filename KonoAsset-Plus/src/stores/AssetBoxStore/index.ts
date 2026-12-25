@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { commands } from '@/lib/bindings'
 
 export type AssetBox = {
   id: string
@@ -130,6 +131,14 @@ export const isExtDisabled = (): boolean => {
 let cachedTokenPromise: Promise<string> | null = null
 let snapshotRequest: Promise<void> | null = null
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('kap:bridge-url-changed', () => {
+    cachedTokenPromise = null
+    const host = window as Window & { __KAP_BRIDGE_TOKEN__?: string }
+    delete host.__KAP_BRIDGE_TOKEN__
+  })
+}
+
 async function fetchBridgeToken(): Promise<string> {
   if (typeof window !== 'undefined') {
     const preset = (window as unknown as { __KAP_BRIDGE_TOKEN__?: string })
@@ -137,16 +146,11 @@ async function fetchBridgeToken(): Promise<string> {
     if (preset) return preset
   }
   if (!cachedTokenPromise) {
-    cachedTokenPromise = fetch(`${getBridgeBase()}/api/session`, {
-      cache: 'no-store',
-      redirect: 'error',
-      signal: AbortSignal.timeout(3500),
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`Session HTTP ${res.status}`)
-        const data = (await res.json()) as { token?: string }
-        if (!data.token) throw new Error('Missing bridge token')
-        return data.token
+    cachedTokenPromise = commands
+      .getLocalBridgeToken()
+      .then((token) => {
+        if (!token) throw new Error('Missing bridge token')
+        return token
       })
       .catch((err) => {
         cachedTokenPromise = null
@@ -156,18 +160,41 @@ async function fetchBridgeToken(): Promise<string> {
   return cachedTokenPromise
 }
 
+function normalizeHeaders(input?: HeadersInit): Record<string, string> {
+  if (!input) return {}
+  if (input instanceof Headers) {
+    const out: Record<string, string> = {}
+    input.forEach((value, key) => {
+      out[key] = value
+    })
+    return out
+  }
+  if (Array.isArray(input)) {
+    const out: Record<string, string> = {}
+    for (const [key, value] of input) {
+      out[key] = value
+    }
+    return out
+  }
+  return { ...input }
+}
+
 async function bridgeJson<T>(
   path: string,
   options: RequestInit = {},
+  retried = false,
 ): Promise<T> {
   const libraryId = useAssetBoxStore.getState().libraryId
+  const tokenPromise = cachedTokenPromise
   const token = await fetchBridgeToken()
+  const usedPromise = cachedTokenPromise ?? tokenPromise
+  const extraHeaders = normalizeHeaders(options.headers)
   const headers: Record<string, string> = {
-    'X-KonoAsset-Token': token,
     ...(options.method === 'POST' && libraryId
       ? { 'X-KonoAsset-Library-Id': libraryId }
       : {}),
-    ...((options.headers as Record<string, string>) || {}),
+    ...extraHeaders,
+    'X-KonoAsset-Token': token,
   }
   const res = await fetch(`${getBridgeBase()}${path}`, {
     ...options,
@@ -175,10 +202,17 @@ async function bridgeJson<T>(
     cache: 'no-store',
     redirect: 'error',
   })
-  if (res.status === 403) {
-    cachedTokenPromise = null
-    const host = window as Window & { __KAP_BRIDGE_TOKEN__?: string }
-    if (host.__KAP_BRIDGE_TOKEN__ === token) delete host.__KAP_BRIDGE_TOKEN__
+  if (res.status === 401 || res.status === 403) {
+    if (usedPromise === null || cachedTokenPromise === usedPromise) {
+      cachedTokenPromise = null
+    }
+    if (typeof window !== 'undefined') {
+      const host = window as Window & { __KAP_BRIDGE_TOKEN__?: string }
+      if (host.__KAP_BRIDGE_TOKEN__ === token) delete host.__KAP_BRIDGE_TOKEN__
+    }
+    if (res.status === 401 && !retried) {
+      return bridgeJson<T>(path, options, true)
+    }
   }
   const data = (await res.json()) as T & {
     error?: string

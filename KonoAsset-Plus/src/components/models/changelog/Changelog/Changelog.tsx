@@ -6,6 +6,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { ExternalLink } from 'lucide-react'
 import { useLocalization } from '@/hooks/use-localization'
+import { usePlusI18n } from '@/lib/plus-i18n'
 import { ChangelogVersionSection } from '../ChangelogVersionSection'
 
 type Props = {
@@ -14,6 +15,7 @@ type Props = {
 
 export const Changelog: FC<Props> = ({ changes }) => {
   const { t } = useLocalization()
+  const { pt } = usePlusI18n()
 
   return (
     <div className="w-full">
@@ -59,17 +61,32 @@ export const Changelog: FC<Props> = ({ changes }) => {
           </div>
         </ScrollArea>
       </div>
-      <div className="flex justify-center p-4">
-        <a
-          href="https://github.com/siloneco/KonoAsset/blob/develop/CHANGELOG.md"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Button variant="secondary">
-            <ExternalLink />
-            {t('top:update-dialog:changelog:github')}
-          </Button>
-        </a>
+      <div className="flex flex-col items-center gap-2 p-4">
+        <p className="text-xs text-muted-foreground text-center">
+          {pt('changelog.upstreamCaption')}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <a
+            href="https://github.com/Mao-yakisugi/KonoAssetsPlus"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Button variant="default" size="sm">
+              <ExternalLink />
+              KonoAsset+Plus
+            </Button>
+          </a>
+          <a
+            href="https://github.com/Mao-yakisugi/KonoAssetsPlus/blob/main/KonoAsset-Plus/CHANGELOG.md"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Button variant="secondary" size="sm">
+              <ExternalLink />
+              {pt('about.upstreamChangelog')}
+            </Button>
+          </a>
+        </div>
       </div>
       <Separator className="mt-2" />
     </div>

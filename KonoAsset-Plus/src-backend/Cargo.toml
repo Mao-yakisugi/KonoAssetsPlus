@@ -7,7 +7,7 @@ rust-version = "1.100"
 edition = "2024"
 license = "MIT"
 authors = ["KonoAsset Developers"]
-repository = "https://github.com/siloneco/KonoAsset/"
+repository = "https://github.com/Mao-yakisugi/KonoAssetsPlus/"
 
 # 配布用の本体だけをまとめて最適化する。開発ビルドの並列性は維持する。
 [profile.release.package.konoasset]

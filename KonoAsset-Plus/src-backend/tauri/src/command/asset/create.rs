@@ -47,12 +47,13 @@ pub async fn request_avatar_import(
         )
         .await;
 
-        if let Err(e) = result {
-            log::error!("Failed to import avatar: {}", e);
-            return Err(e);
+        match result {
+            Ok(id) => log::info!("Successfully imported avatar: {:?}", id),
+            Err(e) => {
+                log::error!("Failed to import avatar: {}", e);
+                return Err(e);
+            }
         }
-
-        log::info!("Successfully imported avatar: {:?}", result.unwrap());
 
         Ok(())
     })
@@ -93,15 +94,13 @@ pub async fn request_avatar_wearable_import(
         )
         .await;
 
-        if let Err(e) = result {
-            log::error!("Failed to import avatar wearable: {}", e);
-            return Err(e);
+        match result {
+            Ok(id) => log::info!("Successfully imported avatar wearable: {:?}", id),
+            Err(e) => {
+                log::error!("Failed to import avatar wearable: {}", e);
+                return Err(e);
+            }
         }
-
-        log::info!(
-            "Successfully imported avatar wearable: {:?}",
-            result.unwrap()
-        );
         Ok(())
     })
 }
@@ -138,12 +137,13 @@ pub async fn request_world_object_import(
         )
         .await;
 
-        if let Err(e) = result {
-            log::error!("Failed to import world object: {}", e);
-            return Err(e);
+        match result {
+            Ok(id) => log::info!("Successfully imported world object: {:?}", id),
+            Err(e) => {
+                log::error!("Failed to import world object: {}", e);
+                return Err(e);
+            }
         }
-
-        log::info!("Successfully imported world object: {:?}", result.unwrap());
         Ok(())
     })
 }
@@ -180,12 +180,13 @@ pub async fn request_other_asset_import(
         )
         .await;
 
-        if let Err(e) = result {
-            log::error!("Failed to import other asset: {}", e);
-            return Err(e);
+        match result {
+            Ok(id) => log::info!("Successfully imported other asset: {:?}", id),
+            Err(e) => {
+                log::error!("Failed to import other asset: {}", e);
+                return Err(e);
+            }
         }
-
-        log::info!("Successfully imported other asset: {:?}", result.unwrap());
         Ok(())
     })
 }

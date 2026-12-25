@@ -23,11 +23,10 @@ where
     let progress_callback = move |progress, filename| {
         let app_handle = app_handle.clone();
 
-        if app_handle.is_none() {
+        let Some(app) = app_handle else {
             // app_handle will only be None when running in a test environment
             return;
-        }
-        let app = app_handle.unwrap();
+        };
 
         let emit_result = ProgressEvent::new(progress * 100f32, filename).emit(&app);
 

@@ -34,6 +34,7 @@ mod deep_link;
 mod definitions;
 mod image_protocol;
 mod importer;
+#[cfg_attr(feature = "e2e", allow(dead_code))]
 mod library;
 #[cfg(all(windows, not(feature = "e2e")))]
 mod local_bridge;
@@ -43,6 +44,15 @@ mod updater;
 #[cfg(feature = "e2e")]
 mod e2e;
 
+// M-02 / H-02: Tauri CSP (`tauri.conf.json`) でループバックポートを許可している理由と代替防御策:
+// - ユーザーがローカルブリッジのポートを 1024..=65535（18322 除外）の範囲で動的変更できる設計のため、
+//   静的 JSON の CSP で単一ポートへ固定するとポート変更後にフロントエンド通信・iframe 埋込が遮断される。
+// - `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` を追加し、`font-src` からループバックを除外済み。
+//   `style-src 'unsafe-inline'` は Tailwind/shadcn/inject UI のインライン style 属性互換のため最小限維持している。
+// - 代替防御として rust-bridge 側で (1) Host ループバック＋実待ち受けポート一致検証、
+//   (2) Origin 許可リスト検証、(3) 全状態変更 (POST/PUT/DELETE/PATCH) への X-KonoAsset-Token 常時必須化
+//   （欠落/不一致は 401 Unauthorized、Origin/Host 拒否は 403 Forbidden）、
+//   (4) 旧 `/api/session` エンドポイントの完全廃止と Tauri IPC (`get_local_bridge_token`) 経由への一本化を強制している。
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const UPSTREAM_BASE_VERSION: &str = "1.2.7-rc.1";
 
@@ -87,10 +97,12 @@ pub fn run() {
 
     #[cfg(all(desktop, not(feature = "e2e")))]
     let tauri_builder = tauri_builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
-        let window = app.get_webview_window("main").expect("no main window");
-
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        } else {
+            log::warn!("Main window not found on single-instance callback");
+        }
 
         let deep_links = parse_args_to_deep_links(&args);
         execute_deep_links(app, &deep_links);
@@ -135,7 +147,9 @@ pub fn run() {
         .manage(arc_mutex(LocalizationData::default()))
         .manage(arc_mutex(AssetVolumeStatisticsCache::new()))
         .setup(move |app| {
-            logging::initialize_logger(app_paths::log_dir(app.handle()).unwrap());
+            let log_dir = app_paths::log_dir(app.handle())
+                .unwrap_or_else(|_| std::env::temp_dir().join("KonoAssetPlus").join("logs"));
+            logging::initialize_logger(log_dir);
             builder.mount_events(app);
 
             #[cfg(feature = "e2e")]

@@ -36,8 +36,8 @@ const assetTypeBadgeMapping: Record<AssetType, BadgeConfig> = {
 
 const generateClassName = (className?: string, onClick?: () => void) => {
   return cn(
-    'block truncate select-none shrink',
-    onClick && 'cursor-pointer',
+    'inline-flex items-center w-fit max-w-full min-w-0 select-none shrink',
+    onClick && 'cursor-pointer hover:opacity-85 transition-opacity',
     className,
   )
 }
@@ -50,15 +50,26 @@ export const AssetCardTypeBadge: FC<Props> = ({ className, type, onClick }) => {
     localizationKey: 'Unknown',
   }
 
+  const label =
+    config.localizationKey === 'Unknown'
+      ? config.localizationKey
+      : t(config.localizationKey)
+
   return (
     <Badge
       variant={config.variant}
+      title={label}
       className={generateClassName(className, onClick)}
-      onClick={onClick}
+      onClick={
+        onClick
+          ? (e) => {
+              e.stopPropagation()
+              onClick()
+            }
+          : undefined
+      }
     >
-      {config.localizationKey === 'Unknown'
-        ? config.localizationKey
-        : t(config.localizationKey)}
+      <span className="block truncate">{label}</span>
     </Badge>
   )
 }

@@ -1,16 +1,16 @@
-# KonoAsset
+# KonoAsset+Plus
 
-![GitHub deployments](https://img.shields.io/github/deployments/siloneco/KonoAsset/release?style=flat)
-![GitHub Release](https://img.shields.io/github/v/release/siloneco/KonoAsset?label=Stable)
-![GitHub Release](https://img.shields.io/github/v/release/siloneco/KonoAsset?include_prereleases&label=Pre-Release)
+![GitHub deployments](https://img.shields.io/github/deployments/Mao-yakisugi/KonoAssetsPlus/release?style=flat)
+![GitHub Release](https://img.shields.io/github/v/release/Mao-yakisugi/KonoAssetsPlus?label=Stable)
+![GitHub Release](https://img.shields.io/github/v/release/Mao-yakisugi/KonoAssetsPlus?include_prereleases&label=Pre-Release)
 
-「このアセットにしよ！」 をもっと簡単にするための VRChat 向けアセット管理ツール
+「このアセットにしよ！」 をもっと簡単にするための VRChat 向けアセット管理ツール（siloneco/KonoAsset ベースの非公式フォーク）
 
 散らかりやすいアセットの整頓を最大限サポートします
 
 ## インストール
 
-[Releases](https://github.com/siloneco/KonoAsset/releases/latest) を開き、`KonoAsset_X.X.X_x64-setup.exe` をクリックしてインストーラーをダウンロードして実行してください  
+[Releases](https://github.com/Mao-yakisugi/KonoAssetsPlus/releases/latest) を開き、インストーラーまたはパッケージをダウンロードして実行してください  
 X.X.X はバージョン情報になっています
 
 > [!WARNING]

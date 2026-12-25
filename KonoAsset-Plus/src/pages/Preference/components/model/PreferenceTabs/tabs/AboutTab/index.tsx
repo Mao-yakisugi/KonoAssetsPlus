@@ -1,13 +1,15 @@
 import { PreferenceTabIDs } from '@/pages/Preference/hook'
+import { PreferenceContext } from '@/components/context/PreferenceContext'
 import { Separator } from '@/components/ui/separator'
 import { TabsContent } from '@/components/ui/tabs'
-import { FC, useEffect, useState } from 'react'
+import { FC, useContext, useEffect, useState } from 'react'
 import { UserProfile } from './components/UserProfile'
 import { getVersion } from '@tauri-apps/api/app'
-import { SiDiscord, SiGithub } from '@icons-pack/react-simple-icons'
+import { SiGithub } from '@icons-pack/react-simple-icons'
 import { Button } from '@/components/ui/button'
 import { ExternalLink } from 'lucide-react'
 import { useLocalization } from '@/hooks/use-localization'
+import { usePlusI18n } from '@/lib/plus-i18n'
 import { useToast } from '@/hooks/use-toast'
 
 type Props = {
@@ -16,8 +18,15 @@ type Props = {
 
 export const AboutTab: FC<Props> = ({ id }) => {
   const { t } = useLocalization()
+  const { pt } = usePlusI18n()
   const { toast } = useToast()
+  const { preference } = useContext(PreferenceContext)
   const [version, setVersion] = useState('X.X.X')
+  const autoUpdateEnabled = preference.autoUpdate ?? true
+  const channelLabel =
+    preference.updateChannel === 'PreRelease'
+      ? t('preference:settings:update-channel:pre-release')
+      : t('preference:settings:update-channel:stable')
 
   useEffect(() => {
     const getAndSetVersion = async () => {
@@ -64,9 +73,14 @@ export const AboutTab: FC<Props> = ({ id }) => {
         >
           KonoAsset+Plus v{version} (Base v1.2.7-rc.1)
         </div>
-        <div className="mt-2">
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
           <span className="inline-flex items-center rounded-full border border-border bg-muted px-3 py-0.5 text-xs font-medium text-muted-foreground">
             {t('preference:about:unofficial-fork-badge')}
+          </span>
+          <span className="inline-flex items-center rounded-full border border-border bg-muted/60 px-3 py-0.5 text-xs font-medium text-muted-foreground">
+            {autoUpdateEnabled
+              ? pt('about.updateStatus.enabled', { channel: channelLabel })
+              : pt('about.updateStatus.disabled')}
           </span>
         </div>
         <div className="w-[600px] mt-5">
@@ -83,53 +97,48 @@ export const AboutTab: FC<Props> = ({ id }) => {
             {t('preference:about:unofficial-notice-body')}
           </p>
         </div>
-        <div className="w-[600px] flex flex-row mt-6">
-          <div className="w-1/2 flex flex-col items-center">
-            <div className="flex flex-row items-center space-x-4 mb-4 w-[280px]">
-              <Separator className="flex shrink" />
-              <p className="text-foreground flex shrink-0">
-                {t('preference:about:upstream-links')}
-              </p>
-              <Separator className="flex shrink" />
-            </div>
-            <div className="flex flex-row space-x-6">
-              <a
-                href={`https://go.konoasset.dev/github`}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="Upstream KonoAsset GitHub"
-              >
-                <SiGithub size={32} />
-              </a>
-              <a
-                href={`https://go.konoasset.dev/discord`}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="Upstream KonoAsset Discord"
-              >
-                <SiDiscord size={32} />
-              </a>
-            </div>
+        <div className="w-[600px] mt-4 rounded-lg border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-sm text-foreground">
+          <p className="font-semibold">{pt('about.plusSupportTitle')}</p>
+          <p className="mt-1 text-muted-foreground leading-relaxed">
+            {pt('about.plusSupportDesc')}
+          </p>
+        </div>
+        <div className="w-[600px] mt-6 flex flex-col items-center">
+          <div className="flex flex-row items-center space-x-4 mb-4 w-[600px]">
+            <Separator className="flex shrink" />
+            <p className="text-xs text-muted-foreground flex shrink-0">
+              {pt('about.upstreamCreditsLabel')}
+            </p>
+            <Separator className="flex shrink" />
           </div>
-          <div className="w-1/2 flex flex-col items-center">
-            <div className="flex flex-row items-center space-x-4 mb-4 w-[280px]">
-              <Separator className="flex shrink" />
-              <p className="text-foreground flex shrink-0">
-                {t('preference:about:changes')}
-              </p>
-              <Separator className="flex shrink" />
+          <div className="w-full flex flex-row">
+            <div className="w-1/2 flex flex-col items-center">
+              <div className="flex flex-row space-x-4 items-center">
+                <a
+                  href={`https://github.com/siloneco/KonoAsset`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Upstream siloneco/KonoAsset (Credits only)"
+                  className="inline-flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+                >
+                  <SiGithub size={20} />
+                  <span>siloneco/KonoAsset (Upstream)</span>
+                </a>
+              </div>
             </div>
-            <div className="flex flex-row space-x-6">
-              <a
-                href={`https://github.com/siloneco/KonoAsset/blob/develop/CHANGELOG.md`}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <Button variant="secondary">
-                  <ExternalLink />
-                  {t('preference:about:changes-github')}
-                </Button>
-              </a>
+            <div className="w-1/2 flex flex-col items-center">
+              <div className="flex flex-row space-x-6">
+                <a
+                  href="https://github.com/Mao-yakisugi/KonoAssetsPlus/blob/main/KonoAsset-Plus/CHANGELOG.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Button variant="secondary" size="sm">
+                    <ExternalLink />
+                    {pt('about.upstreamChangelog')}
+                  </Button>
+                </a>
+              </div>
             </div>
           </div>
         </div>
@@ -144,24 +153,20 @@ export const AboutTab: FC<Props> = ({ id }) => {
           <div className="flex flex-row space-x-10">
             <UserProfile
               name="siloneco"
-              iconUrl="https://media.konoasset.dev/avatar/siloneco.jpg"
               xUsername="siloneco_vrc"
               githubUsername="siloneco"
             />
             <UserProfile
               name="Raifa"
-              iconUrl="https://media.konoasset.dev/avatar/Raifa.jpg"
               xUsername="raifa_trtr"
               githubUsername="Raifa21"
             />
             <UserProfile
               name="じゃんくま"
-              iconUrl="https://media.konoasset.dev/avatar/Jan_kuma.jpg"
               xUsername="Jan_kumaVRC"
             />
             <UserProfile
               name="ぷこるふ"
-              iconUrl="https://media.konoasset.dev/avatar/pukorufu.jpg"
               xUsername="pukorufu"
               githubUsername="puk06"
             />

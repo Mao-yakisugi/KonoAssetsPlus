@@ -24,7 +24,7 @@ export function normalizePlusLocale(raw?: string | null): PlusLocale {
 
 type Dict = Record<string, string>
 
-const MESSAGES: Record<PlusLocale, Dict> = {
+export const PLUS_MESSAGES: Record<PlusLocale, Dict> = {
   ja: {
     // StatusBarBoxPopover
     'box.label': 'ボックス',
@@ -191,6 +191,44 @@ const MESSAGES: Record<PlusLocale, Dict> = {
     // AssetCard / AssetListView
     'card.selectAria': '{name}を選択',
     'card.relatedBtnTitle': 'このアセットの関連アイテムを表示',
+
+    // StatusBarBridgeControl
+    'bridge.running': 'Bridge 稼働中',
+    'bridge.stopped': 'Bridge 起動',
+    'bridge.starting': 'Bridge 起動中...',
+    'bridge.missingExe': 'Bridge 未配置',
+    'bridge.missingExeHelp': 'KonoAsset-Bridge.exe が見つかりません。KonoAsset-Ext\\KonoAsset-Bridge.exe を配置してください。',
+    'bridge.recheck': '状態を再確認',
+    'bridge.openWeb': 'Web管理画面を開く',
+    'bridge.endpoint': '接続先: http://127.0.0.1:{port}',
+    'bridge.runningTitle': 'ローカルブリッジ稼働中 (127.0.0.1:{port})',
+    'bridge.stoppedTitle': 'ローカルブリッジは停止中です — クリックで起動します',
+    'bridge.startFailed': 'ローカルブリッジの起動に失敗しました',
+
+    // StatusBar reload & external registration notification
+    'statusBar.reload.tooltip': 'ディスクから最新のアセット一覧を再読み込み',
+    'statusBar.reload.loading': '再読み込み中...',
+    'statusBar.reload.externalAdded': '{count}件の登録がありました',
+    'statusBar.reload.externalUpdated': '{count}件の更新がありました',
+    'statusBar.reload.clickToApply': 'クリックで最新の一覧に反映します',
+    'statusBar.reload.error': '再読み込みに失敗しました',
+
+    // Auto-update channel opt-out & About status
+    'settings.updateChannel.disabled': 'アップデートしない',
+    'settings.updateChannel.disabledDesc': '自動アップデート確認を無効にしています。起動時の更新通知は表示されません。',
+    'about.updateStatus.disabled': '自動アップデート: 無効（アップデートしない）',
+    'about.updateStatus.enabled': '自動アップデート: 有効（{channel}）',
+    'about.plusSupportTitle': 'KonoAsset+Plus サポート・不具合報告',
+    'about.plusSupportDesc': 'KonoAsset+Plus 固有の機能・不具合は本家 KonoAsset（GitHub / Discord）へ問い合わせず、KonoAsset+Plus 配布元・リポジトリへご報告ください。',
+    'about.upstreamCreditsLabel': '本家 KonoAsset クレジット・参照リンク（問い合わせ先ではありません）',
+    'about.upstreamChangelog': '本家 KonoAsset の変更履歴 (GitHub)',
+    'changelog.upstreamCaption': '※ 以下はベースとなった本家 KonoAsset の変更履歴です（KonoAsset+Plus 固有のサポート窓口ではありません）。',
+    'bridge.err.invalidRange': 'ポート番号は 1024〜65535 の範囲で指定してください。',
+    'bridge.err.reservedTestPort': 'ポート 18322 は自動テスト用に予約されています。',
+    'bridge.err.occupiedByOther': 'ポート {port} は他のアプリケーションで使用中です。',
+    'bridge.err.externalRunning': 'ポート {port} を保存しましたが、外部起動のブリッジが {previousPort} で稼働中です。再起動して反映してください。',
+    'mcp.err.r18LockedSafeMode': '安全モードでは R-18 制限を解除できません。',
+    'migration.securityNoteExcluded': '認証トークン・MCP/API有効化状態・ネイティブプラグイン許可は安全のため自動復元されません。',
   },
 
   en: {
@@ -351,6 +389,42 @@ const MESSAGES: Record<PlusLocale, Dict> = {
 
     'card.selectAria': 'Select {name}',
     'card.relatedBtnTitle': 'Show items related to this asset',
+
+    // StatusBarBridgeControl
+    'bridge.running': 'Bridge On',
+    'bridge.stopped': 'Start Bridge',
+    'bridge.starting': 'Starting Bridge...',
+    'bridge.missingExe': 'Bridge Missing',
+    'bridge.missingExeHelp': 'KonoAsset-Bridge.exe was not found. Place it at KonoAsset-Ext\\KonoAsset-Bridge.exe.',
+    'bridge.recheck': 'Recheck Status',
+    'bridge.openWeb': 'Open Web Dashboard',
+    'bridge.endpoint': 'Endpoint: http://127.0.0.1:{port}',
+    'bridge.runningTitle': 'Local Bridge is running (127.0.0.1:{port})',
+    'bridge.stoppedTitle': 'Local Bridge is stopped — click to start',
+    'bridge.startFailed': 'Failed to start Local Bridge',
+
+    'statusBar.reload.tooltip': 'Reload latest asset list from disk',
+    'statusBar.reload.loading': 'Reloading...',
+    'statusBar.reload.externalAdded': '{count} new item(s) registered',
+    'statusBar.reload.externalUpdated': '{count} item(s) updated',
+    'statusBar.reload.clickToApply': 'Click to apply latest changes',
+    'statusBar.reload.error': 'Failed to reload',
+
+    'settings.updateChannel.disabled': 'Do not update',
+    'settings.updateChannel.disabledDesc': 'Automatic update checks are disabled. You will not be notified on startup.',
+    'about.updateStatus.disabled': 'Auto-update: Disabled',
+    'about.updateStatus.enabled': 'Auto-update: Enabled ({channel})',
+    'about.plusSupportTitle': 'KonoAsset+Plus Support & Bug Reports',
+    'about.plusSupportDesc': 'Do not report KonoAsset+Plus issues to upstream KonoAsset (GitHub / Discord). Report them to the KonoAsset+Plus distribution channel instead.',
+    'about.upstreamCreditsLabel': 'Upstream KonoAsset Credits & Links (Not for Plus support)',
+    'about.upstreamChangelog': 'Upstream KonoAsset Changelog (GitHub)',
+    'changelog.upstreamCaption': 'Note: The link below points to upstream KonoAsset changelog (not the KonoAsset+Plus support channel).',
+    'bridge.err.invalidRange': 'Port must be between 1024 and 65535.',
+    'bridge.err.reservedTestPort': 'Port 18322 is reserved for automated tests.',
+    'bridge.err.occupiedByOther': 'Port {port} is already in use by another application.',
+    'bridge.err.externalRunning': 'Port {port} was saved, but an externally launched bridge is still running on {previousPort}. Restart it to apply.',
+    'mcp.err.r18LockedSafeMode': 'R-18 restrictions cannot be lifted in Safe mode.',
+    'migration.securityNoteExcluded': 'Auth tokens, MCP/API enabled states, and native plugin permissions are not auto-restored for security.',
   },
 
   ko: {
@@ -511,6 +585,42 @@ const MESSAGES: Record<PlusLocale, Dict> = {
 
     'card.selectAria': '{name} 선택',
     'card.relatedBtnTitle': '이 에셋의 관련 항목 표시',
+
+    // StatusBarBridgeControl
+    'bridge.running': 'Bridge 실행 중',
+    'bridge.stopped': 'Bridge 시작',
+    'bridge.starting': 'Bridge 시작 중...',
+    'bridge.missingExe': 'Bridge 미배치',
+    'bridge.missingExeHelp': 'KonoAsset-Bridge.exe를 찾을 수 없습니다. KonoAsset-Ext\\KonoAsset-Bridge.exe 경로에 배치해 주세요.',
+    'bridge.recheck': '상태 다시 확인',
+    'bridge.openWeb': '웹 관리 화면 열기',
+    'bridge.endpoint': '연결 주소: http://127.0.0.1:{port}',
+    'bridge.runningTitle': '로컬 브리지 실행 중 (127.0.0.1:{port})',
+    'bridge.stoppedTitle': '로컬 브리지가 중지되어 있습니다 — 클릭하여 시작',
+    'bridge.startFailed': '로컬 브리지 시작에 실패했습니다',
+
+    'statusBar.reload.tooltip': '디스크에서 최신 에셋 목록 다시 불러오기',
+    'statusBar.reload.loading': '불러오는 중...',
+    'statusBar.reload.externalAdded': '{count}건이 새로 등록되었습니다',
+    'statusBar.reload.externalUpdated': '{count}건이 업데이트되었습니다',
+    'statusBar.reload.clickToApply': '클릭하여 최신 목록 반영',
+    'statusBar.reload.error': '다시 불러오기에 실패했습니다',
+
+    'settings.updateChannel.disabled': '업데이트 안 함',
+    'settings.updateChannel.disabledDesc': '자동 업데이트 확인이 비활성화되어 있습니다. 시작 시 업데이트 알림이 표시되지 않습니다.',
+    'about.updateStatus.disabled': '자동 업데이트: 비활성화(업데이트 안 함)',
+    'about.updateStatus.enabled': '자동 업데이트: 활성화({channel})',
+    'about.plusSupportTitle': 'KonoAsset+Plus 지원 및 버그 제보',
+    'about.plusSupportDesc': 'KonoAsset+Plus 고유 기능이나 오류는 원본 KonoAsset(GitHub / Discord)에 문의하지 말고 KonoAsset+Plus 배포처로 제보해 주세요.',
+    'about.upstreamCreditsLabel': '원본 KonoAsset 크레딧 및 참고 링크 (Plus 문의처 아님)',
+    'about.upstreamChangelog': '원본 KonoAsset 변경 이력 (GitHub)',
+    'changelog.upstreamCaption': '※ 아래 링크는 기반이 된 원본 KonoAsset의 변경 이력입니다(KonoAsset+Plus 지원 채널이 아닙니다).',
+    'bridge.err.invalidRange': '포트 번호는 1024~65535 범위여야 합니다.',
+    'bridge.err.reservedTestPort': '포트 18322는 자동 테스트용으로 예약되어 있습니다.',
+    'bridge.err.occupiedByOther': '포트 {port}은(는) 다른 앱에서 사용 중입니다.',
+    'bridge.err.externalRunning': '포트 {port}을(를) 저장했지만 외부 브리지가 {previousPort}에서 실행 중입니다. 재시작해 적용하세요.',
+    'mcp.err.r18LockedSafeMode': '안전 모드에서는 R-18 제한을 해제할 수 없습니다.',
+    'migration.securityNoteExcluded': '인증 토큰, MCP/API 활성화 상태 및 네이티브 플러그인 허용 설정은 보안을 위해 자동 복원되지 않습니다.',
   },
 
   'zh-CN': {
@@ -671,6 +781,42 @@ const MESSAGES: Record<PlusLocale, Dict> = {
 
     'card.selectAria': '选择 {name}',
     'card.relatedBtnTitle': '显示此资产的相关项目',
+
+    // StatusBarBridgeControl
+    'bridge.running': 'Bridge 运行中',
+    'bridge.stopped': '启动 Bridge',
+    'bridge.starting': '正在启动 Bridge...',
+    'bridge.missingExe': 'Bridge 未放置',
+    'bridge.missingExeHelp': '未找到 KonoAsset-Bridge.exe。请将其放置在 KonoAsset-Ext\\KonoAsset-Bridge.exe。',
+    'bridge.recheck': '重新检查状态',
+    'bridge.openWeb': '打开 Web 管理界面',
+    'bridge.endpoint': '地址: http://127.0.0.1:{port}',
+    'bridge.runningTitle': '本地桥接运行中 (127.0.0.1:{port})',
+    'bridge.stoppedTitle': '本地桥接未运行 — 点击启动',
+    'bridge.startFailed': '启动本地桥接失败',
+
+    'statusBar.reload.tooltip': '从磁盘重新加载最新资产列表',
+    'statusBar.reload.loading': '重新加载中...',
+    'statusBar.reload.externalAdded': '已新增 {count} 项注册',
+    'statusBar.reload.externalUpdated': '已更新 {count} 项资产',
+    'statusBar.reload.clickToApply': '点击以应用最新列表',
+    'statusBar.reload.error': '重新加载失败',
+
+    'settings.updateChannel.disabled': '不更新',
+    'settings.updateChannel.disabledDesc': '已禁用自动更新检查，启动时不会显示更新通知。',
+    'about.updateStatus.disabled': '自动更新：已禁用（不更新）',
+    'about.updateStatus.enabled': '自动更新：已启用（{channel}）',
+    'about.plusSupportTitle': 'KonoAsset+Plus 支持与问题反馈',
+    'about.plusSupportDesc': 'KonoAsset+Plus 专属功能或问题请勿向原版 KonoAsset（GitHub / Discord）反馈，请联系 KonoAsset+Plus 发布渠道。',
+    'about.upstreamCreditsLabel': '原版 KonoAsset 致谢与参考链接（非 Plus 支持渠道）',
+    'about.upstreamChangelog': '原版 KonoAsset 更新日志 (GitHub)',
+    'changelog.upstreamCaption': '※ 以下链接指向原版 KonoAsset 的更新日志（并非 KonoAsset+Plus 支持渠道）。',
+    'bridge.err.invalidRange': '端口号必须在 1024 到 65535 之间。',
+    'bridge.err.reservedTestPort': '端口 18322 为自动化测试保留。',
+    'bridge.err.occupiedByOther': '端口 {port} 已被其他应用程序占用。',
+    'bridge.err.externalRunning': '已保存端口 {port}，但外部启动的桥接仍在 {previousPort} 运行，请重启以生效。',
+    'mcp.err.r18LockedSafeMode': '安全模式下无法解除 R-18 限制。',
+    'migration.securityNoteExcluded': '出于安全考虑，认证令牌、MCP/API 启用状态及原生插件权限不会自动恢复。',
   },
 
   'zh-TW': {
@@ -831,6 +977,42 @@ const MESSAGES: Record<PlusLocale, Dict> = {
 
     'card.selectAria': '選取 {name}',
     'card.relatedBtnTitle': '顯示此資產的相關項目',
+
+    // StatusBarBridgeControl
+    'bridge.running': 'Bridge 執行中',
+    'bridge.stopped': '啟動 Bridge',
+    'bridge.starting': '正在啟動 Bridge...',
+    'bridge.missingExe': 'Bridge 未放置',
+    'bridge.missingExeHelp': '找不到 KonoAsset-Bridge.exe。請將其放置於 KonoAsset-Ext\\KonoAsset-Bridge.exe。',
+    'bridge.recheck': '重新檢查狀態',
+    'bridge.openWeb': '開啟 Web 管理介面',
+    'bridge.endpoint': '位址: http://127.0.0.1:{port}',
+    'bridge.runningTitle': '本機橋接執行中 (127.0.0.1:{port})',
+    'bridge.stoppedTitle': '本機橋接未執行 — 點擊啟動',
+    'bridge.startFailed': '啟動本機橋接失敗',
+
+    'statusBar.reload.tooltip': '從磁碟重新載入最新資產清單',
+    'statusBar.reload.loading': '重新載入中...',
+    'statusBar.reload.externalAdded': '已新增 {count} 筆註冊',
+    'statusBar.reload.externalUpdated': '已更新 {count} 筆資產',
+    'statusBar.reload.clickToApply': '點擊以套用最新清單',
+    'statusBar.reload.error': '重新載入失敗',
+
+    'settings.updateChannel.disabled': '不更新',
+    'settings.updateChannel.disabledDesc': '已停用自動更新檢查，啟動時不會顯示更新通知。',
+    'about.updateStatus.disabled': '自動更新：已停用（不更新）',
+    'about.updateStatus.enabled': '自動更新：已啟用（{channel}）',
+    'about.plusSupportTitle': 'KonoAsset+Plus 支援與問題回報',
+    'about.plusSupportDesc': 'KonoAsset+Plus 專屬功能或問題請勿向原版 KonoAsset（GitHub / Discord）回報，請聯絡 KonoAsset+Plus 發佈管道。',
+    'about.upstreamCreditsLabel': '原版 KonoAsset 致謝與參考連結（非 Plus 支援管道）',
+    'about.upstreamChangelog': '原版 KonoAsset 更新日誌 (GitHub)',
+    'changelog.upstreamCaption': '※ 以下連結指向原版 KonoAsset 的更新日誌（並非 KonoAsset+Plus 支援管道）。',
+    'bridge.err.invalidRange': '連接埠號必須介於 1024 到 65535 之間。',
+    'bridge.err.reservedTestPort': '連接埠 18322 為自動化測試保留。',
+    'bridge.err.occupiedByOther': '連接埠 {port} 已被其他應用程式使用。',
+    'bridge.err.externalRunning': '已儲存連接埠 {port}，但外部啟動的橋接仍在 {previousPort} 執行，請重新啟動以套用。',
+    'mcp.err.r18LockedSafeMode': '安全模式下無法解除 R-18 限制。',
+    'migration.securityNoteExcluded': '基於安全考量，驗證權杖、MCP/API 啟用狀態及原生外掛權限不會自動還原。',
   },
 }
 
@@ -839,8 +1021,8 @@ export function formatPlusMessage(
   key: string,
   vars?: Record<string, string | number>,
 ): string {
-  const dict = MESSAGES[locale] || MESSAGES.ja
-  let text = dict[key] ?? MESSAGES.ja[key] ?? key
+  const dict = PLUS_MESSAGES[locale] || PLUS_MESSAGES.ja
+  let text = dict[key] ?? PLUS_MESSAGES.ja[key] ?? key
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
       text = text.split(`{${k}}`).join(String(v))
@@ -853,11 +1035,18 @@ export function usePlusI18n() {
   const ctx = useContext(LocalizationContext)
   const hasProviderData = Object.keys(ctx.data?.data || {}).length > 0
   const plusSelected = ctx.plus?.selected
+  const rawDataLang = ctx.data?.language
+  const dataLang =
+    typeof rawDataLang === 'string'
+      ? rawDataLang
+      : rawDataLang && typeof rawDataLang === 'object' && 'user-provided' in rawDataLang
+        ? rawDataLang['user-provided']
+        : undefined
   const rawLang =
-    plusSelected && plusSelected !== ''
+    plusSelected && plusSelected !== '' && plusSelected !== 'auto'
       ? plusSelected
-      : hasProviderData && typeof ctx.data?.language === 'string'
-        ? ctx.data.language
+      : hasProviderData && typeof dataLang === 'string'
+        ? dataLang
         : 'ja'
   const locale = normalizePlusLocale(rawLang)
   const pt = (key: string, vars?: Record<string, string | number>) =>

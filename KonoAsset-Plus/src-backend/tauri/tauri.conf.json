@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:18321; frame-src 'self' http://127.0.0.1:18321; img-src 'self' konoasset-image: http://konoasset-image.localhost https://media.konoasset.dev/ http://127.0.0.1:18321 https: data: blob:; media-src 'self' http://127.0.0.1:18321 blob:; font-src 'self' http://127.0.0.1:18321 data: blob:; style-src 'self' 'unsafe-inline' http://127.0.0.1:18321"
+      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; frame-src 'self' http://127.0.0.1:*; img-src 'self' konoasset-image: http://konoasset-image.localhost http://127.0.0.1:* https://booth.pximg.net https://avatars.githubusercontent.com https://raw.githubusercontent.com data: blob:; media-src 'self' http://127.0.0.1:* blob:; font-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
@@ -52,7 +52,9 @@
         "languages": [
           "English",
           "Japanese",
-          "Korean"
+          "Korean",
+          "SimpChinese",
+          "TradChinese"
         ]
       }
     }
@@ -64,6 +66,12 @@
           "konoassets-plus"
         ]
       }
+    },
+    "updater": {
+      "pubkey": "YOUR_PUBKEY",
+      "endpoints": [
+        "https://github.com/YOUR_OWNER/YOUR_REPO/releases/latest/download/latest.json"
+      ]
     }
   }
 }

@@ -115,8 +115,25 @@ export const SettingsTab: FC<Props> = ({ id }) => {
         />
         <UpdateChannelSelector
           updateChannel={preference.updateChannel}
+          autoUpdate={preference.autoUpdate ?? true}
           setUpdateChannel={async (channel: UpdateChannel) => {
-            await setPreference({ ...preference, updateChannel: channel }, true)
+            await setPreference(
+              { ...preference, autoUpdate: true, updateChannel: channel },
+              true,
+            )
+          }}
+          onAutoUpdateChange={async (
+            autoUpdate: boolean,
+            channel?: UpdateChannel,
+          ) => {
+            await setPreference(
+              {
+                ...preference,
+                autoUpdate,
+                ...(channel ? { updateChannel: channel } : {}),
+              },
+              true,
+            )
           }}
         />
         <ThumbnailOptimizer />

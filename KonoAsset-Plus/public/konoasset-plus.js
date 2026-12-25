@@ -6,29 +6,120 @@
   const STORAGE_KEY = "konoassets_plus_settings_v1";
   const LEGACY_THEME_KEY = "konoasset_plus_theme_v3";
   const LEGACY_ACCENT_KEY = "konoassets_plus_accent_theme";
-  const BRIDGE_URL = "http://127.0.0.1:18321";
-
+  const DEFAULT_BRIDGE_PORT = 18321;
+  const RESERVED_TEST_PORT = 18322;
+  function isValidBridgePort(p) {
+    return Number.isInteger(p) && p >= 1024 && p <= 65535 && p !== RESERVED_TEST_PORT;
+  }
+  function readInitialBridgePort() {
+    const p = Number(window.__KAP_BRIDGE_PORT__);
+    if (isValidBridgePort(p)) return p;
+    if (typeof window.__KAP_BRIDGE_URL__ === "string") {
+      try {
+        const parsed = Number(new URL(window.__KAP_BRIDGE_URL__).port);
+        if (isValidBridgePort(parsed)) return parsed;
+      } catch {}
+    }
+    return DEFAULT_BRIDGE_PORT;
+  }
+  // M-06: ポート番号をクロージャ内に保護し、window.__KAP_BRIDGE_PORT__ / URL を読み取り専用化する
+  let _bridgePort = readInitialBridgePort();
+  try {
+    Object.defineProperty(window, "__KAP_BRIDGE_PORT__", {
+      get: () => _bridgePort,
+      configurable: false,
+      enumerable: false,
+    });
+    Object.defineProperty(window, "__KAP_BRIDGE_URL__", {
+      get: () => `http://127.0.0.1:${_bridgePort}`,
+      configurable: false,
+      enumerable: false,
+    });
+  } catch {}
+  function getBridgePort() {
+    return _bridgePort;
+  }
+  function getBridgeUrl() {
+    return `http://127.0.0.1:${_bridgePort}`;
+  }
+  let BRIDGE_URL = getBridgeUrl();
   let session;
+  function syncBridgeEndpointFromGlobals(portOverride) {
+    if (isValidBridgePort(portOverride)) {
+      _bridgePort = portOverride;
+    }
+    const nextUrl = getBridgeUrl();
+    if (nextUrl !== BRIDGE_URL) {
+      BRIDGE_URL = nextUrl;
+      session = null;
+      const f = document.getElementById("kp-iframe");
+      if (f && f.dataset.loaded) f.src = `${BRIDGE_URL}/?lang=${getActiveUiLang()}`;
+      const mcpEl = document.getElementById("kp-mcp-endpoint");
+      if (mcpEl && /^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(mcpEl.textContent || "")) mcpEl.textContent = `${BRIDGE_URL}/mcp`;
+      const restEl = document.getElementById("kp-mcp-rest-base");
+      if (restEl && /^http:\/\/127\.0\.0\.1:\d+\/api\/v1$/.test(restEl.textContent || "")) restEl.textContent = `${BRIDGE_URL}/api/v1`;
+      if (typeof modalEl !== "undefined" && modalEl) {
+        try { applyExtensionLanguage(loadSettings()); } catch {}
+      }
+    }
+  }
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("kap:bridge-url-changed", (ev) => {
+      const p = ev && ev.detail && Number(ev.detail.port);
+      syncBridgeEndpointFromGlobals(Number.isInteger(p) ? p : undefined);
+    });
+  }
+
+  function fetchBridgeApiToken(forceRefresh = false) {
+    syncBridgeEndpointFromGlobals();
+    if (forceRefresh) session = null;
+    if (!session) {
+      session = Promise.resolve()
+        .then(async () => {
+          const ipc = window.__KAP_BRIDGE_IPC__;
+          if (ipc && typeof ipc.getToken === "function") {
+            const tok = await ipc.getToken();
+            if (typeof tok === "string" && tok.length > 0) return tok;
+          }
+          if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {
+            const tok = await window.__TAURI_INTERNALS__.invoke("get_local_bridge_token");
+            if (typeof tok === "string" && tok.length > 0) return tok;
+          }
+          throw new Error("Bridge token unavailable via Tauri IPC");
+        })
+        .catch(err => { session = null; throw err; });
+    }
+    return session;
+  }
   async function _bridgeFetch(url, options = {}) {
+    syncBridgeEndpointFromGlobals();
     if (new URL(url).origin !== BRIDGE_URL) throw new Error("Invalid bridge destination");
-    if (!session) session = fetch(BRIDGE_URL + "/api/session", {cache:"no-store", redirect:"error", signal:AbortSignal.timeout(4000)})
-      .then(async res => {
-        if (!res.ok) throw new Error(String(res.status));
-        const data = await res.json();
-        if (!data.token) throw new Error("No bridge session");
-        try { window.__KAP_BRIDGE_TOKEN__ = data.token; } catch {}
-        return data.token;
-      }).catch(err => { session = null; throw err; });
-    const currentSession = session;
+    const ipc = window.__KAP_BRIDGE_IPC__;
+    if (ipc && typeof ipc.authorizedFetch === "function") {
+      const { _tokenRetried, ...fetchInit } = options;
+      return ipc.authorizedFetch(url, fetchInit);
+    }
+    const currentSession = fetchBridgeApiToken(false);
     const token = await currentSession;
     const headers = { ...options.headers, "X-KonoAsset-Token": token };
     const response = await fetch(url, { ...options, headers, redirect:"error" });
-    if (response.status === 403 && session === currentSession) {
-      session = null;
-      if (window.__KAP_BRIDGE_TOKEN__ === token) delete window.__KAP_BRIDGE_TOKEN__;
+    if (response.status === 401) {
+      if (session === currentSession) {
+        session = null;
+      }
+      if (!options._tokenRetried) {
+        const refreshed = await fetchBridgeApiToken(session === null);
+        const retryHeaders = { ...options.headers, "X-KonoAsset-Token": refreshed };
+        return fetch(url, { ...options, headers: retryHeaders, redirect:"error" });
+      }
     }
     return response;
   }
+  const EXTENSION_LANGS = ["ja", "en", "ko", "zh-CN", "zh-TW"];
+  const MAX_CUSTOM_CSS_CHARS = 65536;
+  const MAX_BG_URL_CHARS = 2048;
+  const MAX_BG_DATA_IMAGE_CHARS = 256 * 1024;
+
   const DEFAULT_SETTINGS = {
     themeEnabled: true,
     preset: "default",
@@ -42,10 +133,10 @@
   };
 
   const PRESETS = {
-    default: { label: "水色アクセント (標準)", css: "" },
-    original_pink: { label: "本家ピンク (Original)", css: "" },
+    default: { labelKey: "default", css: "" },
+    original_pink: { labelKey: "original_pink", css: "" },
     discord: {
-      label: "Discord Dark (Blurple)",
+      labelKey: "discord",
       css: `
         :root, .dark, .light {
           color-scheme: dark;
@@ -67,7 +158,7 @@
       `,
     },
     amoled: {
-      label: "Midnight AMOLED (漆黒×シアン)",
+      labelKey: "amoled",
       css: `
         :root, .dark, .light {
           color-scheme: dark;
@@ -89,7 +180,7 @@
       `,
     },
     sakura_dark: {
-      label: "Sakura Dark (桜ピンク・ダーク)",
+      labelKey: "sakura_dark",
       css: `
         :root, .dark, .light {
           color-scheme: dark;
@@ -111,7 +202,7 @@
       `,
     },
     sakura_light: {
-      label: "Sakura Light (桜パステル・ライト)",
+      labelKey: "sakura_light",
       css: `
         :root, .dark, .light {
           color-scheme: light;
@@ -133,7 +224,7 @@
       `,
     },
     cyber: {
-      label: "Cyber Glass (ネオン透過)",
+      labelKey: "cyber",
       css: `
         :root, .dark, .light {
           color-scheme: dark;
@@ -408,17 +499,24 @@
     return normalizeLang(appLanguage);
   }
 
-  function sanitizeCssImageUrl(rawUrl) {
-    const trimmed = String(rawUrl || "").trim();
+  function sanitizeBgUrl(raw) {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
     if (!trimmed) return "";
-    const lower = trimmed.toLowerCase();
-    const validScheme =
-      lower.startsWith("https://") ||
-      lower.startsWith("http://") ||
-      lower.startsWith("data:image/");
-    if (!validScheme) return "";
+    if (
+      /^data:image\/(png|jpeg|jpg|webp|gif|avif|bmp);base64,[a-z0-9+/=\s]+$/i.test(trimmed) &&
+      trimmed.length <= MAX_BG_DATA_IMAGE_CHARS
+    ) {
+      return trimmed;
+    }
+    return null;
+  }
+
+  function sanitizeCssImageUrl(rawUrl) {
+    const safe = sanitizeBgUrl(rawUrl);
+    if (!safe) return "";
     // Escape characters that could break out of CSS url("...")
-    return trimmed
+    return safe
       .replace(/\\/g, "\\\\")
       .replace(/"/g, '\\"')
       .replace(/\(/g, "\\(")
@@ -426,16 +524,64 @@
       .replace(/[\r\n]/g, "");
   }
 
+  function sanitizeCss(raw) {
+    if (typeof raw !== "string") return null;
+    if (raw.length > MAX_CUSTOM_CSS_CHARS) return null;
+    if (raw.includes("\\")) return null;
+    const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, "");
+    if (stripped.includes("/*")) return null;
+    if (/<\/style|expression\s*\(|javascript\s*:|@import\b|url\s*\(/i.test(stripped)) {
+      return null;
+    }
+    return raw;
+  }
+
+  function sanitizeUiSettings(raw) {
+    const out = Object.assign({}, DEFAULT_SETTINGS);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    const has = (k) => Object.prototype.hasOwnProperty.call(raw, k);
+    if (has("themeEnabled") && typeof raw.themeEnabled === "boolean") {
+      out.themeEnabled = raw.themeEnabled;
+    }
+    if (has("preset") && typeof raw.preset === "string" && Object.prototype.hasOwnProperty.call(PRESETS, raw.preset)) {
+      out.preset = raw.preset;
+    }
+    if (has("accentMode") && (raw.accentMode === "skyblue" || raw.accentMode === "pink")) {
+      out.accentMode = raw.accentMode;
+    }
+    if (has("uiLang") && (raw.uiLang === "auto" || EXTENSION_LANGS.includes(raw.uiLang))) {
+      out.uiLang = raw.uiLang;
+    }
+    if (has("bgImageUrl")) {
+      const safeBg = sanitizeBgUrl(raw.bgImageUrl);
+      if (safeBg !== null) out.bgImageUrl = safeBg;
+    }
+    if (has("bgOpacity") && typeof raw.bgOpacity === "number" && Number.isFinite(raw.bgOpacity)) {
+      out.bgOpacity = Math.max(0, Math.min(0.8, raw.bgOpacity));
+    }
+    if (has("bgBlur") && typeof raw.bgBlur === "number" && Number.isFinite(raw.bgBlur)) {
+      out.bgBlur = Math.max(0, Math.min(24, Math.round(raw.bgBlur)));
+    }
+    if (has("customCss")) {
+      const safeCss = sanitizeCss(raw.customCss);
+      if (safeCss !== null) out.customCss = safeCss;
+    }
+    if (has("onboardingDone") && typeof raw.onboardingDone === "boolean") {
+      out.onboardingDone = raw.onboardingDone;
+    }
+    return out;
+  }
+
   function loadSettings() {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return Object.assign({}, DEFAULT_SETTINGS, JSON.parse(saved));
+        return sanitizeUiSettings(JSON.parse(saved));
       }
       // One-time migration from legacy keys
       const legacyTheme = JSON.parse(localStorage.getItem(LEGACY_THEME_KEY) || "null");
       const legacyAccent = localStorage.getItem(LEGACY_ACCENT_KEY);
-      const merged = Object.assign({}, DEFAULT_SETTINGS, legacyTheme || {});
+      const merged = sanitizeUiSettings(legacyTheme);
       if (legacyAccent === "pink" || legacyAccent === "skyblue") {
         merged.accentMode = legacyAccent;
       }
@@ -447,7 +593,8 @@
 
   function saveSettings(s, errorKey = "settingsError") {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+      const safe = sanitizeUiSettings(s);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(safe));
       return true;
     } catch {
       showKpToast(extensionText(errorKey), "error");
@@ -508,11 +655,21 @@
     appendLabeledCount(txt, "migrationPreviewShared", c.sharedBoxItems, " / ");
     appendLabeledCount(txt, "migrationPreviewOutfits", c.outfits, " / ");
     appendLabeledCount(txt, "migrationPreviewPlugins", c.plugins);
-    if (d.securityNote) {
+    if (d.securityNoteCode || d.securityNote) {
+      const noteMap = {
+        ja: "認証トークン・MCP/API有効化状態・ネイティブプラグイン許可は安全のため自動復元されません。",
+        en: "Auth tokens, MCP/API enabled states, and native plugin permissions are not auto-restored for security.",
+        ko: "인증 토큰, MCP/API 활성화 상태 및 네이티브 플러그인 허용 설정은 보안을 위해 자동 복원되지 않습니다.",
+        "zh-CN": "出于安全考虑，认证令牌、MCP/API 启用状态及原生插件权限不会自动恢复。",
+        "zh-TW": "基於安全考量，驗證權杖、MCP/API 啟用狀態及原生外掛權限不會自動還原。",
+      };
+      const noteText = d.securityNoteCode === "migration_security_note_excluded"
+        ? (noteMap[lang] || noteMap.en)
+        : d.securityNote;
       txt.append(document.createElement("br"));
       const note = document.createElement("span");
       note.style.opacity = "0.8";
-      note.textContent = `※ ${d.securityNote}`;
+      note.textContent = `※ ${noteText}`;
       txt.append(note);
     }
   }
@@ -541,6 +698,18 @@
         iframe.contentWindow.postMessage({ type: "konoassets-plus-accent", accent }, BRIDGE_URL);
         iframe.contentWindow.postMessage({ type: "konoassets-plus-lang", lang }, BRIDGE_URL);
       } catch {}
+      const ipc = window.__KAP_BRIDGE_IPC__;
+      if (ipc && typeof ipc.authorizeBridgeIframe === "function") {
+        ipc.authorizeBridgeIframe(iframe).catch(() => {});
+      } else {
+        fetchBridgeApiToken(false)
+          .then((token) => {
+            if (typeof token === "string" && token.length > 0 && iframe.contentWindow) {
+              iframe.contentWindow.postMessage({ type: "kap-bridge-token", token }, BRIDGE_URL);
+            }
+          })
+          .catch(() => {});
+      }
     }
     _lastSyncedAccent = accent;
     if (!_bridgeOnline) return;
@@ -623,7 +792,8 @@
         const bgCss = safeBg
           ? `body::before { content:""; position:fixed; inset:0; z-index:0; background-image:url("${safeBg}"); background-size:cover; background-position:center; opacity:${opacity}; filter:blur(${blur}px); pointer-events:none; }`
           : "";
-        themeEl.textContent = `${presetCss}\n${bgCss}\n${s.customCss || ""}`;
+        const safeCustomCss = sanitizeCss(s.customCss || "") ?? "";
+        themeEl.textContent = `${presetCss}\n${bgCss}\n${safeCustomCss}`;
       }
     }
 
@@ -1051,13 +1221,825 @@
       "plugin.statusDisabled": "已停用"
     }
   };
+  const PLUGIN_EXTRA_LOCALES = {
+    ja: {
+      "plugin.bundledPackDesc": "本家アップデート互換性を守るため、便利機能を独立した公式プラグインとして同梱しています。",
+      "plugin.orphanedDesc": "本体を削除しても保持されている登録数値・メモ・設定データです。再導入すると自動で引き継がれ、不要ならここから完全削除できます。",
+      "plugin.orphanedCount": "{count} 項目",
+      "plugin.orphanedPurgeBtn": "残存データを完全削除",
+      "plugin.orphanedPurgeDone": "「{id}」の残存データを完全削除しました",
+      "plugin.orphanedPurgeFailed": "削除失敗: {error}",
+      "bridge.cardTitle": "ローカルブリッジ API（ブラウザ拡張連携）",
+      "bridge.cardDesc": "Chrome / Edge 拡張（KonoAsset-Ext）との連携用 X-KonoAsset-Token です。下の MCP / 外部 REST API 用 Bearer トークンとは別系統です。",
+      "bridge.urlLabel": "接続先 URL",
+      "bridge.tokenLabel": "API トークン",
+      "bridge.showBtn": "表示",
+      "bridge.hideBtn": "隠す",
+      "bridge.copyBtn": "トークンコピー",
+      "bridge.copyUrlBtn": "URLコピー",
+      "bridge.refreshBtn": "再取得",
+      "bridge.statusChecking": "確認中...",
+      "bridge.statusOnline": "稼働中",
+      "bridge.statusOffline": "未接続",
+      "bridge.tokenEmpty": "（未取得）",
+      "bridge.copiedToast": "ローカルブリッジ API トークンをコピーしました",
+      "bridge.copiedUrlToast": "ローカルブリッジ URL をコピーしました",
+      "bridge.refreshedToast": "ローカルブリッジ API トークンを更新しました",
+      "bridge.offlineToast": "ローカルブリッジに接続できませんでした",
+      "bridge.guide": "このトークンをブラウザ拡張ポップアップの「API Token」欄に貼り付けてください。",
+      "mcp.sectionSummary": "MCP サーバー・外部 REST API・ネイティブプラグイン設定",
+      "mcp.summaryMcp": "MCP: {state}",
+      "mcp.summaryApi": "API: {state}",
+      "mcp.summaryNative": "ネイティブ: {state}",
+      "mcp.restTitle": "外部 REST API（/api/v1/*）",
+      "mcp.restDesc": "自作ツール・スクリプト・外部連携用のローカル限定 HTTP API を個別制御します（Bearer 認証必須）。",
+      "mcp.r18ManualTitle": "手動モード時の R-18 自動取り込み（既定 ON）",
+      "mcp.r18ManualDesc": "MCP/API を接続していない通常の個人利用で R-18 アセットを取り込めるようにします（R-18 ボックスへ隔離管理）。",
+      "mcp.copyTokenBtn": "トークンコピー",
+      "mcp.copyHttpJsonBtn": "HTTP JSONコピー",
+      "mcp.copyStdioJsonBtn": "stdio JSONコピー",
+      "mcp.copyRestCurlBtn": "REST curlコピー",
+      "mcp.copyOpenApiBtn": "OpenAPI JSONコピー",
+      "mcp.copyAiPromptBtn": "AI連携プロンプトコピー",
+      "mcp.testApiBtn": "API疎通テスト",
+      "mcp.rotateTokenBtn": "トークン再発行",
+      "mcp.killSwitchBtn": "緊急全停止",
+      "mcp.r18AccessTitle": "AI/API への R-18 アクセス許可",
+      "mcp.r18BadgeManual": "手動モード: R-18取り込み ON",
+      "mcp.r18BadgeSafe": "AI/APIからR-18遮断中（安全）",
+      "mcp.r18BadgeSession": "今回だけ許可（再起動でリセット）",
+      "mcp.r18BadgePersistent": "永続許可（設定保存済・ローカルLLM用）",
+      "mcp.r18HintSafe": "MCP/API有効時は安全のためR-18ボックスおよびR-18検知品は自動遮断され、ローカルファイル名・PSD等の中身も一切露出されません。",
+      "mcp.r18HintSession": "一時許可中です。アプリ再起動またはMCP/APIの再切替で自動的に安全な遮断状態へリセットされます。",
+      "mcp.r18HintPersistent": "永続設定が保存されています。クラウドAIへ接続する場合は必ずOFFへ戻してください（ファイル名・PSD中身は常に非露出）。",
+      "mcp.allowWriteTitle": "ローカル完結ダウンロード自動登録を許可（書き込み）",
+      "mcp.allowWriteDesc": "AIにファイル名やWeb検索をさせず、ローカル側だけでDL履歴から登録します（Safe時はR-18を自動保留）。",
+      "mcp.localTokenTitle": "ローカルLLM専用 フルアクセス・トークン（2トークン分離）",
+      "mcp.localTokenDesc": "通常トークン（クラウドAI用）をR-18遮断のまま保ちつつ、ローカルLLM（Ollama/LM Studio等）だけR-18を許可します。",
+      "mcp.localTokenCopyBtn": "トークンコピー",
+      "mcp.localTokenCopyHttpBtn": "ローカルLLM用JSONコピー",
+      "mcp.localTokenCopyRestBtn": "ローカルcurlコピー",
+      "mcp.localTokenRotateBtn": "再発行",
+      "mcp.r18KeywordsTitle": "R-18 自動検知キーワード（カンマ区切り）",
+      "mcp.r18KeywordsSaveBtn": "キーワード保存",
+      "mcp.originsTitle": "外部 Web ツール許可オリジン（CORS allowed_origins・1行1件）",
+      "mcp.originsDesc": "ブラウザ上の自作ツール等から REST API を呼ぶ場合のみ追加してください（例: http://localhost:3000）。",
+      "mcp.originsSaveBtn": "オリジン保存",
+      "mcp.restEndpointsTitle": "公開中の REST API エンドポイント:",
+      "mcp.toolsTitle": "公開中の MCP ツール:",
+      "mcp.auditTitle": "外部 MCP / API アクセス監査ログ",
+      "mcp.auditRefreshBtn": "更新",
+      "mcp.auditClearBtn": "クリア",
+      "mcp.auditSummary": "直近 {count} 件（うち R-18 遮断: {blocked} 件）",
+      "mcp.auditEmpty": "まだ外部 MCP / REST API のアクセス履歴はありません。",
+      "mcp.auditR18Blocked": "R-18遮断",
+      "mcp.auditR18Allowed": "R-18許可",
+      "mcp.nativeRunning": "ON ({count} 稼働中)",
+      "mcp.enabledToast": "MCP サーバーを有効にしました",
+      "mcp.disabledToast": "MCP サーバーを停止しました",
+      "mcp.copiedHttpToast": "Streamable HTTP 設定JSONをコピーしました",
+      "mcp.copiedStdioToast": "stdio ブリッジ設定JSONをコピーしました",
+      "mcp.copiedRestToast": "REST API curl コマンドをコピーしました",
+      "mcp.copiedTokenToast": "Bearer トークンをコピーしました",
+      "mcp.copiedOpenApiToast": "OpenAPI 3.1 仕様JSONをコピーしました",
+      "mcp.copiedAiPromptToast": "AI 連携開発プロンプトをコピーしました",
+      "mcp.restEnabledToast": "外部 REST API (/api/v1) を有効にしました",
+      "mcp.restDisabledToast": "外部 REST API (/api/v1) を停止しました",
+      "mcp.r18ImportOnToast": "手動モードの R-18 取り込みを ON にしました",
+      "mcp.r18ImportOffToast": "手動モードの R-18 取り込みを OFF にしました",
+      "mcp.testRunning": "疎通テスト中...",
+      "mcp.testHttpError": "[エラー] HTTP {status}: {error}",
+      "mcp.testConnectFailed": "接続できませんでした",
+      "mcp.testOk": "[OK] 接続OK (v{version}) · scope={scope} · R-18={r18} · 書き込み={write}",
+      "mcp.testAllowed": "許可",
+      "mcp.testBlocked": "遮断",
+      "mcp.testReadOnly": "読取専用",
+      "mcp.testNetError": "[エラー] 疎通エラー: {error}",
+      "mcp.originsSavedToast": "許可オリジンを保存しました（{count}件）",
+      "mcp.keywordsSavedToast": "R-18 検知キーワードを保存しました（{count}件）",
+      "mcp.auditClearedToast": "監査ログをクリアしました",
+      "mcp.killSwitchConfirm": "緊急全停止を実行しますか？\nMCPサーバー・外部REST API・書き込み権限・R-18許可・ローカルLLM専用トークンをすべて即座にOFFにし、トークンを再発行します。",
+      "mcp.killSwitchDoneToast": "外部 MCP / REST API を緊急全停止し、トークンを再発行しました",
+      "mcp.copiedLocalTokenToast": "ローカルLLM専用トークンをコピーしました",
+      "mcp.copiedLocalRestToast": "ローカルLLM用 REST curl コマンドをコピーしました",
+      "mcp.copiedLocalHttpToast": "ローカルLLM用フルアクセス設定JSONをコピーしました",
+      "mcp.allowWriteOnToast": "ローカル完結ダウンロード自動登録（書き込み）を許可しました",
+      "mcp.allowWriteOffToast": "MCP/API を読み取り専用に戻しました",
+      "mcp.r18ModalTitle": "AI / 外部API への R-18 アクセス許可の確認",
+      "mcp.r18ModalWarn1": "ON にすると、MCP / REST API 経由で R-18 ボックスおよびセンシティブ商品のタイトル・タグ等が接続先 AI へ送信される可能性があります。",
+      "mcp.r18ModalWarn2": "クラウドAI（Claude / ChatGPT / Gemini 等）へ接続中は OFF のままを強く推奨します。",
+      "mcp.r18ModalWarn3": "※ローカルファイル名や PSD 等の中身自体は常に非露出のまま保護されます。",
+      "mcp.r18ModalPersistLabel": "ローカルLLM専用として設定を保存し、次回起動後もずっとONを維持する（チェックなしの場合は「今回だけON」となり、再起動・MCP再切替で毎回自動リセットされます）",
+      "mcp.r18ModalCancel": "キャンセル（遮断を維持）",
+      "mcp.r18ModalConfirm": "警告を理解して許可する",
+      "mcp.r18OffToast": "AI/API からの R-18 アクセスを遮断（安全）に戻しました",
+      "mcp.r18LockedSafeMode": "安全モードでは制限を解除できません",
+      "mcp.r18PersistentToast": "R-18 許可を永続保存しました（ローカルLLM専用）",
+      "mcp.r18SessionToast": "R-18 を今回だけ許可しました（再起動・MCP再切替で自動リセット）",
+      "mcp.localTokenConfirm": "ローカルLLM専用のフルアクセス・トークンを発行しますか？\nこのトークンを使うクライアントは R-18 ボックス内も閲覧可能になります。クラウドAIには絶対に渡さないでください。",
+      "mcp.localTokenOnToast": "ローカルLLM専用フルアクセス・トークンを有効にしました",
+      "mcp.localTokenOffToast": "ローカルLLM専用トークンを無効化しました",
+      "mcp.localTokenRotateConfirm": "ローカルLLM専用トークンを再発行しますか？",
+      "mcp.localTokenRotatedToast": "ローカルLLM専用トークンを再発行しました",
+      "mcp.rotateTokenConfirm": "MCP Bearer トークンを再発行しますか？（既存クライアントの設定更新が必要になります）",
+      "mcp.rotatedTokenToast": "MCP トークンを再発行しました"
+    },
+    en: {
+      "plugin.uninstallTitle": "Choose how to uninstall plugin",
+      "plugin.uninstallKeepBtn": "Remove plugin only (keep saved data)",
+      "plugin.uninstallPurgeBtn": "Delete plugin and all saved data",
+      "plugin.uninstallPurgedDone": "Permanently deleted {name} and its saved data",
+      "plugin.bundledTitle": "Official Plugin Pack (Bundled)",
+      "plugin.bundledInstallAll": "Install / Update All",
+      "plugin.orphanedTitle": "Preserved Data from Removed Plugins",
+      "plugin.bundledPackDesc": "Useful features are bundled as independent official plugins to keep compatibility with upstream KonoAsset updates.",
+      "plugin.orphanedDesc": "Saved parameters, notes, and settings kept after removing a plugin. Reinstalling restores them automatically, or you can permanently delete them here.",
+      "plugin.orphanedCount": "{count} item(s)",
+      "plugin.orphanedPurgeBtn": "Delete preserved data",
+      "plugin.orphanedPurgeDone": "Permanently deleted preserved data for \"{id}\"",
+      "plugin.orphanedPurgeFailed": "Delete failed: {error}",
+      "bridge.cardTitle": "Local Bridge API (Browser Extension)",
+      "bridge.cardDesc": "X-KonoAsset-Token for connecting the Chrome / Edge extension (KonoAsset-Ext). Separate from the Bearer token for MCP / External REST API below.",
+      "bridge.urlLabel": "Endpoint URL",
+      "bridge.tokenLabel": "API Token",
+      "bridge.showBtn": "Show",
+      "bridge.hideBtn": "Hide",
+      "bridge.copyBtn": "Copy Token",
+      "bridge.copyUrlBtn": "Copy URL",
+      "bridge.refreshBtn": "Refresh",
+      "bridge.statusChecking": "Checking...",
+      "bridge.statusOnline": "Running",
+      "bridge.statusOffline": "Disconnected",
+      "bridge.tokenEmpty": "(Not retrieved)",
+      "bridge.copiedToast": "Local Bridge API token copied",
+      "bridge.copiedUrlToast": "Local Bridge URL copied",
+      "bridge.refreshedToast": "Local Bridge API token refreshed",
+      "bridge.offlineToast": "Could not connect to Local Bridge",
+      "bridge.guide": "Paste this token into the \"API Token\" field in the browser extension popup.",
+      "mcp.sectionSummary": "MCP Server, External REST API & Native Plugin Settings",
+      "mcp.summaryMcp": "MCP: {state}",
+      "mcp.summaryApi": "API: {state}",
+      "mcp.summaryNative": "Native: {state}",
+      "mcp.restTitle": "External REST API (/api/v1/*)",
+      "mcp.restDesc": "Individually control the local-only HTTP API for custom tools, scripts, and integrations (Bearer auth required).",
+      "mcp.r18ManualTitle": "Auto-import R-18 in manual mode (Default: ON)",
+      "mcp.r18ManualDesc": "Allow importing R-18 assets during normal personal use without MCP/API connected (isolated in the R-18 Box).",
+      "mcp.copyTokenBtn": "Copy Token",
+      "mcp.copyHttpJsonBtn": "Copy HTTP JSON",
+      "mcp.copyStdioJsonBtn": "Copy stdio JSON",
+      "mcp.copyRestCurlBtn": "Copy REST curl",
+      "mcp.copyOpenApiBtn": "Copy OpenAPI JSON",
+      "mcp.copyAiPromptBtn": "Copy AI Prompt",
+      "mcp.testApiBtn": "Test API",
+      "mcp.rotateTokenBtn": "Rotate Token",
+      "mcp.killSwitchBtn": "Emergency Stop All",
+      "mcp.r18AccessTitle": "R-18 Access for AI / External API",
+      "mcp.r18BadgeManual": "Manual Mode: R-18 Import ON",
+      "mcp.r18BadgeSafe": "R-18 Blocked from AI/API (Safe)",
+      "mcp.r18BadgeSession": "Allow Once (Resets on restart)",
+      "mcp.r18BadgePersistent": "Always Allow (Saved · Local LLM only)",
+      "mcp.r18HintSafe": "When MCP/API is enabled, R-18 boxes and flagged items are blocked by default, and local filenames or PSD contents are never exposed.",
+      "mcp.r18HintSession": "Temporarily allowed for this session. Automatically resets to Safe Blocked on app restart or MCP/API toggle.",
+      "mcp.r18HintPersistent": "Persistent setting saved. Always switch OFF before connecting cloud AI (local filenames and PSD contents remain hidden).",
+      "mcp.allowWriteTitle": "Allow local-only download auto-registration (Write)",
+      "mcp.allowWriteDesc": "Register from local download history without exposing filenames or web searches to AI (holds R-18 in Safe mode).",
+      "mcp.localTokenTitle": "Local LLM Full-Access Token (Dual-Token Isolation)",
+      "mcp.localTokenDesc": "Keep the regular token (cloud AI) R-18 blocked while allowing R-18 access only for local LLMs (Ollama / LM Studio, etc.).",
+      "mcp.localTokenCopyBtn": "Copy Token",
+      "mcp.localTokenCopyHttpBtn": "Copy Local LLM JSON",
+      "mcp.localTokenCopyRestBtn": "Copy Local curl",
+      "mcp.localTokenRotateBtn": "Rotate",
+      "mcp.r18KeywordsTitle": "R-18 Auto-Detection Keywords (comma-separated)",
+      "mcp.r18KeywordsSaveBtn": "Save Keywords",
+      "mcp.originsTitle": "Allowed External Web Tool Origins (CORS · 1 per line)",
+      "mcp.originsDesc": "Add only when calling the REST API from a custom browser tool (e.g., http://localhost:3000).",
+      "mcp.originsSaveBtn": "Save Origins",
+      "mcp.restEndpointsTitle": "Exposed REST API Endpoints:",
+      "mcp.toolsTitle": "Exposed MCP Tools:",
+      "mcp.auditTitle": "External MCP / API Access Audit Log",
+      "mcp.auditRefreshBtn": "Refresh",
+      "mcp.auditClearBtn": "Clear",
+      "mcp.auditSummary": "Recent {count} (R-18 blocked: {blocked})",
+      "mcp.auditEmpty": "No external MCP / REST API access logs yet.",
+      "mcp.auditR18Blocked": "R-18 Blocked",
+      "mcp.auditR18Allowed": "R-18 Allowed",
+      "mcp.nativeRunning": "ON ({count} running)",
+      "mcp.enabledToast": "MCP Server enabled",
+      "mcp.disabledToast": "MCP Server stopped",
+      "mcp.copiedHttpToast": "Streamable HTTP config JSON copied",
+      "mcp.copiedStdioToast": "stdio bridge config JSON copied",
+      "mcp.copiedRestToast": "REST API curl command copied",
+      "mcp.copiedTokenToast": "Bearer token copied",
+      "mcp.copiedOpenApiToast": "OpenAPI 3.1 spec JSON copied",
+      "mcp.copiedAiPromptToast": "AI integration prompt copied",
+      "mcp.restEnabledToast": "External REST API (/api/v1) enabled",
+      "mcp.restDisabledToast": "External REST API (/api/v1) stopped",
+      "mcp.r18ImportOnToast": "Manual-mode R-18 import enabled",
+      "mcp.r18ImportOffToast": "Manual-mode R-18 import disabled",
+      "mcp.testRunning": "Testing API connection...",
+      "mcp.testHttpError": "[Error] HTTP {status}: {error}",
+      "mcp.testConnectFailed": "Could not connect",
+      "mcp.testOk": "[OK] Connected (v{version}) · scope={scope} · R-18={r18} · Write={write}",
+      "mcp.testAllowed": "Allowed",
+      "mcp.testBlocked": "Blocked",
+      "mcp.testReadOnly": "Read-only",
+      "mcp.testNetError": "[Error] Connection failed: {error}",
+      "mcp.originsSavedToast": "Allowed origins saved ({count})",
+      "mcp.keywordsSavedToast": "R-18 detection keywords saved ({count})",
+      "mcp.auditClearedToast": "Audit log cleared",
+      "mcp.killSwitchConfirm": "Execute Emergency Stop All?\nThis immediately disables the MCP Server, External REST API, write access, R-18 permission, and local LLM token, and rotates all tokens.",
+      "mcp.killSwitchDoneToast": "Emergency stopped MCP / REST API and rotated tokens",
+      "mcp.copiedLocalTokenToast": "Local LLM token copied",
+      "mcp.copiedLocalRestToast": "Local LLM REST curl command copied",
+      "mcp.copiedLocalHttpToast": "Local LLM full-access config JSON copied",
+      "mcp.allowWriteOnToast": "Local-only download auto-registration (Write) enabled",
+      "mcp.allowWriteOffToast": "Switched MCP/API back to read-only",
+      "mcp.r18ModalTitle": "Confirm R-18 Access for AI / External API",
+      "mcp.r18ModalWarn1": "Turning this ON may send titles and tags of R-18 boxes and sensitive items to connected AI clients via MCP / REST API.",
+      "mcp.r18ModalWarn2": "Keeping this OFF is strongly recommended while connected to cloud AI (Claude / ChatGPT / Gemini, etc.).",
+      "mcp.r18ModalWarn3": "Note: Local filenames and PSD/archive contents always remain hidden.",
+      "mcp.r18ModalPersistLabel": "Save as Local LLM setting and keep ON after restart (unchecked = Allow Once, automatically resets on restart or MCP toggle)",
+      "mcp.r18ModalCancel": "Cancel (Keep Blocked)",
+      "mcp.r18ModalConfirm": "I Understand — Allow",
+      "mcp.r18OffToast": "R-18 access from AI/API blocked again (Safe)",
+      "mcp.r18LockedSafeMode": "Restrictions cannot be lifted in Safe Mode",
+      "mcp.r18PersistentToast": "Saved persistent R-18 access (Local LLM only)",
+      "mcp.r18SessionToast": "Allowed R-18 for this session only (resets on restart)",
+      "mcp.localTokenConfirm": "Issue a Local LLM full-access token?\nClients using this token can view R-18 boxes. Never share it with cloud AI services.",
+      "mcp.localTokenOnToast": "Local LLM full-access token enabled",
+      "mcp.localTokenOffToast": "Local LLM token disabled",
+      "mcp.localTokenRotateConfirm": "Rotate the Local LLM token?",
+      "mcp.localTokenRotatedToast": "Local LLM token rotated",
+      "mcp.rotateTokenConfirm": "Rotate the MCP Bearer token? (Existing clients will need to update their token.)",
+      "mcp.rotatedTokenToast": "MCP token rotated"
+    },
+    ko: {
+      "plugin.uninstallTitle": "플러그인 제거 방법 선택",
+      "plugin.uninstallKeepBtn": "플러그인만 제거 (저장 데이터 유지)",
+      "plugin.uninstallPurgeBtn": "저장 데이터까지 완전 삭제",
+      "plugin.uninstallPurgedDone": "{name} 및 저장 데이터를 완전히 삭제했습니다",
+      "plugin.bundledTitle": "공식 플러그인 모음팩 (기본 탑재)",
+      "plugin.bundledInstallAll": "모두 설치 / 업데이트",
+      "plugin.orphanedTitle": "삭제된 플러그인의 잔여 데이터",
+      "plugin.permDesc.outfits:read": "코디 및 크레딧 정보를 읽습니다",
+      "plugin.permDesc.mcp:tools": "본체 MCP 허브에 자체 도구를 등록합니다",
+      "plugin.permDesc.backend:process": "PC에서 로컬 프로그램을 실행합니다 (고위험)",
+      "plugin.permDesc.mcp:server": "자체 MCP 서버를 실행하여 통합합니다 (고위험)",
+      "plugin.permDesc.network:local": "로컬호스트(127.0.0.1)와 통신합니다",
+      "plugin.riskHigh": "고위험",
+      "plugin.riskCritical": "최고 위험",
+      "plugin.trustSandbox": "샌드박스",
+      "plugin.trustNativeRunning": "네이티브 실행 중",
+      "plugin.trustNativeApproved": "네이티브 승인됨",
+      "plugin.trustNativeUnapproved": "네이티브 미승인",
+      "plugin.trustNativeTampered": "변조 감지됨 (차단)",
+      "plugin.trustNativeDisabled": "네이티브 비활성",
+      "plugin.stopProcess": "프로세스 중지",
+      "plugin.viewLogs": "로그 보기",
+      "plugin.approveBtn": "승인",
+      "plugin.mcpTitle": "MCP 서버 허브 (로컬 전용)",
+      "plugin.mcpDesc": "127.0.0.1 전용 + Bearer 인증으로 AI 클라이언트(Claude / Gemini / Cursor 등)에 도구를 공개합니다.",
+      "plugin.nativePolicyTitle": "고급 사용자용: 네이티브 플러그인 실행 허용",
+      "plugin.nativePolicyDesc": "자체 MCP 서버나 로컬 프로그램을 포함한 플러그인의 설치 및 실행을 허용합니다 (플러그인별 개별 승인과 SHA-256 변조 감지 적용).",
+      "plugin.nativePolicyConfirm": "네이티브 플러그인은 로컬 프로그램으로 실행됩니다. 신뢰할 수 있는 출처의 플러그인만 승인하세요. 활성화하시겠습니까?",
+      "plugin.nativeDisabledToast": "네이티브 플러그인 실행을 비활성화했습니다",
+      "plugin.stoppedToast": "{name} 프로세스를 중지했습니다",
+      "plugin.approvedToast": "{name}을(를) 승인하고 시작했습니다",
+      "plugin.bundledPackDesc": "본가 KonoAsset 업데이트 호환성을 유지하기 위해 편의 기능을 독립적인 공식 플러그인으로 기본 탑재했습니다.",
+      "plugin.orphanedDesc": "플러그인 제거 후에도 보존된 수치, 메모, 설정 데이터입니다. 재설치 시 자동 복원되며, 필요 없으면 여기서 완전히 삭제할 수 있습니다.",
+      "plugin.orphanedCount": "{count}개 항목",
+      "plugin.orphanedPurgeBtn": "잔여 데이터 완전 삭제",
+      "plugin.orphanedPurgeDone": "\"{id}\"의 잔여 데이터를 완전히 삭제했습니다",
+      "plugin.orphanedPurgeFailed": "삭제 실패: {error}",
+      "bridge.cardTitle": "로컬 브리지 API (브라우저 확장 연동)",
+      "bridge.cardDesc": "Chrome / Edge 확장(KonoAsset-Ext) 연동용 X-KonoAsset-Token입니다. 아래 MCP / 외부 REST API용 Bearer 토큰과는 별도입니다.",
+      "bridge.urlLabel": "연결 URL",
+      "bridge.tokenLabel": "API 토큰",
+      "bridge.showBtn": "표시",
+      "bridge.hideBtn": "숨기기",
+      "bridge.copyBtn": "토큰 복사",
+      "bridge.copyUrlBtn": "URL 복사",
+      "bridge.refreshBtn": "새로고침",
+      "bridge.statusChecking": "확인 중...",
+      "bridge.statusOnline": "실행 중",
+      "bridge.statusOffline": "연결 안 됨",
+      "bridge.tokenEmpty": "(가져오지 않음)",
+      "bridge.copiedToast": "로컬 브리지 API 토큰을 복사했습니다",
+      "bridge.copiedUrlToast": "로컬 브리지 URL을 복사했습니다",
+      "bridge.refreshedToast": "로컬 브리지 API 토큰을 갱신했습니다",
+      "bridge.offlineToast": "로컬 브리지에 연결할 수 없습니다",
+      "bridge.guide": "이 토큰을 브라우저 확장 팝업의 \"API Token\" 입력란에 붙여넣으세요.",
+      "mcp.sectionSummary": "MCP 서버 / 외부 REST API / 네이티브 플러그인 설정",
+      "mcp.summaryMcp": "MCP: {state}",
+      "mcp.summaryApi": "API: {state}",
+      "mcp.summaryNative": "네이티브: {state}",
+      "mcp.restTitle": "외부 REST API (/api/v1/*)",
+      "mcp.restDesc": "자체 도구, 스크립트, 외부 연동용 로컬 전용 HTTP API를 개별 제어합니다 (Bearer 인증 필수).",
+      "mcp.r18ManualTitle": "수동 모드 시 R-18 자동 가져오기 (기본 ON)",
+      "mcp.r18ManualDesc": "MCP/API를 연결하지 않은 일반 개인 사용 시 R-18 에셋을 가져올 수 있도록 합니다 (R-18 박스에 격리 관리).",
+      "mcp.copyTokenBtn": "토큰 복사",
+      "mcp.copyHttpJsonBtn": "HTTP JSON 복사",
+      "mcp.copyStdioJsonBtn": "stdio JSON 복사",
+      "mcp.copyRestCurlBtn": "REST curl 복사",
+      "mcp.copyOpenApiBtn": "OpenAPI JSON 복사",
+      "mcp.copyAiPromptBtn": "AI 연동 프롬프트 복사",
+      "mcp.testApiBtn": "API 연결 테스트",
+      "mcp.rotateTokenBtn": "토큰 재발급",
+      "mcp.killSwitchBtn": "긴급 전체 중지",
+      "mcp.r18AccessTitle": "AI/API의 R-18 접근 허용",
+      "mcp.r18BadgeManual": "수동 모드: R-18 가져오기 ON",
+      "mcp.r18BadgeSafe": "AI/API에서 R-18 차단 중 (안전)",
+      "mcp.r18BadgeSession": "이번만 허용 (재시작 시 초기화)",
+      "mcp.r18BadgePersistent": "영구 허용 (설정 저장됨 · 로컬 LLM용)",
+      "mcp.r18HintSafe": "MCP/API 활성화 시 안전을 위해 R-18 박스와 감지 항목은 자동 차단되며, 로컬 파일명이나 PSD 내용도 노출되지 않습니다.",
+      "mcp.r18HintSession": "임시 허용 중입니다. 앱 재시작 또는 MCP/API 재전환 시 자동으로 안전 차단 상태로 초기화됩니다.",
+      "mcp.r18HintPersistent": "영구 설정이 저장되어 있습니다. 클라우드 AI 연결 시 반드시 OFF로 되돌리세요 (파일명 및 PSD 내용은 항상 비공개).",
+      "mcp.allowWriteTitle": "로컬 전용 다운로드 자동 등록 허용 (쓰기)",
+      "mcp.allowWriteDesc": "AI에 파일명이나 웹 검색을 노출하지 않고 로컬 다운로드 기록에서만 등록합니다 (안전 모드에서는 R-18 보류).",
+      "mcp.localTokenTitle": "로컬 LLM 전용 전체 접근 토큰 (2토큰 분리)",
+      "mcp.localTokenDesc": "일반 토큰(클라우드 AI용)은 R-18 차단을 유지하면서 로컬 LLM(Ollama/LM Studio 등)에만 R-18 접근을 허용합니다.",
+      "mcp.localTokenCopyBtn": "토큰 복사",
+      "mcp.localTokenCopyHttpBtn": "로컬 LLM용 JSON 복사",
+      "mcp.localTokenCopyRestBtn": "로컬 curl 복사",
+      "mcp.localTokenRotateBtn": "재발급",
+      "mcp.r18KeywordsTitle": "R-18 자동 감지 키워드 (쉼표 구분)",
+      "mcp.r18KeywordsSaveBtn": "키워드 저장",
+      "mcp.originsTitle": "외부 웹 도구 허용 오리진 (CORS · 한 줄에 하나)",
+      "mcp.originsDesc": "브라우저 기반 자체 도구에서 REST API를 호출할 때만 추가하세요 (예: http://localhost:3000).",
+      "mcp.originsSaveBtn": "오리진 저장",
+      "mcp.restEndpointsTitle": "공개 중인 REST API 엔드포인트:",
+      "mcp.toolsTitle": "공개 중인 MCP 도구:",
+      "mcp.auditTitle": "외부 MCP / API 접근 감사 로그",
+      "mcp.auditRefreshBtn": "새로고침",
+      "mcp.auditClearBtn": "지우기",
+      "mcp.auditSummary": "최근 {count}건 (R-18 차단: {blocked}건)",
+      "mcp.auditEmpty": "아직 외부 MCP / REST API 접근 기록이 없습니다.",
+      "mcp.auditR18Blocked": "R-18 차단",
+      "mcp.auditR18Allowed": "R-18 허용",
+      "mcp.nativeRunning": "ON ({count}개 실행 중)",
+      "mcp.enabledToast": "MCP 서버를 활성화했습니다",
+      "mcp.disabledToast": "MCP 서버를 중지했습니다",
+      "mcp.copiedHttpToast": "Streamable HTTP 설정 JSON을 복사했습니다",
+      "mcp.copiedStdioToast": "stdio 브리지 설정 JSON을 복사했습니다",
+      "mcp.copiedRestToast": "REST API curl 명령을 복사했습니다",
+      "mcp.copiedTokenToast": "Bearer 토큰을 복사했습니다",
+      "mcp.copiedOpenApiToast": "OpenAPI 3.1 사양 JSON을 복사했습니다",
+      "mcp.copiedAiPromptToast": "AI 연동 프롬프트를 복사했습니다",
+      "mcp.restEnabledToast": "외부 REST API (/api/v1)를 활성화했습니다",
+      "mcp.restDisabledToast": "외부 REST API (/api/v1)를 중지했습니다",
+      "mcp.r18ImportOnToast": "수동 모드 R-18 가져오기를 켰습니다",
+      "mcp.r18ImportOffToast": "수동 모드 R-18 가져오기를 껐습니다",
+      "mcp.testRunning": "연결 테스트 중...",
+      "mcp.testHttpError": "[오류] HTTP {status}: {error}",
+      "mcp.testConnectFailed": "연결할 수 없습니다",
+      "mcp.testOk": "[OK] 연결 성공 (v{version}) · scope={scope} · R-18={r18} · 쓰기={write}",
+      "mcp.testAllowed": "허용",
+      "mcp.testBlocked": "차단",
+      "mcp.testReadOnly": "읽기 전용",
+      "mcp.testNetError": "[오류] 연결 실패: {error}",
+      "mcp.originsSavedToast": "허용 오리진을 저장했습니다 ({count}건)",
+      "mcp.keywordsSavedToast": "R-18 감지 키워드를 저장했습니다 ({count}건)",
+      "mcp.auditClearedToast": "감사 로그를 지웠습니다",
+      "mcp.killSwitchConfirm": "긴급 전체 중지를 실행하시겠습니까?\nMCP 서버, 외부 REST API, 쓰기 권한, R-18 허용, 로컬 LLM 토큰을 즉시 OFF하고 모든 토큰을 재발급합니다.",
+      "mcp.killSwitchDoneToast": "외부 MCP / REST API를 긴급 중지하고 토큰을 재발급했습니다",
+      "mcp.copiedLocalTokenToast": "로컬 LLM 전용 토큰을 복사했습니다",
+      "mcp.copiedLocalRestToast": "로컬 LLM용 REST curl 명령을 복사했습니다",
+      "mcp.copiedLocalHttpToast": "로컬 LLM용 전체 접근 JSON을 복사했습니다",
+      "mcp.allowWriteOnToast": "로컬 전용 다운로드 자동 등록(쓰기)을 허용했습니다",
+      "mcp.allowWriteOffToast": "MCP/API를 읽기 전용으로 되돌렸습니다",
+      "mcp.r18ModalTitle": "AI / 외부 API의 R-18 접근 허용 확인",
+      "mcp.r18ModalWarn1": "ON으로 설정하면 MCP / REST API를 통해 R-18 박스 및 민감 항목의 제목과 태그가 연결된 AI로 전송될 수 있습니다.",
+      "mcp.r18ModalWarn2": "클라우드 AI(Claude / ChatGPT / Gemini 등) 연결 중에는 OFF 유지를 강력히 권장합니다.",
+      "mcp.r18ModalWarn3": "참고: 로컬 파일명 및 PSD 등 파일 내용은 항상 비공개로 보호됩니다.",
+      "mcp.r18ModalPersistLabel": "로컬 LLM 전용으로 설정을 저장하여 재시작 후에도 ON 유지 (체크 해제 시 이번만 허용되며 재시작 또는 MCP 재전환 시 자동 초기화)",
+      "mcp.r18ModalCancel": "취소 (차단 유지)",
+      "mcp.r18ModalConfirm": "경고를 이해하고 허용",
+      "mcp.r18OffToast": "AI/API의 R-18 접근을 안전 차단으로 되돌렸습니다",
+      "mcp.r18LockedSafeMode": "안전 모드에서는 제한을 해제할 수 없습니다",
+      "mcp.r18PersistentToast": "R-18 영구 허용을 저장했습니다 (로컬 LLM 전용)",
+      "mcp.r18SessionToast": "이번만 R-18 접근을 허용했습니다 (재시작 시 자동 초기화)",
+      "mcp.localTokenConfirm": "로컬 LLM 전용 전체 접근 토큰을 발급하시겠습니까?\n이 토큰을 사용하는 클라이언트는 R-18 박스도 볼 수 있습니다. 클라우드 AI에 절대 전달하지 마세요.",
+      "mcp.localTokenOnToast": "로컬 LLM 전용 전체 접근 토큰을 활성화했습니다",
+      "mcp.localTokenOffToast": "로컬 LLM 전용 토큰을 비활성화했습니다",
+      "mcp.localTokenRotateConfirm": "로컬 LLM 전용 토큰을 재발급하시겠습니까?",
+      "mcp.localTokenRotatedToast": "로컬 LLM 전용 토큰을 재발급했습니다",
+      "mcp.rotateTokenConfirm": "MCP Bearer 토큰을 재발급하시겠습니까? (기존 클라이언트 설정 업데이트가 필요합니다)",
+      "mcp.rotatedTokenToast": "MCP 토큰을 재발급했습니다"
+    },
+    "zh-CN": {
+      "plugin.uninstallTitle": "选择插件卸载方式",
+      "plugin.uninstallKeepBtn": "仅删除插件本体（保留已存数据）",
+      "plugin.uninstallPurgeBtn": "连同保存的数据彻底删除",
+      "plugin.uninstallPurgedDone": "已彻底删除 {name} 及其保存的数据",
+      "plugin.bundledTitle": "官方插件合集包（默认内置）",
+      "plugin.bundledInstallAll": "全部安装 / 更新",
+      "plugin.orphanedTitle": "已卸载插件的残留数据",
+      "plugin.permDesc.outfits:read": "读取穿搭与署名信息",
+      "plugin.permDesc.mcp:tools": "向本体 MCP 中心注册自定义工具",
+      "plugin.permDesc.backend:process": "在电脑上运行本地程序（高风险）",
+      "plugin.permDesc.mcp:server": "启动独立 MCP 服务器并接入本体（高风险）",
+      "plugin.permDesc.network:local": "与本地主机（127.0.0.1）通信",
+      "plugin.riskHigh": "高风险",
+      "plugin.riskCritical": "极高风险",
+      "plugin.trustSandbox": "沙盒",
+      "plugin.trustNativeRunning": "原生运行中",
+      "plugin.trustNativeApproved": "原生已批准",
+      "plugin.trustNativeUnapproved": "原生未批准",
+      "plugin.trustNativeTampered": "检测到篡改（已拦截）",
+      "plugin.trustNativeDisabled": "原生已禁用",
+      "plugin.stopProcess": "停止进程",
+      "plugin.viewLogs": "查看日志",
+      "plugin.approveBtn": "批准",
+      "plugin.mcpTitle": "MCP 服务器中心（仅限本地）",
+      "plugin.mcpDesc": "仅限 127.0.0.1 并通过 Bearer 认证向 AI 客户端（Claude / Gemini / Cursor 等）公开工具。",
+      "plugin.nativePolicyTitle": "高级选项：允许运行原生插件",
+      "plugin.nativePolicyDesc": "允许安装并启动包含独立 MCP 服务器或本地程序的插件（每个插件均需单独批准并启用 SHA-256 篡改检测）。",
+      "plugin.nativePolicyConfirm": "原生插件将作为本地程序运行。请仅批准可信来源的插件。确认启用？",
+      "plugin.nativeDisabledToast": "已禁用原生插件运行",
+      "plugin.stoppedToast": "已停止 {name} 的进程",
+      "plugin.approvedToast": "已批准并启动 {name}",
+      "plugin.bundledPackDesc": "为保持与原版 KonoAsset 更新兼容，将实用功能拆分为独立官方插件随程序内置。",
+      "plugin.orphanedDesc": "删除插件本体后仍保留的数值、备注与设置数据。重新安装时会自动继承，不需要可在此彻底删除。",
+      "plugin.orphanedCount": "{count} 项",
+      "plugin.orphanedPurgeBtn": "彻底删除残留数据",
+      "plugin.orphanedPurgeDone": "已彻底删除「{id}」的残留数据",
+      "plugin.orphanedPurgeFailed": "删除失败: {error}",
+      "bridge.cardTitle": "本地桥接 API（浏览器扩展联动）",
+      "bridge.cardDesc": "用于连接 Chrome / Edge 扩展（KonoAsset-Ext）的 X-KonoAsset-Token。与下方 MCP / 外部 REST API 的 Bearer 令牌不同。",
+      "bridge.urlLabel": "连接 URL",
+      "bridge.tokenLabel": "API 令牌",
+      "bridge.showBtn": "显示",
+      "bridge.hideBtn": "隐藏",
+      "bridge.copyBtn": "复制令牌",
+      "bridge.copyUrlBtn": "复制 URL",
+      "bridge.refreshBtn": "刷新",
+      "bridge.statusChecking": "检查中...",
+      "bridge.statusOnline": "运行中",
+      "bridge.statusOffline": "未连接",
+      "bridge.tokenEmpty": "（未获取）",
+      "bridge.copiedToast": "已复制本地桥接 API 令牌",
+      "bridge.copiedUrlToast": "已复制本地桥接 URL",
+      "bridge.refreshedToast": "已刷新本地桥接 API 令牌",
+      "bridge.offlineToast": "无法连接到本地桥接服务",
+      "bridge.guide": "请将此令牌粘贴到浏览器扩展弹窗的「API Token」栏中。",
+      "mcp.sectionSummary": "MCP 服务器 / 外部 REST API / 原生插件设置",
+      "mcp.summaryMcp": "MCP: {state}",
+      "mcp.summaryApi": "API: {state}",
+      "mcp.summaryNative": "原生: {state}",
+      "mcp.restTitle": "外部 REST API（/api/v1/*）",
+      "mcp.restDesc": "单独控制供自制工具、脚本和外部集成使用的本地限定 HTTP API（需 Bearer 认证）。",
+      "mcp.r18ManualTitle": "手动模式下自动导入 R-18（默认 ON）",
+      "mcp.r18ManualDesc": "未连接 MCP/API 的普通个人使用场景下允许导入 R-18 资产（自动隔离至 R-18 盒）。",
+      "mcp.copyTokenBtn": "复制令牌",
+      "mcp.copyHttpJsonBtn": "复制 HTTP JSON",
+      "mcp.copyStdioJsonBtn": "复制 stdio JSON",
+      "mcp.copyRestCurlBtn": "复制 REST curl",
+      "mcp.copyOpenApiBtn": "复制 OpenAPI JSON",
+      "mcp.copyAiPromptBtn": "复制 AI 集成提示词",
+      "mcp.testApiBtn": "API 连通测试",
+      "mcp.rotateTokenBtn": "重新生成令牌",
+      "mcp.killSwitchBtn": "紧急全部停止",
+      "mcp.r18AccessTitle": "允许 AI/API 访问 R-18 内容",
+      "mcp.r18BadgeManual": "手动模式: R-18 导入已开启",
+      "mcp.r18BadgeSafe": "已对 AI/API 屏蔽 R-18（安全）",
+      "mcp.r18BadgeSession": "仅本次允许（重启后重置）",
+      "mcp.r18BadgePersistent": "永久允许（已保存 · 仅限本地 LLM）",
+      "mcp.r18HintSafe": "启用 MCP/API 时为确保安全会自动屏蔽 R-18 盒与敏感资产，且绝不暴露本地文件名或 PSD 内容。",
+      "mcp.r18HintSession": "当前为临时允许状态。重启应用或切换 MCP/API 后将自动恢复安全屏蔽。",
+      "mcp.r18HintPersistent": "已保存永久允许设置。连接云端 AI 时请务必关闭（本地文件名与 PSD 内容始终隐藏）。",
+      "mcp.allowWriteTitle": "允许本地闭环下载自动注册（写入）",
+      "mcp.allowWriteDesc": "不向 AI 暴露文件名或网络搜索，仅在本地根据下载记录自动注册（安全模式下自动暂存 R-18）。",
+      "mcp.localTokenTitle": "本地 LLM 专用全权限令牌（双令牌隔离）",
+      "mcp.localTokenDesc": "保持普通令牌（云端 AI 用）屏蔽 R-18，同时仅为本地 LLM（Ollama / LM Studio 等）开放 R-18 访问。",
+      "mcp.localTokenCopyBtn": "复制令牌",
+      "mcp.localTokenCopyHttpBtn": "复制本地 LLM JSON",
+      "mcp.localTokenCopyRestBtn": "复制本地 curl",
+      "mcp.localTokenRotateBtn": "重新生成",
+      "mcp.r18KeywordsTitle": "R-18 自动检测关键词（逗号分隔）",
+      "mcp.r18KeywordsSaveBtn": "保存关键词",
+      "mcp.originsTitle": "外部网页工具允许来源（CORS · 每行一个）",
+      "mcp.originsDesc": "仅在需要从浏览器自制工具调用 REST API 时添加（例: http://localhost:3000）。",
+      "mcp.originsSaveBtn": "保存来源",
+      "mcp.restEndpointsTitle": "已公开的 REST API 端点:",
+      "mcp.toolsTitle": "已公开的 MCP 工具:",
+      "mcp.auditTitle": "外部 MCP / API 访问审计日志",
+      "mcp.auditRefreshBtn": "刷新",
+      "mcp.auditClearBtn": "清空",
+      "mcp.auditSummary": "最近 {count} 条（其中 R-18 拦截: {blocked} 条）",
+      "mcp.auditEmpty": "暂无外部 MCP / REST API 访问记录。",
+      "mcp.auditR18Blocked": "R-18 已拦截",
+      "mcp.auditR18Allowed": "R-18 已允许",
+      "mcp.nativeRunning": "ON（{count} 个运行中）",
+      "mcp.enabledToast": "已启用 MCP 服务器",
+      "mcp.disabledToast": "已停止 MCP 服务器",
+      "mcp.copiedHttpToast": "已复制 Streamable HTTP 配置 JSON",
+      "mcp.copiedStdioToast": "已复制 stdio 桥接配置 JSON",
+      "mcp.copiedRestToast": "已复制 REST API curl 命令",
+      "mcp.copiedTokenToast": "已复制 Bearer 令牌",
+      "mcp.copiedOpenApiToast": "已复制 OpenAPI 3.1 规范 JSON",
+      "mcp.copiedAiPromptToast": "已复制 AI 集成开发提示词",
+      "mcp.restEnabledToast": "已启用外部 REST API (/api/v1)",
+      "mcp.restDisabledToast": "已停止外部 REST API (/api/v1)",
+      "mcp.r18ImportOnToast": "已开启手动模式 R-18 导入",
+      "mcp.r18ImportOffToast": "已关闭手动模式 R-18 导入",
+      "mcp.testRunning": "正在测试连通性...",
+      "mcp.testHttpError": "[错误] HTTP {status}: {error}",
+      "mcp.testConnectFailed": "无法连接",
+      "mcp.testOk": "[OK] 连接正常 (v{version}) · scope={scope} · R-18={r18} · 写入={write}",
+      "mcp.testAllowed": "允许",
+      "mcp.testBlocked": "屏蔽",
+      "mcp.testReadOnly": "只读",
+      "mcp.testNetError": "[错误] 连接失败: {error}",
+      "mcp.originsSavedToast": "已保存允许来源（{count} 条）",
+      "mcp.keywordsSavedToast": "已保存 R-18 检测关键词（{count} 个）",
+      "mcp.auditClearedToast": "已清空审计日志",
+      "mcp.killSwitchConfirm": "确定执行紧急全部停止？\n将立即关闭 MCP 服务器、外部 REST API、写入权限、R-18 允许及本地 LLM 令牌，并重新生成所有令牌。",
+      "mcp.killSwitchDoneToast": "已紧急停止外部 MCP / REST API 并重新生成令牌",
+      "mcp.copiedLocalTokenToast": "已复制本地 LLM 专用令牌",
+      "mcp.copiedLocalRestToast": "已复制本地 LLM 用 REST curl 命令",
+      "mcp.copiedLocalHttpToast": "已复制本地 LLM 全权限配置 JSON",
+      "mcp.allowWriteOnToast": "已允许本地闭环下载自动注册（写入）",
+      "mcp.allowWriteOffToast": "已将 MCP/API 恢复为只读模式",
+      "mcp.r18ModalTitle": "确认允许 AI / 外部 API 访问 R-18 内容",
+      "mcp.r18ModalWarn1": "开启后，R-18 盒与敏感资产的标题、标签等信息可能会通过 MCP / REST API 发送给所连接的 AI。",
+      "mcp.r18ModalWarn2": "连接云端 AI（Claude / ChatGPT / Gemini 等）时强烈建议保持关闭。",
+      "mcp.r18ModalWarn3": "注：本地文件名及 PSD 等文件内容始终保持隐藏保护。",
+      "mcp.r18ModalPersistLabel": "作为本地 LLM 专用设置保存，下次启动仍保持开启（不勾选则仅本次允许，重启或切换 MCP 时自动重置）",
+      "mcp.r18ModalCancel": "取消（保持屏蔽）",
+      "mcp.r18ModalConfirm": "我已知晓风险并允许",
+      "mcp.r18OffToast": "已恢复屏蔽 AI/API 的 R-18 访问（安全）",
+      "mcp.r18LockedSafeMode": "安全模式下无法解除限制",
+      "mcp.r18PersistentToast": "已永久保存 R-18 允许设置（仅限本地 LLM）",
+      "mcp.r18SessionToast": "仅本次允许 R-18 访问（重启后自动重置）",
+      "mcp.localTokenConfirm": "确定签发本地 LLM 专用全权限令牌？\n使用该令牌的客户端将可查看 R-18 盒内容，请绝对不要提供给云端 AI。",
+      "mcp.localTokenOnToast": "已启用本地 LLM 专用全权限令牌",
+      "mcp.localTokenOffToast": "已停用本地 LLM 专用令牌",
+      "mcp.localTokenRotateConfirm": "确定重新生成本地 LLM 专用令牌？",
+      "mcp.localTokenRotatedToast": "已重新生成本地 LLM 专用令牌",
+      "mcp.rotateTokenConfirm": "确定重新生成 MCP Bearer 令牌？（现有客户端需更新配置）",
+      "mcp.rotatedTokenToast": "已重新生成 MCP 令牌"
+    },
+    "zh-TW": {
+      "plugin.uninstallTitle": "選擇外掛解除安裝方式",
+      "plugin.uninstallKeepBtn": "僅刪除外掛本體（保留已存資料）",
+      "plugin.uninstallPurgeBtn": "連同儲存資料徹底刪除",
+      "plugin.uninstallPurgedDone": "已徹底刪除 {name} 及其儲存資料",
+      "plugin.bundledTitle": "官方外掛合集包（預設內建）",
+      "plugin.bundledInstallAll": "全部安裝 / 更新",
+      "plugin.orphanedTitle": "已解除安裝外掛的殘留資料",
+      "plugin.permDesc.outfits:read": "讀取穿搭與署名資訊",
+      "plugin.permDesc.mcp:tools": "向本體 MCP 中心註冊自訂工具",
+      "plugin.permDesc.backend:process": "在電腦上執行本機程式（高風險）",
+      "plugin.permDesc.mcp:server": "啟動獨立 MCP 伺服器並整合至本體（高風險）",
+      "plugin.permDesc.network:local": "與本機主機（127.0.0.1）通訊",
+      "plugin.riskHigh": "高風險",
+      "plugin.riskCritical": "極高風險",
+      "plugin.trustSandbox": "沙盒",
+      "plugin.trustNativeRunning": "原生執行中",
+      "plugin.trustNativeApproved": "原生已核准",
+      "plugin.trustNativeUnapproved": "原生未核准",
+      "plugin.trustNativeTampered": "偵測到竄改（已封鎖）",
+      "plugin.trustNativeDisabled": "原生已停用",
+      "plugin.stopProcess": "停止處理程序",
+      "plugin.viewLogs": "檢視日誌",
+      "plugin.approveBtn": "核准",
+      "plugin.mcpTitle": "MCP 伺服器中心（僅限本機）",
+      "plugin.mcpDesc": "僅限 127.0.0.1 並透過 Bearer 驗證向 AI 用戶端（Claude / Gemini / Cursor 等）公開工具。",
+      "plugin.nativePolicyTitle": "進階選項：允許執行原生外掛",
+      "plugin.nativePolicyDesc": "允許安裝並啟動包含獨立 MCP 伺服器或本機程式的外掛（每個外掛皆需個別核准並啟用 SHA-256 竄改偵測）。",
+      "plugin.nativePolicyConfirm": "原生外掛會以本機程式方式執行。請僅核准可信來源的外掛。確定要啟用嗎？",
+      "plugin.nativeDisabledToast": "已停用原生外掛執行",
+      "plugin.stoppedToast": "已停止 {name} 的處理程序",
+      "plugin.approvedToast": "已核准並啟動 {name}",
+      "plugin.bundledPackDesc": "為維持與原版 KonoAsset 更新的相容性，將實用功能拆分為獨立官方外掛隨程式內建。",
+      "plugin.orphanedDesc": "刪除外掛本體後仍保留的數值、備註與設定資料。重新安裝時會自動繼承，不需要可在此徹底刪除。",
+      "plugin.orphanedCount": "{count} 項",
+      "plugin.orphanedPurgeBtn": "徹底刪除殘留資料",
+      "plugin.orphanedPurgeDone": "已徹底刪除「{id}」的殘留資料",
+      "plugin.orphanedPurgeFailed": "刪除失敗: {error}",
+      "bridge.cardTitle": "本機橋接 API（瀏覽器擴充功能連動）",
+      "bridge.cardDesc": "用於連接 Chrome / Edge 擴充功能（KonoAsset-Ext）的 X-KonoAsset-Token。與下方 MCP / 外部 REST API 的 Bearer 權杖不同。",
+      "bridge.urlLabel": "連線 URL",
+      "bridge.tokenLabel": "API 權杖",
+      "bridge.showBtn": "顯示",
+      "bridge.hideBtn": "隱藏",
+      "bridge.copyBtn": "複製權杖",
+      "bridge.copyUrlBtn": "複製 URL",
+      "bridge.refreshBtn": "重新整理",
+      "bridge.statusChecking": "檢查中...",
+      "bridge.statusOnline": "執行中",
+      "bridge.statusOffline": "未連線",
+      "bridge.tokenEmpty": "（未取得）",
+      "bridge.copiedToast": "已複製本機橋接 API 權杖",
+      "bridge.copiedUrlToast": "已複製本機橋接 URL",
+      "bridge.refreshedToast": "已重新取得本機橋接 API 權杖",
+      "bridge.offlineToast": "無法連線至本機橋接服務",
+      "bridge.guide": "請將此權杖貼到瀏覽器擴充功能彈出視窗的「API Token」欄位中。",
+      "mcp.sectionSummary": "MCP 伺服器 / 外部 REST API / 原生外掛設定",
+      "mcp.summaryMcp": "MCP: {state}",
+      "mcp.summaryApi": "API: {state}",
+      "mcp.summaryNative": "原生: {state}",
+      "mcp.restTitle": "外部 REST API（/api/v1/*）",
+      "mcp.restDesc": "個別控制供自訂工具、腳本與外部整合使用的本機限定 HTTP API（需 Bearer 驗證）。",
+      "mcp.r18ManualTitle": "手動模式下自動匯入 R-18（預設 ON）",
+      "mcp.r18ManualDesc": "未連接 MCP/API 的一般個人使用情境下允許匯入 R-18 資產（自動隔離至 R-18 盒）。",
+      "mcp.copyTokenBtn": "複製權杖",
+      "mcp.copyHttpJsonBtn": "複製 HTTP JSON",
+      "mcp.copyStdioJsonBtn": "複製 stdio JSON",
+      "mcp.copyRestCurlBtn": "複製 REST curl",
+      "mcp.copyOpenApiBtn": "複製 OpenAPI JSON",
+      "mcp.copyAiPromptBtn": "複製 AI 整合提示詞",
+      "mcp.testApiBtn": "API 連線測試",
+      "mcp.rotateTokenBtn": "重新產生權杖",
+      "mcp.killSwitchBtn": "緊急全部停止",
+      "mcp.r18AccessTitle": "允許 AI/API 存取 R-18 內容",
+      "mcp.r18BadgeManual": "手動模式: R-18 匯入已開啟",
+      "mcp.r18BadgeSafe": "已對 AI/API 封鎖 R-18（安全）",
+      "mcp.r18BadgeSession": "僅本次允許（重啟後重設）",
+      "mcp.r18BadgePersistent": "永久允許（已儲存 · 僅限本機 LLM）",
+      "mcp.r18HintSafe": "啟用 MCP/API 時為確保安全會自動封鎖 R-18 盒與敏感資產，且絕不暴露本機檔名或 PSD 內容。",
+      "mcp.r18HintSession": "目前為暫時允許狀態。重啟應用或切換 MCP/API 後將自動恢復安全封鎖。",
+      "mcp.r18HintPersistent": "已儲存永久允許設定。連接雲端 AI 時請務必關閉（本機檔名與 PSD 內容始終隱藏）。",
+      "mcp.allowWriteTitle": "允許本機閉環下載自動登錄（寫入）",
+      "mcp.allowWriteDesc": "不向 AI 暴露檔名或網路搜尋，僅在本機依下載紀錄自動登錄（安全模式下自動暫留 R-18）。",
+      "mcp.localTokenTitle": "本機 LLM 專用全權限權杖（雙權杖隔離）",
+      "mcp.localTokenDesc": "維持一般權杖（雲端 AI 用）封鎖 R-18，同時僅為本機 LLM（Ollama / LM Studio 等）開放 R-18 存取。",
+      "mcp.localTokenCopyBtn": "複製權杖",
+      "mcp.localTokenCopyHttpBtn": "複製本機 LLM JSON",
+      "mcp.localTokenCopyRestBtn": "複製本機 curl",
+      "mcp.localTokenRotateBtn": "重新產生",
+      "mcp.r18KeywordsTitle": "R-18 自動偵測關鍵字（逗號分隔）",
+      "mcp.r18KeywordsSaveBtn": "儲存關鍵字",
+      "mcp.originsTitle": "外部網頁工具允許來源（CORS · 每行一個）",
+      "mcp.originsDesc": "僅在需要從瀏覽器自訂工具呼叫 REST API 時新增（例: http://localhost:3000）。",
+      "mcp.originsSaveBtn": "儲存來源",
+      "mcp.restEndpointsTitle": "已公開的 REST API 端點:",
+      "mcp.toolsTitle": "已公開的 MCP 工具:",
+      "mcp.auditTitle": "外部 MCP / API 存取稽核日誌",
+      "mcp.auditRefreshBtn": "重新整理",
+      "mcp.auditClearBtn": "清除",
+      "mcp.auditSummary": "最近 {count} 筆（其中 R-18 封鎖: {blocked} 筆）",
+      "mcp.auditEmpty": "尚無外部 MCP / REST API 存取紀錄。",
+      "mcp.auditR18Blocked": "R-18 已封鎖",
+      "mcp.auditR18Allowed": "R-18 已允許",
+      "mcp.nativeRunning": "ON（{count} 個執行中）",
+      "mcp.enabledToast": "已啟用 MCP 伺服器",
+      "mcp.disabledToast": "已停止 MCP 伺服器",
+      "mcp.copiedHttpToast": "已複製 Streamable HTTP 設定 JSON",
+      "mcp.copiedStdioToast": "已複製 stdio 橋接設定 JSON",
+      "mcp.copiedRestToast": "已複製 REST API curl 指令",
+      "mcp.copiedTokenToast": "已複製 Bearer 權杖",
+      "mcp.copiedOpenApiToast": "已複製 OpenAPI 3.1 規格 JSON",
+      "mcp.copiedAiPromptToast": "已複製 AI 整合開發提示詞",
+      "mcp.restEnabledToast": "已啟用外部 REST API (/api/v1)",
+      "mcp.restDisabledToast": "已停止外部 REST API (/api/v1)",
+      "mcp.r18ImportOnToast": "已開啟手動模式 R-18 匯入",
+      "mcp.r18ImportOffToast": "已關閉手動模式 R-18 匯入",
+      "mcp.testRunning": "正在測試連線...",
+      "mcp.testHttpError": "[錯誤] HTTP {status}: {error}",
+      "mcp.testConnectFailed": "無法連線",
+      "mcp.testOk": "[OK] 連線正常 (v{version}) · scope={scope} · R-18={r18} · 寫入={write}",
+      "mcp.testAllowed": "允許",
+      "mcp.testBlocked": "封鎖",
+      "mcp.testReadOnly": "唯讀",
+      "mcp.testNetError": "[錯誤] 連線失敗: {error}",
+      "mcp.originsSavedToast": "已儲存允許來源（{count} 筆）",
+      "mcp.keywordsSavedToast": "已儲存 R-18 偵測關鍵字（{count} 個）",
+      "mcp.auditClearedToast": "已清除稽核日誌",
+      "mcp.killSwitchConfirm": "確定執行緊急全部停止？\n將立即關閉 MCP 伺服器、外部 REST API、寫入權限、R-18 允許及本機 LLM 權杖，並重新產生所有權杖。",
+      "mcp.killSwitchDoneToast": "已緊急停止外部 MCP / REST API 並重新產生權杖",
+      "mcp.copiedLocalTokenToast": "已複製本機 LLM 專用權杖",
+      "mcp.copiedLocalRestToast": "已複製本機 LLM 用 REST curl 指令",
+      "mcp.copiedLocalHttpToast": "已複製本機 LLM 全權限設定 JSON",
+      "mcp.allowWriteOnToast": "已允許本機閉環下載自動登錄（寫入）",
+      "mcp.allowWriteOffToast": "已將 MCP/API 恢復為唯讀模式",
+      "mcp.r18ModalTitle": "確認允許 AI / 外部 API 存取 R-18 內容",
+      "mcp.r18ModalWarn1": "開啟後，R-18 盒與敏感資產的標題、標籤等資訊可能會透過 MCP / REST API 傳送給所連接的 AI。",
+      "mcp.r18ModalWarn2": "連接雲端 AI（Claude / ChatGPT / Gemini 等）時強烈建議保持關閉。",
+      "mcp.r18ModalWarn3": "註：本機檔名及 PSD 等檔案內容始終保持隱藏保護。",
+      "mcp.r18ModalPersistLabel": "作為本機 LLM 專用設定儲存，下次啟動仍保持開啟（不勾選則僅本次允許，重啟或切換 MCP 時自動重設）",
+      "mcp.r18ModalCancel": "取消（保持封鎖）",
+      "mcp.r18ModalConfirm": "我已瞭解風險並允許",
+      "mcp.r18OffToast": "已恢復封鎖 AI/API 的 R-18 存取（安全）",
+      "mcp.r18LockedSafeMode": "安全模式下無法解除限制",
+      "mcp.r18PersistentToast": "已永久儲存 R-18 允許設定（僅限本機 LLM）",
+      "mcp.r18SessionToast": "僅本次允許 R-18 存取（重啟後自動重設）",
+      "mcp.localTokenConfirm": "確定核發本機 LLM 專用全權限權杖？\n使用該權杖的用戶端將可檢視 R-18 盒內容，請絕對不要提供給雲端 AI。",
+      "mcp.localTokenOnToast": "已啟用本機 LLM 專用全權限權杖",
+      "mcp.localTokenOffToast": "已停用本機 LLM 專用權杖",
+      "mcp.localTokenRotateConfirm": "確定重新產生本機 LLM 專用權杖？",
+      "mcp.localTokenRotatedToast": "已重新產生本機 LLM 專用權杖",
+      "mcp.rotateTokenConfirm": "確定重新產生 MCP Bearer 權杖？（現有用戶端需更新設定）",
+      "mcp.rotatedTokenToast": "已重新產生 MCP 權杖"
+    }
+  };
+  for (const [langCode, extraDict] of Object.entries(PLUGIN_EXTRA_LOCALES)) {
+    if (PLUGIN_FALLBACK_LOCALES[langCode]) {
+      Object.assign(PLUGIN_FALLBACK_LOCALES[langCode], extraDict);
+    }
+  }
+
+  const BUNDLED_PLUGIN_I18N = {
+    "official-asset-notes": {
+      ja: { name: "アセット辞書・メモ帳", description: "改変数値・シェーダー設定・用語辞書・アセット別メモをプラグイン専用領域へ安全に保存します（本体削除時もデータ保持を選択可能）。" },
+      en: { name: "Asset Dictionary & Notes", description: "Safely store customization values, shader settings, glossary terms, and per-asset notes in dedicated plugin storage (data can be kept on uninstall)." },
+      ko: { name: "에셋 사전 / 메모장", description: "개변 수치, 셰이더 설정, 용어 사전, 에셋별 메모를 플러그인 전용 영역에 안전하게 저장합니다 (제거 시 데이터 유지 선택 가능)." },
+      "zh-CN": { name: "资产词典与备忘录", description: "将改模参数、着色器设置、术语词典和资产备注安全保存到插件专用存储区（卸载时可选择保留数据）。" },
+      "zh-TW": { name: "資產詞典與備忘錄", description: "將改模參數、著色器設定、術語詞典與資產備註安全儲存至外掛專用儲存區（解除安裝時可選擇保留資料）。" }
+    },
+    "official-booth-tag-dictionary": {
+      ja: { name: "BOOTHタグ連動辞書", description: "登録アセットやBOOTH商品ページのタグを自動集計して用語辞書・表記ゆれ統一ルールを管理し、プレビュー確認付きでタグ一括反映ができます（本体削除時も辞書データ保持に対応）。" },
+      en: { name: "BOOTH Tag Dictionary", description: "Automatically aggregate tags from registered assets and BOOTH pages to manage normalization rules and bulk-apply tags with preview (keeps dictionary data on uninstall)." },
+      ko: { name: "BOOTH 태그 연동 사전", description: "등록된 에셋과 BOOTH 상품 페이지의 태그를 자동 집계하여 용어 사전 및 표기 통일 규칙을 관리하고 미리보기 후 일괄 적용할 수 있습니다." },
+      "zh-CN": { name: "BOOTH 标签联动词典", description: "自动汇总已注册资产与 BOOTH 商品页标签，管理术语词典与写法统一规则，并支持预览确认后批量应用标签（卸载时支持保留词典数据）。" },
+      "zh-TW": { name: "BOOTH 標籤連動詞典", description: "自動彙整已註冊資產與 BOOTH 商品頁標籤，管理術語詞典與寫法統一規則，並支援預覽確認後批次套用標籤（解除安裝時支援保留詞典資料）。" }
+    },
+    "official-github-importer": {
+      ja: { name: "GitHub アセット登録アダプタ", description: "GitHub リポジトリ／Release URL や手動貼付 Release JSON をローカル解析し、KonoAsset 共通登録ペイロード JSON を生成します（外部通信なし）。" },
+      en: { name: "GitHub Asset Import Adapter", description: "Locally parse GitHub repository/release URLs or pasted Release JSON to generate standard KonoAsset registration payloads (no external requests)." },
+      ko: { name: "GitHub 에셋 등록 어댑터", description: "GitHub 저장소/릴리스 URL 또는 직접 붙여넣은 Release JSON을 로컬에서 분석해 KonoAsset 공통 등록 JSON을 생성합니다 (외부 통신 없음)." },
+      "zh-CN": { name: "GitHub 资产注册适配器", description: "在本地解析 GitHub 仓库/Release 链接或手动粘贴的 Release JSON，生成 KonoAsset 通用注册 JSON（无外部网络通信）。" },
+      "zh-TW": { name: "GitHub 資產登錄轉接器", description: "於本機解析 GitHub 儲存庫/Release 連結或手動貼上的 Release JSON，產生 KonoAsset 通用登錄 JSON（無外部網路通訊）。" }
+    },
+    "official-library-insights": {
+      ja: { name: "ライブラリ整理チェッカー", description: "アセット種別内訳・タグ未設定・カテゴリ未設定・メモ未記入を読み取り専用で集計します（おまけ：VRChat 改変チェックリスト付き）。" },
+      en: { name: "Library Organization Checker", description: "Read-only summary of asset type breakdown, missing tags, missing categories, and empty notes (includes bonus VRChat avatar upload checklist)." },
+      ko: { name: "라이브러리 정리 체커", description: "에셋 유형 분포, 태그 미설정, 카테고리 미설정, 메모 미작성 항목을 읽기 전용으로 집계합니다 (VRChat 개변 체크리스트 포함)." },
+      "zh-CN": { name: "资源库整理检查器", description: "以只读方式统计资产类型分布、未设标签、未设分类及未填备注项目（附带 VRChat 改模检查清单）。" },
+      "zh-TW": { name: "資源庫整理檢查器", description: "以唯讀方式統計資產類型分布、未設標籤、未設分類及未填備註項目（附帶 VRChat 改模檢查清單）。" }
+    },
+    "official-license-credits": {
+      ja: { name: "ライセンス・クレジット出力", description: "登録アセットのライセンス条件・クレジット表記を絞り込み、Markdown / テキスト / VRChat・動画概要欄 / CSV で出力します。" },
+      en: { name: "License & Credits Exporter", description: "Filter license terms and credit lines for registered assets and export as Markdown, plain text, VRChat/video descriptions, or CSV." },
+      ko: { name: "라이선스 / 크레딧 내보내기", description: "등록된 에셋의 라이선스 조건과 크레딧 표기를 필터링하여 Markdown / 텍스트 / VRChat 및 영상 설명란 / CSV로 내보냅니다." },
+      "zh-CN": { name: "许可证与署名导出", description: "筛选已注册资产的许可条款与署名格式，支持导出为 Markdown、纯文本、VRChat/视频简介及 CSV。" },
+      "zh-TW": { name: "授權條款與署名匯出", description: "篩選已註冊資產的授權條件與署名格式，支援匯出為 Markdown、純文字、VRChat/影片說明欄及 CSV。" }
+    },
+    "official-outfit-checklist": {
+      ja: { name: "VRChat 改変チェックリスト", description: "PhysBone・シェーダー・テクスチャ軽量化・クレジット確認などのアップロード前チェック項目を管理します。" },
+      en: { name: "VRChat Avatar Checklist", description: "Manage pre-upload checks such as PhysBone setup, shaders, texture optimization, and credit verification." },
+      ko: { name: "VRChat 개변 체크리스트", description: "PhysBone, 셰이더, 텍스처 경량화, 크레딧 확인 등 업로드 전 점검 항목을 관리합니다." },
+      "zh-CN": { name: "VRChat 改模检查清单", description: "管理上传前的各项检查，包括 PhysBone、着色器、贴图轻量化与署名确认等。" },
+      "zh-TW": { name: "VRChat 改模檢查清單", description: "管理上傳前的各項檢查，包括 PhysBone、著色器、貼圖輕量化與署名確認等。" }
+    },
+    "official-site-templates": {
+      ja: { name: "他サイト登録テンプレート", description: "Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io など BOOTH・VTYLE 以外の配布元テンプレートで共通登録 JSON を生成します。" },
+      en: { name: "Other Storefront Templates", description: "Generate standard registration JSON using templates for non-BOOTH/VTYLE storefronts such as Gumroad, Payhip, Jinxxy, Sketchfab, Fantia, and itch.io." },
+      ko: { name: "외부 사이트 등록 템플릿", description: "Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io 등 BOOTH 및 VTYLE 외 배포처 템플릿으로 공통 등록 JSON을 생성합니다." },
+      "zh-CN": { name: "其他站点注册模板", description: "使用 Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io 等 BOOTH 与 VTYLE 之外的平台模板生成通用注册 JSON。" },
+      "zh-TW": { name: "其他站點登錄範本", description: "使用 Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io 等 BOOTH 與 VTYLE 以外的平台範本產生通用登錄 JSON。" }
+    },
+    "official-theme-pack": {
+      ja: { name: "カスタムテーマスタジオ（テーマパック）", description: "配色・背景メディア（静止画/GIF/動画）・すりガラス透過・角丸・手持ちカスタムフォント（.ttf/.otf/.woff2）まで自由にカスタマイズできます。" },
+      en: { name: "Custom Theme Studio (Theme Pack)", description: "Customize colors, background media (image/GIF/video), frosted glass opacity, corner radius, and your own custom fonts (.ttf/.otf/.woff2)." },
+      ko: { name: "커스텀 테마 스튜디오 (테마 팩)", description: "색상, 배경 미디어(이미지/GIF/동영상), 반투명 유리 효과, 모서리 둥글기, 사용자 정의 폰트(.ttf/.otf/.woff2)까지 자유롭게 꾸밀 수 있습니다." },
+      "zh-CN": { name: "自定义主题工作室（主题包）", description: "自由定制配色、背景媒体（图片/GIF/视频）、毛玻璃透明、圆角以及本地自定义字体（.ttf/.otf/.woff2）。" },
+      "zh-TW": { name: "自訂主題工作室（主題包）", description: "自由自訂配色、背景媒體（圖片/GIF/影片）、毛玻璃透明、圓角以及本機自訂字型（.ttf/.otf/.woff2）。" }
+    },
+    "official-unused-assets": {
+      ja: { name: "未使用・整理候補診断", description: "未設定項目・類似名/同一 BOOTH ID 重複候補・長期未メモ放置アセットを読み取り専用で診断し、優先度付きレポートを出力します。" },
+      en: { name: "Unused & Cleanup Diagnostics", description: "Read-only diagnostics for missing fields, similar names / duplicate BOOTH IDs, and long-unnoted assets, with a prioritized cleanup report." },
+      ko: { name: "미사용 / 정리 후보 진단", description: "미설정 항목, 유사 이름/동일 BOOTH ID 중복 후보, 장기간 메모 없는 에셋을 읽기 전용으로 진단해 우선순위 리포트를 출력합니다." },
+      "zh-CN": { name: "未使用与整理候选诊断", description: "以只读方式诊断未填写项、相似名称/相同 BOOTH ID 重复候选及长期无备注资产，并输出按优先级排序的报告。" },
+      "zh-TW": { name: "未使用與整理候選診斷", description: "以唯讀方式診斷未填寫項、相似名稱/相同 BOOTH ID 重複候選及長期無備註資產，並輸出依優先順序排列的報告。" }
+    },
+    "official-update-diff-view": {
+      ja: { name: "更新差分ビュー", description: "ライブラリ構成やファイル一覧のスナップショットを世代管理付きで保存し、追加・削除・変更の差分を色分け表示・Markdown 出力します。" },
+      en: { name: "Update Diff View", description: "Save versioned snapshots of your library structure and file list, highlight added/removed/changed items, and export diffs to Markdown." },
+      ko: { name: "업데이트 차이 보기", description: "라이브러리 구성과 파일 목록 스냅샷을 세대별로 저장하고 추가/삭제/변경 차이를 색상으로 표시하며 Markdown으로 내보냅니다." },
+      "zh-CN": { name: "更新差异视图", description: "按版本保存资源库结构与文件列表快照，用颜色区分新增、删除与变更差异，并支持导出为 Markdown。" },
+      "zh-TW": { name: "更新差異檢視", description: "依版本儲存資源庫結構與檔案清單快照，以色彩區分新增、刪除與變更差異，並支援匯出為 Markdown。" }
+    }
+  };
+
+  function getLocalizedPluginName(p) {
+    if (!p) return "";
+    const id = typeof p === "string" ? p : p.id;
+    const entry = id && BUNDLED_PLUGIN_I18N[id];
+    if (entry) {
+      const lang = getActiveUiLang();
+      if (entry[lang]?.name) return entry[lang].name;
+      if (entry.en?.name) return entry.en.name;
+    }
+    return (typeof p === "object" && p.name) || id || "";
+  }
+
+  function getLocalizedPluginDesc(p) {
+    if (!p || typeof p !== "object") return "";
+    const entry = p.id && BUNDLED_PLUGIN_I18N[p.id];
+    if (entry) {
+      const lang = getActiveUiLang();
+      if (entry[lang]?.description) return entry[lang].description;
+      if (entry.en?.description) return entry.en.description;
+    }
+    return p.description || "";
+  }
   const _pluginLangListeners = new Set();
   const _loadedPluginIds = new Set();
   const _pluginRuntimeErrors = new Map();
   const _pluginSettingsPanels = new Map();
 
   // Columns follow EXTENSION_LANGS. Keep these available even when the bridge is offline.
-  const EXTENSION_LANGS = ["ja", "en", "ko", "zh-CN", "zh-TW"];
   const EXTENSION_LABELS = {
     settingsError: ["設定を保存できませんでした","Could not save settings","설정을 저장하지 못했습니다","无法保存设置","無法儲存設定"],
     shortcutConflict: ["ほかの操作に割り当て済みのキーです","Keys already assigned to other actions","다른 동작에 이미 할당된 키입니다","这些按键已分配给其他操作","這些按鍵已指派給其他操作"],
@@ -1090,7 +2072,53 @@
     checking: ["状態を確認中...","Checking status…","상태 확인 중…","正在检查状态…","正在檢查狀態…"],
     bridge: ["ローカルブリッジ連携","Local bridge","로컬 브리지 연결","本地桥接服务","本機橋接服務"],
     pending: ["確認中","Checking","확인 중","检查中","檢查中"],
-    bridgeHelp: ["拡張機能バックエンド（127.0.0.1:18321）との接続状態です。未起動の場合は Start_Bridge.bat を実行します。","Connection to the extension backend (127.0.0.1:18321). Run Start_Bridge.bat if offline.","확장 기능 서버(127.0.0.1:18321)와의 연결 상태입니다. 연결되지 않으면 Start_Bridge.bat를 실행하세요.","显示与扩展服务（127.0.0.1:18321）的连接状态。未启动时请运行 Start_Bridge.bat。","顯示與擴充服務（127.0.0.1:18321）的連線狀態。若未啟動，請執行 Start_Bridge.bat。"],
+    bridgeHelp: ["拡張機能バックエンド（127.0.0.1:{port}）との接続状態です。未起動の場合は Start_Bridge.bat を実行します。","Connection to the extension backend (127.0.0.1:{port}). Run Start_Bridge.bat if offline.","확장 기능 서버(127.0.0.1:{port})와의 연결 상태입니다. 연결되지 않으면 Start_Bridge.bat를 실행하세요.","显示与扩展服务（127.0.0.1:{port}）的连接状态。未启动时请运行 Start_Bridge.bat。","顯示與擴充服務（127.0.0.1:{port}）的連線狀態。若未啟動，請執行 Start_Bridge.bat。"],
+    bridgePortLabel: ["ポート番号 (1024–65535)","Port (1024–65535)","포트 번호 (1024–65535)","端口号 (1024–65535)","連接埠號 (1024–65535)"],
+    bridgePortApply: ["変更して再起動","Apply & Restart","변경 후 재시작","应用并重启","套用並重啟"],
+    bridgePortReset: ["既定(18321)","Default (18321)","기본값(18321)","默认(18321)","預設(18321)"],
+    bridgePortSuggest: ["空きポート {port} を使用","Use free port {port}","빈 포트 {port} 사용","使用空闲端口 {port}","使用空閒連接埠 {port}"],
+    bridgePortChecking: ["空き状況を確認中...","Checking port...","포트 확인 중...","正在检测端口...","正在偵測連接埠..."],
+    bridgePortFree: ["ポート {port} は使用可能です。","Port {port} is available.","포트 {port}을(를) 사용할 수 있습니다.","端口 {port} 可用。","連接埠 {port} 可用。"],
+    bridgePortInUseBridge: ["現在 KonoAsset Bridge がポート {port} で稼働中です。","KonoAsset Bridge is currently running on port {port}.","현재 KonoAsset Bridge가 포트 {port}에서 실행 중입니다.","KonoAsset Bridge 当前正在端口 {port} 运行。","KonoAsset Bridge 目前正在連接埠 {port} 執行。"],
+    bridgePortConflict: ["警告: ポート {port} は他のアプリが使用中です。別のポートを選んでください。","Warning: Port {port} is already in use by another app. Choose a different port.","경고: 포트 {port}은(는) 다른 앱에서 사용 중입니다. 다른 포트를 선택하세요.","警告：端口 {port} 已被其他应用占用，请更换其他端口。","警告：連接埠 {port} 已被其他應用程式佔用，請更換其他連接埠。"],
+    bridgePortInvalidRange: ["ポート番号は 1024〜65535 の整数で指定してください。","Port must be an integer between 1024 and 65535.","포트 번호는 1024~65535 범위의 정수여야 합니다.","端口号必须为 1024–65535 的整数。","連接埠號必須為 1024–65535 的整數。"],
+    bridgePortReserved: ["ポート 18322 はテスト専用のため指定できません。別の番号を選んでください。","Port 18322 is reserved for testing. Choose another port.","포트 18322는 테스트 전용이므로 사용할 수 없습니다.","端口 18322 为测试保留端口，无法使用。","連接埠 18322 為測試保留連接埠，無法使用。"],
+    bridgePortRestarting: ["ポート {port} に切り替えてブリッジを再起動中...","Switching to port {port} and restarting bridge...","포트 {port}(으)로 전환하여 브리지를 재시작하는 중...","正在切换至端口 {port} 并重启桥接...","正在切換至連接埠 {port} 並重啟橋接..."],
+    bridgePortSaved: ["ポートを {port} に変更し、ブリッジを再起動しました。","Switched bridge to port {port} and restarted.","포트를 {port}(으)로 변경하고 브리지를 재시작했습니다.","已将端口更改为 {port} 并重启桥接。","已將連接埠變更為 {port} 並重啟橋接。"],
+    bridgePortExternalNotice: ["ポート {port} を保存しました。外部起動中のブリッジを手動で再起動すると反映されます。","Saved port {port}. Restart your externally launched bridge to apply.","포트 {port}을(를) 저장했습니다. 외부에서 실행한 브리지를 재시작하면 적용됩니다.","已保存端口 {port}。请手动重启外部启动的桥接以生效。","已儲存連接埠 {port}。請手動重啟外部啟動的橋接以套用。"],
+    bridgePortFailed: ["ポート変更に失敗しました（元のポート {port} に戻しました）。","Failed to switch port (reverted to {port}).","포트 변경에 실패했습니다(기존 포트 {port}으로 복원됨).","端口更改失败（已恢复为原端口 {port}）。","連接埠變更失敗（已還原為原連接埠 {port}）。"],
+    bridgePortExtSyncHint: ["※ ブラウザ拡張側も自動で新しいポート（{port}）へ追従します。読み取り専用環境などで同期されない場合のみ、拡張ポップアップで手動入力してください。","* The browser extension automatically follows port {port}. Only enter it manually in the extension popup if auto-sync is blocked (e.g. read-only folder).","* 브라우저 확장도 새 포트({port})를 자동으로 따라갑니다. 읽기 전용 환경 등에서 동기화되지 않을 때만 확장 팝업에서 수동 입력하세요.","* 浏览器扩展会自动同步至新端口（{port}）。仅在只读环境等无法自动同步时，才需在扩展弹窗中手动输入。","* 瀏覽器擴充會自動同步至新連接埠（{port}）。僅在唯讀環境等無法自動同步時，才需於擴充彈窗中手動輸入。"],
+    extSettingsIoTitle: ["拡張機能設定のエクスポート／インポート","Export / Import Extension Settings","확장 기능 설정 내보내기 / 가져오기","导出 / 导入扩展设置","匯出 / 匯入擴充功能設定"],
+    extSettingsIoDesc: ["テーマ・カスタムCSS・表示言語・ショートカット・BOOTH連携トグルなどの拡張設定をJSONでバックアップ／復元します（トークンやローカルパスは含みません）。","Back up or restore extension settings (theme, custom CSS, language, shortcuts, BOOTH toggles) as JSON. Tokens and local paths are never exported.","테마·사용자 지정 CSS·언어·단축키·BOOTH 연동 토글 등 확장 설정을 JSON으로 백업/복원합니다(토큰 및 로컬 경로 제외).","以 JSON 格式备份或恢复主题、自定义 CSS、语言、快捷键与 BOOTH 联动开关等扩展设置（不包含令牌或本地路径）。","以 JSON 格式備份或還原主題、自訂 CSS、語言、快捷鍵與 BOOTH 連動開關等擴充設定（不含權杖或本機路徑）。"],
+    extSettingsIoExport: ["設定をエクスポート (.json)","Export Settings (.json)","설정 내보내기 (.json)","导出设置 (.json)","匯出設定 (.json)"],
+    extSettingsIoImport: ["設定をインポート...","Import Settings...","설정 가져오기...","导入设置...","匯入設定..."],
+    extSettingsIoApply: ["選択した項目を適用","Apply Selected","선택 항목 적용","应用所选项目","套用選取項目"],
+    extSettingsIoCancel: ["キャンセル","Cancel","취소","取消","取消"],
+    extSettingsIoOptUi: ["テーマ・CSS・言語・アプリ内ショートカット","Theme, CSS, Language & App Shortcuts","테마·CSS·언어·앱 내 단축키","主题、CSS、语言与应用内快捷键","主題、CSS、語言與應用內快捷鍵"],
+    extSettingsIoOptBridge: ["ローカルブリッジ連携設定（BOOTH自動モード・Unityホットキー等）","Local Bridge Settings (BOOTH toggles, Unity hotkey, etc.)","로컬 브리지 연동 설정(BOOTH 자동 모드·Unity 핫키 등)","本地桥接设置（BOOTH 自动模式、Unity 快捷键等）","本機橋接設定（BOOTH 自動模式、Unity 熱鍵等）"],
+    extSettingsIoOptPort: ["ローカルブリッジのポート番号も変更する ({port})","Also switch Local Bridge port ({port})","로컬 브리지 포트 번호도 변경 ({port})","同时更改本地桥接端口号 ({port})","同時變更本機橋接連接埠號 ({port})"],
+    extSettingsIoExportOk: ["拡張機能設定をエクスポートしました。","Exported extension settings.","확장 기능 설정을 내보냈습니다.","已导出扩展设置。","已匯出擴充功能設定。"],
+    extSettingsIoExportOffline: ["UI設定をエクスポートしました（ブリッジ未接続のため連携トグルは除外）。","Exported UI settings (bridge toggles omitted while offline).","UI 설정을 내보냈습니다(브리지 미연결로 연동 토글 제외).","已导出 UI 设置（桥接未连接，已跳过桥接开关）。","已匯出 UI 設定（橋接未連線，已略過橋接開關）。"],
+    extSettingsIoErrSize: ["ファイルサイズが大きすぎます（上限 512KB）。","File is too large (max 512 KB).","파일 크기가 너무 큽니다(최대 512KB).","文件过大（上限 512KB）。","檔案過大（上限 512KB）。"],
+    extSettingsIoErrFormat: ["KonoAsset+Plus の拡張機能設定ファイルではありません。","Not a valid KonoAsset+Plus extension settings file.","올바른 KonoAsset+Plus 확장 기능 설정 파일이 아닙니다.","不是有效的 KonoAsset+Plus 扩展设置文件。","不是有效的 KonoAsset+Plus 擴充功能設定檔。"],
+    extSettingsIoPreviewHead: ["インポート内容のプレビュー（エクスポート日時: {date}）","Import preview (exported: {date})","가져오기 미리보기(내보낸 시각: {date})","导入内容预览（导出时间：{date}）","匯入內容預覽（匯出時間：{date}）"],
+    extSettingsIoNoSelection: ["適用する項目を1つ以上チェックしてください。","Select at least one section to apply.","적용할 항목을 1개 이상 선택하세요.","请至少勾选一项要应用的设置。","請至少勾選一項要套用的設定。"],
+    extSettingsIoApplyOk: ["選択した拡張機能設定をインポートしました。","Imported selected extension settings.","선택한 확장 기능 설정을 가져왔습니다.","已导入所选扩展设置。","已匯入選取的擴充功能設定。"],
+    extSettingsIoApplyPartial: ["UI設定を反映しました（一部項目はブリッジ未接続のためスキップ）。","Applied UI settings (some items skipped while bridge is offline).","UI 설정을 적용했습니다(브리지 미연결로 일부 항목 건너뜀).","已应用 UI 设置（桥接未连接，部分项目已跳过）。","已套用 UI 設定（橋接未連線，部分項目已略過）。"],
+    plusUpdaterTitle: ["KonoAsset+Plus 自動アップデート","KonoAsset+Plus Auto-Update","KonoAsset+Plus 자동 업데이트","KonoAsset+Plus 自动更新","KonoAsset+Plus 自動更新"],
+    plusUpdaterDesc: ["KonoAsset+Plus 本体の GitHub Releases 向け更新チャンネル設定と手動確認を行います（一般設定と連動します）。","Configure the KonoAsset+Plus GitHub Releases update channel and check manually (synced with General Settings).","KonoAsset+Plus 본체의 GitHub Releases 업데이트 채널 설정 및 수동 확인을 수행합니다(일반 설정과 연동).","设置 KonoAsset+Plus 本体的 GitHub Releases 更新频道并手动检查更新（与常规设置同步）。","設定 KonoAsset+Plus 本體的 GitHub Releases 更新頻道並手動檢查更新（與一般設定同步）。"],
+    plusUpdaterChannelStable: ["安定版 (Stable)","Stable","안정판 (Stable)","稳定版 (Stable)","穩定版 (Stable)"],
+    plusUpdaterChannelPreRelease: ["プレリリース版 (Pre-Release)","Pre-Release","프리릴리스 (Pre-Release)","预发布版 (Pre-Release)","預先發行版 (Pre-Release)"],
+    plusUpdaterChannelDisabled: ["アップデートしない","Do not update","업데이트 안 함","不更新","不更新"],
+    plusUpdaterCheckNow: ["今すぐ確認","Check Now","지금 확인","立即检查","立即檢查"],
+    plusUpdaterChecking: ["更新を確認中...","Checking for updates...","업데이트 확인 중...","正在检查更新...","正在檢查更新..."],
+    plusUpdaterUpToDate: ["最新版です (v{current})","Up to date (v{current})","최신 버전입니다 (v{current})","已是最新版本 (v{current})","已是最新版本 (v{current})"],
+    plusUpdaterUpdateAvailable: ["新しいバージョン v{latest} が利用可能です（現在: v{current}）","Update available: v{latest} (current: v{current})","새 버전 v{latest}을(를) 사용할 수 있습니다(현재: v{current})","发现新版本 v{latest}（当前：v{current}）","發現新版本 v{latest}（目前：v{current}）"],
+    plusUpdaterNotConfigured: ["自動更新無効（手動更新のみ）: 配布先 URL と公開鍵が未設定です (v{current})","Auto-update disabled (manual updates only): release endpoint and public key are not configured (v{current})","자동 업데이트 비활성화(수동 업데이트만 가능): 배포 URL과 공개 키가 설정되지 않았습니다 (v{current})","自动更新已禁用（仅手动更新）：尚未配置发布 URL 和公钥 (v{current})","自動更新已停用（僅手動更新）：尚未設定發佈 URL 與公開金鑰 (v{current})"],
+    plusUpdaterDisabled: ["自動アップデートは無効です（更新確認の通信を行いません）","Auto-update is disabled (no update network requests are made).","자동 업데이트가 비활성화되어 있습니다(업데이트 확인 통신을 하지 않음).","自动更新已禁用（不会发起更新检查通信）。","自動更新已停用（不會發起更新檢查連線）。"],
+    plusUpdaterAlreadyChecking: ["すでに更新を確認中です...","An update check is already in progress...","이미 업데이트를 확인 중입니다...","已在检查更新中...","已在檢查更新中..."],
+    plusUpdaterError: ["確認エラー: {error}","Check failed: {error}","확인 오류: {error}","检查失败：{error}","檢查失敗：{error}"],
+    plusUpdaterUnavailable: ["アップデーター連携が利用できません（アプリ再起動後に再試行してください）","Updater bridge is unavailable (please restart the app and try again).","업데이터 연동을 사용할 수 없습니다(앱을 재시작한 후 다시 시도하세요).","无法连接更新程序（请重启应用后重试）。","無法連線更新程式（請重新啟動應用程式後再試）。"],
     openDashboard: ["ダッシュボードを開く","Open dashboard","대시보드 열기","打开控制面板","開啟儀表板"],
     language: ["表示言語 / Language","Display language","표시 언어 / Language","显示语言 / Language","顯示語言 / Language"],
     languageHelp: ["ダッシュボード・拡張機能UIと同期します（「本家に合わせる」は KonoAsset+Plus 本体の言語を使用）。","Applies to extensions and the dashboard. Auto follows KonoAsset+Plus.","확장 기능과 대시보드에 적용됩니다. 자동을 선택하면 KonoAsset+Plus의 언어를 따릅니다.","同步扩展和控制面板的语言。自动模式跟随 KonoAsset+Plus。","同步擴充功能和儀表板的語言。自動模式會跟隨 KonoAsset+Plus。"],
@@ -1133,12 +2161,13 @@
     customCss: ["カスタムCSS","Custom CSS","사용자 지정 CSS","自定义 CSS","自訂 CSS"],
     default: ["水色アクセント (標準)","Sky blue (default)","하늘색(기본값)","天蓝色（默认）","天藍色（預設）"],
     original_pink: ["本家ピンク","Original pink","기본 분홍색","原版粉色","原版粉紅色"],
+    discord: ["Discord Dark (Blurple)","Discord Dark (Blurple)","Discord Dark (Blurple)","Discord Dark (Blurple)","Discord Dark (Blurple)"],
     amoled: ["Midnight AMOLED (漆黒×シアン)","Midnight AMOLED","Midnight AMOLED","Midnight AMOLED","Midnight AMOLED"],
     sakura_dark: ["Sakura Dark (桜ピンク・ダーク)","Sakura Dark","사쿠라 다크","樱花深色","櫻花深色"],
     sakura_light: ["Sakura Light (桜パステル・ライト)","Sakura Light","사쿠라 라이트","樱花浅色","櫻花淺色"],
     cyber: ["Cyber Glass (ネオン透過)","Cyber Glass","사이버 글라스","霓虹玻璃","霓虹玻璃"],
     dashOfflineTitle: ["拡張機能ダッシュボードに未接続です","Extensions dashboard is offline","확장 기능 대시보드에 연결되지 않았습니다","扩展控制面板未连接","擴充功能儀表板未連線"],
-    dashOfflineDesc: ["ダッシュボード・プラグイン・フォルダ監視を使うには、ローカルブリッジ（127.0.0.1:18321）の起動が必要です。","The local bridge (127.0.0.1:18321) must be running to use the dashboard, plugins, and folder monitoring.","대시보드, 플러그인, 폴더 모니터링을 사용하려면 로컬 브리지(127.0.0.1:18321)가 실행 중이어야 합니다.","使用控制面板、插件和文件夹监控需要启动本地桥接服务（127.0.0.1:18321）。","使用儀表板、外掛與資料夾監控需要啟動本機橋接服務（127.0.0.1:18321）。"],
+    dashOfflineDesc: ["ダッシュボード・プラグイン・フォルダ監視を使うには、ローカルブリッジ（127.0.0.1:{port}）の起動が必要です。","The local bridge (127.0.0.1:{port}) must be running to use the dashboard, plugins, and folder monitoring.","대시보드, 플러그인, 폴더 모니터링을 사용하려면 로컬 브리지(127.0.0.1:{port})가 실행 중이어야 합니다.","使用控制面板、插件和文件夹监控需要启动本地桥接服务（127.0.0.1:{port}）。","使用儀表板、外掛與資料夾監控需要啟動本機橋接服務（127.0.0.1:{port}）。"],
     dashOfflineStep1: ["1. インストーラ版 / Portable 版は起動時に自動起動します。数秒待ってから「接続を再確認」を押してください。","1. Installer / Portable builds auto-start the bridge on launch. Wait a few seconds and click Refresh status.","1. 설치/포터블 버전은 실행 시 자동으로 시작됩니다. 잠시 후 ‘상태 다시 확인’을 눌러주세요.","1. 安装版/便携版会在启动时自动运行桥接服务。请稍等数秒后点击“重新检查状态”。","1. 安裝版/可攜版會在啟動時自動執行橋接服務。請稍候數秒後點選「重新檢查狀態」。"],
     dashOfflineStep2: ["2. 接続できない場合は、同梱の KonoAsset-Ext\\Start_Bridge.bat を実行してください（Python 3 が必要です）。","2. If it still stays offline, run KonoAsset-Ext\\Start_Bridge.bat (Python 3 is required).","2. 연결되지 않으면 동봉된 KonoAsset-Ext\\Start_Bridge.bat를 실행하세요 (Python 3 필요).","2. 若仍未连接，请运行随附的 KonoAsset-Ext\\Start_Bridge.bat（需要 Python 3）。","2. 若仍未連線，請執行隨附的 KonoAsset-Ext\\Start_Bridge.bat（需要 Python 3）。"],
     dashOfflineStep3: ["3. Addon ZIP を別途お使いの場合は、解凍した KonoAsset-Ext フォルダを本アプリと同じ場所へ配置して再起動してください。","3. If using the separate Addon ZIP, place the extracted KonoAsset-Ext folder next to this app and restart.","3. 별도 Addon ZIP을 사용하는 경우 압축을 푼 KonoAsset-Ext 폴더를 앱과 같은 위치에 두고 재시작하세요.","3. 如使用独立 Addon ZIP，请将解压后的 KonoAsset-Ext 文件夹放到应用同目录后重启。","3. 若使用獨立 Addon ZIP，請將解壓後的 KonoAsset-Ext 資料夾放到應用程式同目錄後重新啟動。"],
@@ -1156,7 +2185,7 @@
     bundledInstallDone: ["公式プラグイン「{name}」を導入しました","Installed official plugin \"{name}\"","공식 플러그인 '{name}'을(를) 설치했습니다","已安装官方插件「{name}」","已安裝官方外掛「{name}」"],
     bundledOfflineInstall: ["ローカルブリッジ未接続のため導入できません。接続後に再試行してください。","Cannot install while the local bridge is offline. Reconnect and try again.","로컬 브리지가 연결되지 않아 설치할 수 없습니다. 연결 후 다시 시도하세요.","本地桥接服务未连接，无法安装。请连接后重试。","本機橋接服務未連線，無法安裝。請連線後再試。"],
     bundledInstallFailed: ["導入失敗: {error}","Install failed: {error}","설치 실패: {error}","安装失败：{error}","安裝失敗：{error}"],
-    bundledOfflineHint: ["ローカルブリッジ（127.0.0.1:18321）に未接続のため導入できません。ブリッジ接続後に「再スキャン」を押してください。","Cannot install while offline from the local bridge (127.0.0.1:18321). Connect the bridge and click Rescan.","로컬 브리지(127.0.0.1:18321)에 연결되지 않아 설치할 수 없습니다. 브리지 연결 후 ‘다시 스캔’을 눌러주세요.","未连接到本地桥接服务（127.0.0.1:18321），无法安装。请连接后点击“重新扫描”。","未連線至本機橋接服務（127.0.0.1:18321），無法安裝。請連線後點選「重新掃描」。"],
+    bundledOfflineHint: ["ローカルブリッジ（127.0.0.1:{port}）に未接続のため導入できません。ブリッジ接続後に「再スキャン」を押してください。","Cannot install while offline from the local bridge (127.0.0.1:{port}). Connect the bridge and click Rescan.","로컬 브리지(127.0.0.1:{port})에 연결되지 않아 설치할 수 없습니다. 브리지 연결 후 ‘다시 스캔’을 눌러주세요.","未连接到本地桥接服务（127.0.0.1:{port}），无法安装。请连接后点击“重新扫描”。","未連線至本機橋接服務（127.0.0.1:{port}），無法安裝。請連線後點選「重新掃描」。"],
     shortcutDisabled: ["無効","Disabled","비활성화","已禁用","已停用"],
     shortcutSummary: ["検索: {search} · Plus設定: {settings} · プラグイン: {plugins} · 一覧: {help}","Search: {search} · Plus Settings: {settings} · Plugins: {plugins} · Help: {help}","검색: {search} · Plus 설정: {settings} · 플러그인: {plugins} · 목록: {help}","搜索: {search} · Plus设置: {settings} · 插件: {plugins} · 列表: {help}","搜尋: {search} · Plus設定: {settings} · 外掛: {plugins} · 清單: {help}"],
     shortcutActionSearch: ["アセット検索へフォーカス","Focus asset search","에셋 검색으로 포커스","聚焦资源搜索","聚焦資產搜尋"],
@@ -1211,11 +2240,15 @@
         text = text.replaceAll(`{${k}}`, String(v));
       }
     }
+    if (text.includes("{port}")) {
+      text = text.replaceAll("{port}", String(getBridgePort()));
+    }
     return text;
   }
 
   function presetLabel(key, lang) {
-    return Object.hasOwn(EXTENSION_LABELS, key) ? extensionText(key, lang) : PRESETS[key]?.label || key;
+    const labelKey = PRESETS[key]?.labelKey || key;
+    return Object.hasOwn(EXTENSION_LABELS, labelKey) ? extensionText(labelKey, lang) : key;
   }
 
   function applyExtensionLanguage(s) {
@@ -1226,6 +2259,10 @@
       panel.lang = lang;
       panel.querySelectorAll("[data-kp-label]").forEach((el) => {
         el.textContent = extensionText(el.dataset.kpLabel, lang);
+      });
+      panel.querySelectorAll("[data-kp-plugin-i18n]").forEach((el) => {
+        const key = el.dataset.kpPluginI18n;
+        if (key) el.textContent = kpPluginT(key);
       });
     }
     for (const option of document.getElementById("kp-preset").options) {
@@ -1245,10 +2282,13 @@
     }
     renderAppShortcutEditor();
     if (pluginsModal?.classList?.contains("open") && _bridgeOnline) {
-      refreshBundledPackPanel();
+      refreshPluginsTab(false);
+    } else if (_latestMcpStatus) {
+      applyMcpStatusToDom(_latestMcpStatus);
     }
     renderExtensionSetupCard(_latestExtensionSetup, lang);
     renderMigrationPreview(lang);
+    if (typeof window.__kpRenderPlusUpdaterStatus === "function") window.__kpRenderPlusUpdaterStatus(lang);
     if (_bridgeOnline && _langSyncUnsynced) renderBridgeStatusMessage(lang);
     updateThemeBadge(s);
   }
@@ -1976,7 +3016,7 @@
           const cleanBody = {
             assetIds,
             dryRun: Boolean(payload.dryRun),
-            allowIfRunning: Boolean(payload.allowIfRunning),
+            allowIfRunning: false,
           };
           if (typeof payload.category === "string" && payload.category.trim()) {
             cleanBody.category = payload.category.trim();
@@ -2142,7 +3182,11 @@
     try {
       const readAsset = async name => {
         if (!name) return "";
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(pid)}/files/${name}`);
+        const encoded = String(name)
+          .split("/")
+          .map(seg => encodeURIComponent(seg))
+          .join("/");
+        const res = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(pid)}/files/${encoded}`);
         if (!res.ok) throw new Error(String(res.status));
         return res.text();
       };
@@ -2237,13 +3281,14 @@
   }
 
   let _latestMcpStatus = null;
+
   function renderMcpAuditLogs(logs, stats) {
     const listEl = document.getElementById("kp-mcp-audit-list");
     const sumEl = document.getElementById("kp-mcp-audit-summary");
     const items = Array.isArray(logs) ? logs : [];
     const r18Blocked = stats?.r18BlockedRecent ?? items.filter((x) => x.r18Blocked).length;
     if (sumEl) {
-      sumEl.textContent = `直近 ${items.length} 件（うち R-18 遮断: ${r18Blocked} 件）`;
+      sumEl.textContent = kpPluginT("mcp.auditSummary", { count: items.length, blocked: r18Blocked });
     }
     if (!listEl) return;
     listEl.innerHTML = "";
@@ -2251,7 +3296,7 @@
       const empty = document.createElement("div");
       empty.className = "kp-setting-desc";
       empty.style.margin = "0";
-      empty.textContent = "まだ外部 MCP / REST API のアクセス履歴はありません。";
+      empty.textContent = kpPluginT("mcp.auditEmpty");
       listEl.appendChild(empty);
       return;
     }
@@ -2276,13 +3321,13 @@
       const r18Tag = document.createElement("span");
       r18Tag.className = row.r18Blocked ? "kp-pill ok" : "kp-pill warn";
       r18Tag.style.marginLeft = "auto";
-      r18Tag.textContent = row.r18Blocked ? "R-18遮断" : "R-18許可";
+      r18Tag.textContent = row.r18Blocked ? kpPluginT("mcp.auditR18Blocked") : kpPluginT("mcp.auditR18Allowed");
       line.append(chBadge, stBadge, actSpan, scopeSpan, r18Tag);
       listEl.appendChild(line);
     }
   }
 
-  async function refreshMcpAndPolicyPanel() {
+  function applyMcpStatusToDom(st) {
     const mcpToggle = document.getElementById("kp-mcp-enabled");
     const restToggle = document.getElementById("kp-rest-api-enabled");
     const mcpStatusBadge = document.getElementById("kp-mcp-status-badge");
@@ -2297,6 +3342,153 @@
     const nativeToggle = document.getElementById("kp-native-policy-toggle");
     const nativeBadge = document.getElementById("kp-native-policy-badge");
     const nativeSummaryBadge = document.getElementById("kp-native-summary-badge");
+    if (!mcpToggle || !nativeToggle || !st) return;
+
+    const anyExternalOn = Boolean(st.enabled) || Boolean(st.restApiEnabled);
+    mcpToggle.disabled = false;
+    mcpToggle.checked = Boolean(st.enabled);
+    if (restToggle) {
+      restToggle.disabled = false;
+      restToggle.checked = Boolean(st.restApiEnabled);
+    }
+    if (mcpStatusBadge) {
+      mcpStatusBadge.textContent = st.enabled ? `ON · ${st.endpoint}` : "OFF";
+      mcpStatusBadge.className = st.enabled ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (restStatusBadge) {
+      restStatusBadge.textContent = st.restApiEnabled ? `ON · ${st.restApiBase}` : "OFF";
+      restStatusBadge.className = st.restApiEnabled ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (mcpSummaryBadge) {
+      mcpSummaryBadge.textContent = kpPluginT("mcp.summaryMcp", { state: st.enabled ? "ON" : "OFF" });
+      mcpSummaryBadge.className = st.enabled ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (restSummaryBadge) {
+      restSummaryBadge.textContent = kpPluginT("mcp.summaryApi", { state: st.restApiEnabled ? "ON" : "OFF" });
+      restSummaryBadge.className = st.restApiEnabled ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (mcpDetailsBox) mcpDetailsBox.style.display = anyExternalOn ? "flex" : "none";
+    if (mcpEndpointEl) mcpEndpointEl.textContent = st.endpoint || `${BRIDGE_URL}/mcp`;
+    const restBaseEl = document.getElementById("kp-mcp-rest-base");
+    if (restBaseEl) restBaseEl.textContent = st.restApiBase || `${BRIDGE_URL}/api/v1`;
+    if (mcpTokenEl) {
+      const preview = String(st.tokenPreview || "");
+      const tok = String(st.token || "");
+      const configured = Boolean(st.tokenConfigured || preview || tok);
+      mcpTokenEl.textContent = preview || (tok ? `${tok.slice(0, 6)}••••••••${tok.slice(-4)}` : "-");
+      mcpTokenEl.title = configured ? "Token configured" : "";
+    }
+    const r18ImportToggle = document.getElementById("kp-mcp-r18-import-toggle");
+    if (r18ImportToggle) {
+      r18ImportToggle.disabled = false;
+      r18ImportToggle.checked = Boolean(st.r18ImportEnabled !== false);
+    }
+    const writeToggle = document.getElementById("kp-mcp-allow-write");
+    if (writeToggle) {
+      writeToggle.disabled = false;
+      writeToggle.checked = Boolean(st.allowWrite);
+    }
+    const r18Badge = document.getElementById("kp-mcp-r18-badge");
+    const r18Toggle = document.getElementById("kp-mcp-r18-toggle");
+    const r18Hint = document.getElementById("kp-mcp-r18-hint");
+    const r18Mode = String(st.mcpR18Mode || "off");
+    if (r18Toggle) {
+      r18Toggle.disabled = false;
+      r18Toggle.checked = r18Mode === "session" || r18Mode === "persistent";
+    }
+    if (r18Badge) {
+      if (!anyExternalOn) {
+        r18Badge.textContent = kpPluginT("mcp.r18BadgeManual");
+        r18Badge.className = "kp-pill muted";
+      } else if (r18Mode === "persistent") {
+        r18Badge.textContent = kpPluginT("mcp.r18BadgePersistent");
+        r18Badge.className = "kp-pill warn";
+      } else if (r18Mode === "session") {
+        r18Badge.textContent = kpPluginT("mcp.r18BadgeSession");
+        r18Badge.className = "kp-pill warn";
+      } else {
+        r18Badge.textContent = kpPluginT("mcp.r18BadgeSafe");
+        r18Badge.className = "kp-pill ok";
+      }
+    }
+    if (r18Hint) {
+      r18Hint.textContent =
+        r18Mode === "persistent"
+          ? kpPluginT("mcp.r18HintPersistent")
+          : r18Mode === "session"
+            ? kpPluginT("mcp.r18HintSession")
+            : kpPluginT("mcp.r18HintSafe");
+    }
+    const localTokToggle = document.getElementById("kp-mcp-local-token-toggle");
+    const localTokBox = document.getElementById("kp-mcp-local-token-box");
+    const localTokVal = document.getElementById("kp-mcp-local-token-val");
+    if (localTokToggle) {
+      localTokToggle.disabled = false;
+      localTokToggle.checked = Boolean(st.localFullTokenEnabled);
+    }
+    if (localTokBox) {
+      localTokBox.style.display = st.localFullTokenEnabled ? "flex" : "none";
+    }
+    if (localTokVal) {
+      const preview = String(st.localFullTokenPreview || "");
+      const lt = String(st.localFullToken || "");
+      localTokVal.textContent = preview || (lt ? `${lt.slice(0, 10)}••••••••${lt.slice(-4)}` : "-");
+    }
+    const originsInput = document.getElementById("kp-mcp-origins-input");
+    if (originsInput && document.activeElement !== originsInput) {
+      originsInput.value = Array.isArray(st.allowedOrigins) ? st.allowedOrigins.join("\n") : "";
+    }
+    const kwsInput = document.getElementById("kp-mcp-keywords-input");
+    if (kwsInput && document.activeElement !== kwsInput) {
+      kwsInput.value = Array.isArray(st.sensitiveKeywords) ? st.sensitiveKeywords.join(", ") : "";
+    }
+    if (restEndpointsList) {
+      restEndpointsList.innerHTML = "";
+      const eps = Array.isArray(st.restEndpoints) ? st.restEndpoints : [];
+      for (const ep of eps) {
+        const chip = document.createElement("span");
+        chip.className = ep.write ? "kp-badge outline" : "kp-badge secondary";
+        chip.textContent = `${ep.method} /api/v1${ep.path}`;
+        chip.title = ep.summary || "";
+        restEndpointsList.appendChild(chip);
+      }
+    }
+    if (mcpToolsList) {
+      mcpToolsList.innerHTML = "";
+      const tools = Array.isArray(st.tools) ? st.tools : [];
+      for (const t of tools) {
+        const chip = document.createElement("span");
+        chip.className = t.source === "core" ? "kp-badge secondary" : "kp-badge outline";
+        chip.textContent = t.name;
+        chip.title = t.description || t.name;
+        mcpToolsList.appendChild(chip);
+      }
+    }
+    renderMcpAuditLogs(st.auditLogs, st.auditStats);
+    nativeToggle.disabled = false;
+    nativeToggle.checked = Boolean(st.allowNativePlugins);
+    if (nativeBadge) {
+      nativeBadge.textContent = st.allowNativePlugins
+        ? kpPluginT("mcp.nativeRunning", { count: st.runningNativeCount || 0 })
+        : "OFF";
+      nativeBadge.className = st.allowNativePlugins ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (nativeSummaryBadge) {
+      nativeSummaryBadge.textContent = kpPluginT("mcp.summaryNative", {
+        state: st.allowNativePlugins ? `ON (${st.runningNativeCount || 0})` : "OFF",
+      });
+      nativeSummaryBadge.className = st.allowNativePlugins ? "kp-pill ok" : "kp-pill muted";
+    }
+  }
+
+  async function refreshMcpAndPolicyPanel() {
+    const mcpToggle = document.getElementById("kp-mcp-enabled");
+    const restToggle = document.getElementById("kp-rest-api-enabled");
+    const mcpStatusBadge = document.getElementById("kp-mcp-status-badge");
+    const mcpSummaryBadge = document.getElementById("kp-mcp-summary-badge");
+    const restSummaryBadge = document.getElementById("kp-rest-summary-badge");
+    const nativeToggle = document.getElementById("kp-native-policy-toggle");
+    const nativeSummaryBadge = document.getElementById("kp-native-summary-badge");
     if (!mcpToggle || !nativeToggle) return;
 
     try {
@@ -2304,138 +3496,7 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const st = await res.json();
       _latestMcpStatus = st;
-      const anyExternalOn = Boolean(st.enabled) || Boolean(st.restApiEnabled);
-      mcpToggle.disabled = false;
-      mcpToggle.checked = Boolean(st.enabled);
-      if (restToggle) {
-        restToggle.disabled = false;
-        restToggle.checked = Boolean(st.restApiEnabled);
-      }
-      if (mcpStatusBadge) {
-        mcpStatusBadge.textContent = st.enabled ? `ON · ${st.endpoint}` : "OFF";
-        mcpStatusBadge.className = st.enabled ? "kp-pill ok" : "kp-pill muted";
-      }
-      if (restStatusBadge) {
-        restStatusBadge.textContent = st.restApiEnabled ? `ON · ${st.restApiBase}` : "OFF";
-        restStatusBadge.className = st.restApiEnabled ? "kp-pill ok" : "kp-pill muted";
-      }
-      if (mcpSummaryBadge) {
-        mcpSummaryBadge.textContent = st.enabled ? "MCP: ON" : "MCP: OFF";
-        mcpSummaryBadge.className = st.enabled ? "kp-pill ok" : "kp-pill muted";
-      }
-      if (restSummaryBadge) {
-        restSummaryBadge.textContent = st.restApiEnabled ? "API: ON" : "API: OFF";
-        restSummaryBadge.className = st.restApiEnabled ? "kp-pill ok" : "kp-pill muted";
-      }
-      if (mcpDetailsBox) mcpDetailsBox.style.display = anyExternalOn ? "flex" : "none";
-      if (mcpEndpointEl) mcpEndpointEl.textContent = st.endpoint || "http://127.0.0.1:18321/mcp";
-      const restBaseEl = document.getElementById("kp-mcp-rest-base");
-      if (restBaseEl) restBaseEl.textContent = st.restApiBase || "http://127.0.0.1:18321/api/v1";
-      if (mcpTokenEl) {
-        const tok = String(st.token || "");
-        mcpTokenEl.textContent = tok ? `${tok.slice(0, 6)}••••••••${tok.slice(-4)}` : "-";
-        mcpTokenEl.title = tok ? "Token configured" : "";
-      }
-      const r18ImportToggle = document.getElementById("kp-mcp-r18-import-toggle");
-      if (r18ImportToggle) {
-        r18ImportToggle.disabled = false;
-        r18ImportToggle.checked = Boolean(st.r18ImportEnabled !== false);
-      }
-      const writeToggle = document.getElementById("kp-mcp-allow-write");
-      if (writeToggle) {
-        writeToggle.disabled = false;
-        writeToggle.checked = Boolean(st.allowWrite);
-      }
-      const r18Badge = document.getElementById("kp-mcp-r18-badge");
-      const r18Toggle = document.getElementById("kp-mcp-r18-toggle");
-      const r18Hint = document.getElementById("kp-mcp-r18-hint");
-      const r18Mode = String(st.mcpR18Mode || "off");
-      if (r18Toggle) {
-        r18Toggle.disabled = false;
-        r18Toggle.checked = r18Mode === "session" || r18Mode === "persistent";
-      }
-      if (r18Badge) {
-        if (!anyExternalOn) {
-          r18Badge.textContent = "手動モード: R-18取り込み ON";
-          r18Badge.className = "kp-pill muted";
-        } else if (r18Mode === "persistent") {
-          r18Badge.textContent = "永続許可（設定保存済・ローカルLLM用）";
-          r18Badge.className = "kp-pill warn";
-        } else if (r18Mode === "session") {
-          r18Badge.textContent = "今回だけ許可（再起動でリセット）";
-          r18Badge.className = "kp-pill warn";
-        } else {
-          r18Badge.textContent = "AI/APIからR-18遮断中（安全）";
-          r18Badge.className = "kp-pill ok";
-        }
-      }
-      if (r18Hint) {
-        r18Hint.textContent =
-          r18Mode === "persistent"
-            ? "永続設定が保存されています。クラウドAIへ接続する場合は必ずOFFへ戻してください（ファイル名・PSD中身は常に非露出）。"
-            : r18Mode === "session"
-              ? "一時許可中です。アプリ再起動またはMCP/APIの再切替で自動的に安全な遮断状態へリセットされます。"
-              : "MCP/API有効時は安全のためR-18ボックスおよびR-18検知品は自動遮断され、ローカルファイル名・PSD等の中身も一切露出されません。";
-      }
-      const localTokToggle = document.getElementById("kp-mcp-local-token-toggle");
-      const localTokBox = document.getElementById("kp-mcp-local-token-box");
-      const localTokVal = document.getElementById("kp-mcp-local-token-val");
-      if (localTokToggle) {
-        localTokToggle.disabled = false;
-        localTokToggle.checked = Boolean(st.localFullTokenEnabled);
-      }
-      if (localTokBox) {
-        localTokBox.style.display = st.localFullTokenEnabled ? "flex" : "none";
-      }
-      if (localTokVal) {
-        const lt = String(st.localFullToken || "");
-        localTokVal.textContent = lt ? `${lt.slice(0, 10)}••••••••${lt.slice(-4)}` : "-";
-      }
-      const originsInput = document.getElementById("kp-mcp-origins-input");
-      if (originsInput && document.activeElement !== originsInput) {
-        originsInput.value = Array.isArray(st.allowedOrigins) ? st.allowedOrigins.join("\n") : "";
-      }
-      const kwsInput = document.getElementById("kp-mcp-keywords-input");
-      if (kwsInput && document.activeElement !== kwsInput) {
-        kwsInput.value = Array.isArray(st.sensitiveKeywords) ? st.sensitiveKeywords.join(", ") : "";
-      }
-      if (restEndpointsList) {
-        restEndpointsList.innerHTML = "";
-        const eps = Array.isArray(st.restEndpoints) ? st.restEndpoints : [];
-        for (const ep of eps) {
-          const chip = document.createElement("span");
-          chip.className = ep.write ? "kp-badge outline" : "kp-badge secondary";
-          chip.textContent = `${ep.method} /api/v1${ep.path}`;
-          chip.title = ep.summary || "";
-          restEndpointsList.appendChild(chip);
-        }
-      }
-      if (mcpToolsList) {
-        mcpToolsList.innerHTML = "";
-        const tools = Array.isArray(st.tools) ? st.tools : [];
-        for (const t of tools) {
-          const chip = document.createElement("span");
-          chip.className = t.source === "core" ? "kp-badge secondary" : "kp-badge outline";
-          chip.textContent = t.name;
-          chip.title = t.description || t.name;
-          mcpToolsList.appendChild(chip);
-        }
-      }
-      renderMcpAuditLogs(st.auditLogs, st.auditStats);
-      nativeToggle.disabled = false;
-      nativeToggle.checked = Boolean(st.allowNativePlugins);
-      if (nativeBadge) {
-        nativeBadge.textContent = st.allowNativePlugins
-          ? `ON (${st.runningNativeCount || 0} 稼働中)`
-          : "OFF";
-        nativeBadge.className = st.allowNativePlugins ? "kp-pill ok" : "kp-pill muted";
-      }
-      if (nativeSummaryBadge) {
-        nativeSummaryBadge.textContent = st.allowNativePlugins
-          ? `ネイティブ: ON (${st.runningNativeCount || 0})`
-          : "ネイティブ: OFF";
-        nativeSummaryBadge.className = st.allowNativePlugins ? "kp-pill ok" : "kp-pill muted";
-      }
+      applyMcpStatusToDom(st);
     } catch {
       mcpToggle.disabled = true;
       if (restToggle) restToggle.disabled = true;
@@ -2445,15 +3506,15 @@
         mcpStatusBadge.className = "kp-pill muted";
       }
       if (mcpSummaryBadge) {
-        mcpSummaryBadge.textContent = "MCP: OFFLINE";
+        mcpSummaryBadge.textContent = kpPluginT("mcp.summaryMcp", { state: "OFFLINE" });
         mcpSummaryBadge.className = "kp-pill muted";
       }
       if (restSummaryBadge) {
-        restSummaryBadge.textContent = "API: OFF";
+        restSummaryBadge.textContent = kpPluginT("mcp.summaryApi", { state: "OFF" });
         restSummaryBadge.className = "kp-pill muted";
       }
       if (nativeSummaryBadge) {
-        nativeSummaryBadge.textContent = "ネイティブ: OFF";
+        nativeSummaryBadge.textContent = kpPluginT("mcp.summaryNative", { state: "OFF" });
         nativeSummaryBadge.className = "kp-pill muted";
       }
     }
@@ -2773,7 +3834,7 @@
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const pack = await r.json();
       if (epoch !== bridgeEpoch || !_bridgeOnline) return;
-      if (descEl && pack.description) descEl.textContent = pack.description;
+      if (descEl) descEl.textContent = kpPluginT("plugin.bundledPackDesc");
       if (countEl) {
         countEl.textContent = extensionText("bundledCount", {
           installed: pack.installedCount || 0,
@@ -2790,6 +3851,8 @@
         return;
       }
       for (const item of items) {
+        const localName = getLocalizedPluginName(item);
+        const localDesc = getLocalizedPluginDesc(item);
         const row = document.createElement("div");
         row.style.cssText =
           "display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border,hsl(240 5.9% 90%));border-radius:8px;flex-wrap:wrap;";
@@ -2798,7 +3861,7 @@
         const head = document.createElement("div");
         head.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;font-weight:600;";
         const nameSpan = document.createElement("span");
-        nameSpan.textContent = `${item.name} v${item.version}`;
+        nameSpan.textContent = `${localName} v${item.version}`;
         head.appendChild(nameSpan);
         const stBadge = document.createElement("span");
         if (item.installed && item.updateAvailable) {
@@ -2822,7 +3885,7 @@
         const sub = document.createElement("div");
         sub.className = "kp-setting-desc";
         sub.style.marginTop = "2px";
-        sub.textContent = item.description || "";
+        sub.textContent = localDesc;
         left.appendChild(sub);
 
         const btn = document.createElement("button");
@@ -2846,7 +3909,7 @@
             });
             const idata = await ir.json();
             if (!ir.ok || !idata.ok) throw new Error(idata.error || `HTTP ${ir.status}`);
-            showKpToast(extensionText("bundledInstallDone", { name: item.name }), "ok");
+            showKpToast(extensionText("bundledInstallDone", { name: localName }), "ok");
             await refreshPluginsTab(false);
           } catch (err) {
             const rawErr = err instanceof Error ? err.message : String(err);
@@ -2889,18 +3952,18 @@
       const info = document.createElement("div");
       info.style.cssText = "font-size:12.5px;";
       const title = document.createElement("strong");
-      title.textContent = item.id;
+      title.textContent = getLocalizedPluginName(item.id);
       const meta = document.createElement("span");
       meta.className = "kp-setting-desc";
       meta.style.marginLeft = "8px";
-      meta.textContent = `${item.keyCount} 項目 (${formatStorageSize(item.sizeBytes)})` +
+      meta.textContent = `${kpPluginT("plugin.orphanedCount", { count: item.keyCount })} (${formatStorageSize(item.sizeBytes)})` +
         (Array.isArray(item.keysPreview) && item.keysPreview.length ? ` — ${item.keysPreview.join(", ")}` : "");
       info.append(title, meta);
 
       const purgeBtn = document.createElement("button");
       purgeBtn.type = "button";
       purgeBtn.className = "kp-btn sm destructive-outline";
-      purgeBtn.textContent = "残存データを完全削除";
+      purgeBtn.textContent = kpPluginT("plugin.orphanedPurgeBtn");
       purgeBtn.onclick = async () => {
         purgeBtn.disabled = true;
         try {
@@ -2911,11 +3974,11 @@
           });
           const d = await r.json();
           if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
-          showKpToast(`「${item.id}」の残存データを完全削除しました`, "ok");
+          showKpToast(kpPluginT("plugin.orphanedPurgeDone", { id: getLocalizedPluginName(item.id) }), "ok");
           await refreshPluginsTab(false);
         } catch (err) {
           purgeBtn.disabled = false;
-          showKpToast(`削除失敗: ${err instanceof Error ? err.message : String(err)}`, "error");
+          showKpToast(kpPluginT("plugin.orphanedPurgeFailed", { error: err instanceof Error ? err.message : String(err) }), "error");
         }
       };
 
@@ -3509,7 +4572,7 @@
 
     const runtimeErr = _pluginRuntimeErrors.get(p.id) || "";
     const errMsg = p.error || runtimeErr;
-    titleEl.textContent = p.name || p.id;
+    titleEl.textContent = getLocalizedPluginName(p);
     if (verEl) {
       verEl.textContent = p.version ? `v${p.version}` : "";
       verEl.style.display = p.version ? "inline-block" : "none";
@@ -3531,13 +4594,14 @@
       metaEl.appendChild(document.createTextNode(" · "));
       const warnSpan = document.createElement("span");
       warnSpan.className = "kp-badge outline medium-risk";
-      warnSpan.textContent = `注意: ${kpPluginT("plugin.provenanceLowTrust")} (${prov.reasonText})`;
+      warnSpan.textContent = `${kpPluginT("plugin.provenanceLowTrust")} (${prov.reasonText})`;
       metaEl.appendChild(warnSpan);
     }
-    if (p.description) {
+    const localDetailDesc = getLocalizedPluginDesc(p);
+    if (localDetailDesc) {
       const descDiv = document.createElement("div");
       descDiv.style.marginTop = "4px";
-      descDiv.textContent = p.description;
+      descDiv.textContent = localDetailDesc;
       metaEl.appendChild(descDiv);
     }
 
@@ -3689,7 +4753,8 @@
       item.className = "kp-sidebar-plugin-item";
       item.dataset.pluginId = p.id;
       item.draggable = true;
-      item.title = `${p.name || p.id} (${kpPluginT("plugin.dragToReorder")})`;
+      const sidebarPluginName = getLocalizedPluginName(p);
+      item.title = `${sidebarPluginName} (${kpPluginT("plugin.dragToReorder")})`;
       if (_activePlusView?.type === "plugin" && _activePlusView.pluginId === p.id) {
         item.classList.add("kp-nav-active");
       }
@@ -3721,7 +4786,7 @@
 
       const label = document.createElement("span");
       label.className = "kp-sidebar-plugin-label";
-      label.textContent = p.name || p.id;
+      label.textContent = sidebarPluginName;
       mainBtn.appendChild(label);
 
       mainBtn.addEventListener("click", (e) => {
@@ -3881,7 +4946,7 @@
               reader.onload = () => { img.src = reader.result; };
               reader.readAsDataURL(blob);
             }).catch(() => img.remove());
-          img.alt = p.name;
+          img.alt = getLocalizedPluginName(p);
           img.style.cssText = "width:36px;height:36px;border-radius:8px;object-fit:cover;flex-shrink:0;";
           left.appendChild(img);
         } else {
@@ -3897,7 +4962,7 @@
         titleRow.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
         const nameEl = document.createElement("span");
         nameEl.className = "kp-card-title";
-        nameEl.textContent = p.name || p.id;
+        nameEl.textContent = getLocalizedPluginName(p);
         titleRow.appendChild(nameEl);
         if (p.version) {
           const verEl = document.createElement("span");
@@ -3974,11 +5039,12 @@
           lowHint.textContent = `注意: ${kpPluginT("plugin.provenanceLowTrustHint", { reasons: prov.reasonText })}`;
           meta.appendChild(lowHint);
         }
-        if (p.description) {
+        const localCardDesc = getLocalizedPluginDesc(p);
+        if (localCardDesc) {
           const descEl = document.createElement("div");
           descEl.className = "kp-setting-desc";
           descEl.style.marginTop = "2px";
-          descEl.textContent = p.description;
+          descEl.textContent = localCardDesc;
           meta.appendChild(descEl);
         }
         left.appendChild(meta);
@@ -4028,10 +5094,10 @@
             }
             if (next) {
               await mountSinglePlugin(p);
-              showKpToast(kpPluginT("plugin.enabledToast", { name: p.name || p.id }), "ok");
+              showKpToast(kpPluginT("plugin.enabledToast", { name: getLocalizedPluginName(p) }), "ok");
             } else {
               unloadPlugin(p.id);
-              showKpToast(kpPluginT("plugin.disabledToast", { name: p.name || p.id }), "info");
+              showKpToast(kpPluginT("plugin.disabledToast", { name: getLocalizedPluginName(p) }), "info");
             }
             await refreshPluginsTab(false);
           } catch (err) {
@@ -4170,8 +5236,10 @@
         <circle cx="12" cy="12" r="3"></circle>
         <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
       </svg>
-      <span>${extensionText("nav")}</span>
+      <span data-kp-label="nav"></span>
     `;
+    const navLabelSpan = btn.querySelector('[data-kp-label="nav"]');
+    if (navLabelSpan) navLabelSpan.textContent = extensionText("nav");
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -4189,8 +5257,10 @@
            stroke-linejoin="round" style="flex-shrink:0;">
         <path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"></path>
       </svg>
-      <span>${kpPluginT("plugin.navLabel")}</span>
+      <span data-kp-label="pluginNav"></span>
     `;
+    const pluginNavSpan = pluginBtn.querySelector('[data-kp-label="pluginNav"]');
+    if (pluginNavSpan) pluginNavSpan.textContent = kpPluginT("plugin.navLabel");
     pluginBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -4202,9 +5272,11 @@
     pluginSection.className = "kp-sidebar-plugins-section";
     pluginSection.style.display = "none";
     pluginSection.innerHTML = `
-      <div id="kp-sidebar-plugins-heading" class="kp-sidebar-plugins-heading">${kpPluginT("plugin.sidebarHeading")}</div>
+      <div id="kp-sidebar-plugins-heading" class="kp-sidebar-plugins-heading" data-kp-label="sidebarHeading"></div>
       <div id="kp-sidebar-plugins-list" class="kp-sidebar-plugins-list"></div>
     `;
+    const sidebarHeading = pluginSection.querySelector("#kp-sidebar-plugins-heading");
+    if (sidebarHeading) sidebarHeading.textContent = kpPluginT("plugin.sidebarHeading");
 
     if (fallback) {
       anchor.appendChild(btn);
@@ -5375,24 +6447,39 @@
         <div class="kp-separator kp-header-divider"></div>
         <div id="kp-pane-settings" class="kp-pane-body" style="padding:24px 48px;overflow-y:auto;max-width:100%;flex:1;">
           <div class="kp-settings-stack">
-            <div id="kp-status-msg" class="kp-setting-desc" style="margin-top:0;">${extensionText("checking")}</div>
-            <div class="kp-setting-row">
-              <div>
-                <div class="kp-setting-title"><span data-kp-label="bridge"></span> <span id="kp-st-bridge" class="kp-pill muted">${extensionText("pending")}</span></div>
-                <div class="kp-setting-desc"><span data-kp-label="bridgeHelp"></span></div>
+            <div id="kp-status-msg" class="kp-setting-desc" style="margin-top:0;"></div>
+            <div class="kp-setting-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                <div style="flex:1;min-width:220px;">
+                  <div class="kp-setting-title"><span data-kp-label="bridge"></span> <span id="kp-st-bridge" class="kp-pill muted"></span></div>
+                  <div class="kp-setting-desc"><span data-kp-label="bridgeHelp"></span></div>
+                </div>
+                <button class="kp-btn" id="kp-open-dash-shortcut"><span data-kp-label="openDashboard"></span></button>
               </div>
-              <button class="kp-btn" id="kp-open-dash-shortcut"><span data-kp-label="openDashboard"></span></button>
+              <div id="kp-bridge-port-box" style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--border,rgba(128,128,128,0.2));">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <label for="kp-bridge-port-input" class="kp-setting-desc" style="margin:0;font-weight:600;"><span data-kp-label="bridgePortLabel"></span></label>
+                  <input id="kp-bridge-port-input" type="number" min="1024" max="65535" step="1" style="width:96px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 85%));background:var(--background,#fff);color:inherit;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;" />
+                  <button type="button" class="kp-btn sm primary" id="kp-bridge-port-apply"><span data-kp-label="bridgePortApply"></span></button>
+                  <button type="button" class="kp-btn sm" id="kp-bridge-port-reset"><span data-kp-label="bridgePortReset"></span></button>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span id="kp-bridge-port-feedback" class="kp-setting-desc" style="margin:0;display:none;"></span>
+                  <button type="button" class="kp-btn sm" id="kp-bridge-port-suggest" style="display:none;"></button>
+                </div>
+                <div id="kp-bridge-port-ext-hint" class="kp-setting-desc" style="margin:0;display:none;color:var(--muted-foreground,#64748b);"></div>
+              </div>
             </div>
             <div id="kp-browser-ext-card" class="kp-card" style="margin:6px 0;padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
               <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
                 <div style="flex:1;min-width:220px;">
-                  <div class="kp-setting-title" style="margin:0;"><span data-kp-label="browserExtTitle"></span> <span id="kp-st-browser-ext" class="kp-pill muted">${extensionText("pending")}</span></div>
+                  <div class="kp-setting-title" style="margin:0;"><span data-kp-label="browserExtTitle"></span> <span id="kp-st-browser-ext" class="kp-pill muted"></span></div>
                   <div class="kp-setting-desc" style="margin-top:2px;"><span data-kp-label="browserExtDesc"></span></div>
                 </div>
               </div>
               <div style="display:flex;flex-direction:column;gap:4px;">
                 <div class="kp-setting-desc" style="margin:0;font-weight:600;"><span data-kp-label="browserExtPathLabel"></span></div>
-                <div id="kp-ext-dir-path" style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;padding:7px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--muted,rgba(0,0,0,0.03));word-break:break-all;user-select:all;">${extensionText("browserExtPathLoading")}</div>
+                <div id="kp-ext-dir-path" style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;padding:7px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--muted,rgba(0,0,0,0.03));word-break:break-all;user-select:all;"></div>
                 <div id="kp-ext-manifest-warn" style="display:none;color:#e11d48;font-size:12px;"></div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -5446,7 +6533,7 @@
             <div class="kp-separator"></div>
             <div class="kp-setting-row">
               <div>
-                <div class="kp-setting-title"><span data-kp-label="customTheme"></span> <span id="kp-st-theme" class="kp-pill muted">${extensionText("unset")}</span></div>
+                <div class="kp-setting-title"><span data-kp-label="customTheme"></span> <span id="kp-st-theme" class="kp-pill muted"></span></div>
                 <div class="kp-setting-desc"><span data-kp-label="themeHelp"></span></div>
               </div>
               <label class="kp-switch"><input type="checkbox" id="kp-tg-theme" /><span class="kp-slider"></span></label>
@@ -5536,14 +6623,63 @@
                 <button type="button" class="kp-btn sm primary" id="kp-app-shortcuts-save">ショートカットを保存</button>
               </div>
             </div>
+            <div id="kp-ext-settings-io-card" class="kp-setting-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+              <div>
+                <div class="kp-setting-title"><span data-kp-label="extSettingsIoTitle"></span></div>
+                <div class="kp-setting-desc"><span data-kp-label="extSettingsIoDesc"></span></div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="kp-btn sm secondary" id="kp-ext-io-export"><span data-kp-label="extSettingsIoExport"></span></button>
+                <button type="button" class="kp-btn sm secondary" id="kp-ext-io-import"><span data-kp-label="extSettingsIoImport"></span></button>
+                <input type="file" id="kp-ext-io-file" accept=".json,application/json" style="display:none;" />
+              </div>
+              <div id="kp-ext-io-preview" style="display:none;border:1px solid var(--kp-border, rgba(148,163,184,0.35));border-radius:8px;padding:10px 12px;background:rgba(148,163,184,0.08);">
+                <div id="kp-ext-io-preview-head" style="font-size:12px;font-weight:600;margin-bottom:8px;"></div>
+                <div style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
+                  <label id="kp-ext-io-row-ui" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                    <input type="checkbox" id="kp-ext-io-chk-ui" checked />
+                    <span id="kp-ext-io-lbl-ui"></span>
+                  </label>
+                  <label id="kp-ext-io-row-bridge" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                    <input type="checkbox" id="kp-ext-io-chk-bridge" checked />
+                    <span id="kp-ext-io-lbl-bridge"></span>
+                  </label>
+                  <label id="kp-ext-io-row-port" style="display:none;align-items:center;gap:6px;cursor:pointer;">
+                    <input type="checkbox" id="kp-ext-io-chk-port" />
+                    <span id="kp-ext-io-lbl-port"></span>
+                  </label>
+                </div>
+                <div id="kp-ext-io-preview-details" style="margin-top:8px;font-size:11px;color:var(--muted, #64748b);white-space:pre-line;"></div>
+                <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+                  <button type="button" class="kp-btn sm" id="kp-ext-io-cancel"><span data-kp-label="extSettingsIoCancel"></span></button>
+                  <button type="button" class="kp-btn sm primary" id="kp-ext-io-apply"><span data-kp-label="extSettingsIoApply"></span></button>
+                </div>
+              </div>
+              <div id="kp-ext-io-status" class="kp-setting-desc" style="display:none;margin:0;"></div>
+            </div>
+            <div id="kp-plus-updater-card" class="kp-setting-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+                <div style="flex:1;min-width:220px;">
+                  <div class="kp-setting-title"><span data-kp-label="plusUpdaterTitle"></span></div>
+                  <div class="kp-setting-desc"><span data-kp-label="plusUpdaterDesc"></span></div>
+                </div>
+                <select id="kp-plus-updater-mode" class="kp-select" style="width:auto;min-width:190px;" aria-label="KonoAsset+Plus Auto-Update">
+                  <option value="Stable" data-kp-label="plusUpdaterChannelStable"></option>
+                  <option value="PreRelease" data-kp-label="plusUpdaterChannelPreRelease"></option>
+                  <option value="Disabled" data-kp-label="plusUpdaterChannelDisabled"></option>
+                </select>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="kp-btn sm secondary" id="kp-plus-updater-check"><span data-kp-label="plusUpdaterCheckNow"></span></button>
+                <span id="kp-plus-updater-status" class="kp-setting-desc" style="display:none;margin:0;"></span>
+              </div>
+            </div>
           </div>
         </div>
         <div id="kp-pane-theme" class="kp-pane-body" style="padding:24px 48px;overflow-y:auto;max-width:760px;display:none;flex:1;">
           <div style="margin-bottom:18px;">
             <label class="kp-label"><span data-kp-label="preset"></span></label>
-            <select id="kp-preset" class="kp-select">
-              ${Object.entries(PRESETS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join("")}
-            </select>
+            <select id="kp-preset" class="kp-select"></select>
           </div>
           <div style="margin-bottom:18px;">
             <label class="kp-label"><span data-kp-label="background"></span></label>
@@ -5595,6 +6731,23 @@
       </div>
     `;
     document.body.appendChild(modalEl);
+    const initialBridgePort = getBridgePort();
+    modalEl.querySelector("#kp-status-msg").textContent = extensionText("checking");
+    modalEl.querySelector("#kp-st-bridge").textContent = extensionText("pending");
+    modalEl.querySelector("#kp-bridge-port-input").value = String(initialBridgePort);
+    const extHintEl = modalEl.querySelector("#kp-bridge-port-ext-hint");
+    extHintEl.style.display = initialBridgePort !== DEFAULT_BRIDGE_PORT ? "block" : "none";
+    extHintEl.textContent = extensionText("bridgePortExtSyncHint", { port: initialBridgePort });
+    modalEl.querySelector("#kp-st-browser-ext").textContent = extensionText("pending");
+    modalEl.querySelector("#kp-ext-dir-path").textContent = extensionText("browserExtPathLoading");
+    modalEl.querySelector("#kp-st-theme").textContent = extensionText("unset");
+    const presetSelectEl = modalEl.querySelector("#kp-preset");
+    for (const k of Object.keys(PRESETS)) {
+      const opt = document.createElement("option");
+      opt.value = k;
+      opt.textContent = presetLabel(k);
+      presetSelectEl.appendChild(opt);
+    }
 
     pluginsModal = document.createElement("div");
     pluginsModal.className = "kp-overlay";
@@ -5603,8 +6756,8 @@
       <div class="kp-drawer" role="dialog" aria-modal="true" aria-labelledby="kp-plugins-title">
         <div class="kp-header">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span id="kp-plugins-title" class="kp-page-title">${kpPluginT("plugin.tabTitle")}</span>
-            <span id="kp-plugins-count" class="kp-badge secondary">${kpPluginT("plugin.enabledCount", { count: 0 })}</span>
+            <span id="kp-plugins-title" class="kp-page-title" data-kp-plugin-i18n="plugin.tabTitle"></span>
+            <span id="kp-plugins-count" class="kp-badge secondary"></span>
           </div>
           <button type="button" class="kp-btn sm kp-modal-only-close" id="kp-plugins-close"><span data-kp-label="close"></span></button>
         </div>
@@ -5612,11 +6765,11 @@
         <div id="kp-pane-plugins" class="kp-pane-body" style="padding:24px 48px;overflow-y:auto;max-width:100%;flex:1;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button class="kp-btn primary" id="kp-plugins-install-zip" type="button">${kpPluginT("plugin.installZip")}</button>
-              <button class="kp-btn secondary" id="kp-plugins-install-folder" type="button">${kpPluginT("plugin.installFolder")}</button>
-              <button class="kp-btn" id="kp-plugins-rescan" type="button">${kpPluginT("plugin.rescan")}</button>
-              <button class="kp-btn" id="kp-plugins-open-folder" type="button">${kpPluginT("plugin.openFolder")}</button>
-              <button class="kp-btn" id="kp-plugins-copy-ai-guide" type="button">${kpPluginT("plugin.copyAiGuide")}</button>
+              <button class="kp-btn primary" id="kp-plugins-install-zip" type="button" data-kp-plugin-i18n="plugin.installZip"></button>
+              <button class="kp-btn secondary" id="kp-plugins-install-folder" type="button" data-kp-plugin-i18n="plugin.installFolder"></button>
+              <button class="kp-btn" id="kp-plugins-rescan" type="button" data-kp-plugin-i18n="plugin.rescan"></button>
+              <button class="kp-btn" id="kp-plugins-open-folder" type="button" data-kp-plugin-i18n="plugin.openFolder"></button>
+              <button class="kp-btn" id="kp-plugins-copy-ai-guide" type="button" data-kp-plugin-i18n="plugin.copyAiGuide"></button>
               <input id="kp-plugins-zip-input" type="file" accept=".zip" style="display:none;" />
               <input id="kp-plugins-folder-input" type="file" webkitdirectory multiple style="display:none;" />
             </div>
@@ -5625,15 +6778,15 @@
           <div id="kp-plugins-dir" class="kp-setting-desc" style="margin-top:0;margin-bottom:14px;word-break:break-all;font-size:12.5px;"></div>
           <div id="kp-plugins-list"></div>
           <div id="kp-orphaned-storage-card" class="kp-card" style="display:none;flex-direction:column;gap:8px;margin-top:16px;">
-            <div class="kp-card-title">${kpPluginT("plugin.orphanedTitle")}</div>
-            <div class="kp-setting-desc" style="margin-top:0;">本体を削除しても保持されている登録数値・メモ・設定データです。再導入すると自動で引き継がれ、不要ならここから完全削除できます。</div>
+            <div class="kp-card-title" data-kp-plugin-i18n="plugin.orphanedTitle"></div>
+            <div class="kp-setting-desc" style="margin-top:0;" data-kp-plugin-i18n="plugin.orphanedDesc"></div>
             <div id="kp-orphaned-storage-list" style="display:flex;flex-direction:column;gap:8px;"></div>
           </div>
           <details id="kp-bundled-pack-section" class="kp-collapsible-section">
             <summary class="kp-collapsible-summary">
               <span class="kp-collapsible-summary-left">
                 <span class="kp-collapsible-chevron" aria-hidden="true">▸</span>
-                <span>${kpPluginT("plugin.bundledTitle")}</span>
+                <span data-kp-plugin-i18n="plugin.bundledTitle"></span>
                 <span id="kp-bundled-pack-count" class="kp-badge secondary">-</span>
               </span>
             </summary>
@@ -5641,9 +6794,9 @@
               <div id="kp-bundled-pack-card" class="kp-card" style="margin-bottom:0;">
                 <div class="kp-card-top" style="align-items:center;">
                   <div>
-                    <div id="kp-bundled-pack-desc" class="kp-setting-desc" style="margin-top:0;">本家アップデート互換性を守るため、便利機能を独立した公式プラグインとして同梱しています。</div>
+                    <div id="kp-bundled-pack-desc" class="kp-setting-desc" style="margin-top:0;" data-kp-plugin-i18n="plugin.bundledPackDesc"></div>
                   </div>
-                  <button type="button" class="kp-btn sm primary" id="kp-bundled-install-all">${kpPluginT("plugin.bundledInstallAll")}</button>
+                  <button type="button" class="kp-btn sm primary" id="kp-bundled-install-all" data-kp-plugin-i18n="plugin.bundledInstallAll"></button>
                 </div>
                 <div id="kp-bundled-pack-list" style="display:flex;flex-direction:column;gap:8px;margin-top:4px;"></div>
               </div>
@@ -5653,10 +6806,10 @@
             <summary class="kp-collapsible-summary">
               <span class="kp-collapsible-summary-left">
                 <span class="kp-collapsible-chevron" aria-hidden="true">▸</span>
-                <span>MCP サーバー・外部 REST API・ネイティブプラグイン設定</span>
-                <span id="kp-mcp-summary-badge" class="kp-pill muted">MCP: OFF</span>
-                <span id="kp-rest-summary-badge" class="kp-pill muted">API: OFF</span>
-                <span id="kp-native-summary-badge" class="kp-pill muted">ネイティブ: OFF</span>
+                <span data-kp-plugin-i18n="mcp.sectionSummary"></span>
+                <span id="kp-mcp-summary-badge" class="kp-pill muted"></span>
+                <span id="kp-rest-summary-badge" class="kp-pill muted"></span>
+                <span id="kp-native-summary-badge" class="kp-pill muted"></span>
               </span>
             </summary>
             <div class="kp-collapsible-body">
@@ -5664,115 +6817,113 @@
                 <div class="kp-card-top" style="align-items:center;">
                   <div>
                     <div class="kp-card-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <span>${kpPluginT("plugin.mcpTitle")}</span>
+                      <span data-kp-plugin-i18n="plugin.mcpTitle"></span>
                       <span id="kp-mcp-status-badge" class="kp-pill muted">OFF</span>
                     </div>
-                    <div class="kp-setting-desc" style="margin-top:2px;">${kpPluginT("plugin.mcpDesc")}</div>
+                    <div class="kp-setting-desc" style="margin-top:2px;" data-kp-plugin-i18n="plugin.mcpDesc"></div>
                   </div>
                   <label class="kp-switch"><input type="checkbox" id="kp-mcp-enabled" /><span class="kp-slider"></span></label>
                 </div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:8px;border-top:1px dashed var(--border,hsl(240 5.9% 90%));">
                   <div>
                     <div style="font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <span>外部 REST API（/api/v1/*）</span>
+                      <span data-kp-plugin-i18n="mcp.restTitle"></span>
                       <span id="kp-rest-status-badge" class="kp-pill muted">OFF</span>
                     </div>
-                    <div class="kp-setting-desc" style="margin:2px 0 0;font-size:11.5px;">自作ツール・スクリプト・外部連携用のローカル限定 HTTP API を個別制御します（Bearer 認証必須）。</div>
+                    <div class="kp-setting-desc" style="margin:2px 0 0;font-size:11.5px;" data-kp-plugin-i18n="mcp.restDesc"></div>
                   </div>
                   <label class="kp-switch"><input type="checkbox" id="kp-rest-api-enabled" /><span class="kp-slider"></span></label>
                 </div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:8px;border-top:1px dashed var(--border,hsl(240 5.9% 90%));">
                   <div>
-                    <div style="font-size:12px;font-weight:600;">手動モード時の R-18 自動取り込み（既定 ON）</div>
-                    <div class="kp-setting-desc" style="margin:2px 0 0;font-size:11.5px;">MCP/API を接続していない通常の個人利用で R-18 アセットを取り込めるようにします（R-18 ボックスへ隔離管理）。</div>
+                    <div style="font-size:12px;font-weight:600;" data-kp-plugin-i18n="mcp.r18ManualTitle"></div>
+                    <div class="kp-setting-desc" style="margin:2px 0 0;font-size:11.5px;" data-kp-plugin-i18n="mcp.r18ManualDesc"></div>
                   </div>
                   <label class="kp-switch"><input type="checkbox" id="kp-mcp-r18-import-toggle" checked /><span class="kp-slider"></span></label>
                 </div>
                 <div id="kp-mcp-details" style="display:none;flex-direction:column;gap:10px;padding-top:10px;border-top:1px solid var(--border,hsl(240 5.9% 90%));">
                   <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:12.5px;">
-                    <span>MCP: <code id="kp-mcp-endpoint">http://127.0.0.1:18321/mcp</code></span>
-                    <span>REST API: <code id="kp-mcp-rest-base">http://127.0.0.1:18321/api/v1</code></span>
+                    <span>MCP: <code id="kp-mcp-endpoint"></code></span>
+                    <span>REST API: <code id="kp-mcp-rest-base"></code></span>
                     <span>Bearer: <code id="kp-mcp-token">-</code></span>
                   </div>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-token">トークンコピー</button>
-                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-http">HTTP JSONコピー</button>
-                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-stdio">stdio JSONコピー</button>
-                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-rest">REST curlコピー</button>
-                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-openapi">OpenAPI JSONコピー</button>
-                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-ai-prompt">AI連携プロンプトコピー</button>
-                    <button type="button" class="kp-btn sm primary" id="kp-mcp-test-api">API疎通テスト</button>
-                    <button type="button" class="kp-btn sm" id="kp-mcp-rotate-token">トークン再発行</button>
-                    <button type="button" class="kp-btn sm" id="kp-mcp-kill-switch" style="border-color:#e11d48;color:#e11d48;">緊急全停止</button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-token" data-kp-plugin-i18n="mcp.copyTokenBtn"></button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-http" data-kp-plugin-i18n="mcp.copyHttpJsonBtn"></button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-stdio" data-kp-plugin-i18n="mcp.copyStdioJsonBtn"></button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-rest" data-kp-plugin-i18n="mcp.copyRestCurlBtn"></button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-openapi" data-kp-plugin-i18n="mcp.copyOpenApiBtn"></button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-ai-prompt" data-kp-plugin-i18n="mcp.copyAiPromptBtn"></button>
+                    <button type="button" class="kp-btn sm primary" id="kp-mcp-test-api" data-kp-plugin-i18n="mcp.testApiBtn"></button>
+                    <button type="button" class="kp-btn sm" id="kp-mcp-rotate-token" data-kp-plugin-i18n="mcp.rotateTokenBtn"></button>
+                    <button type="button" class="kp-btn sm" id="kp-mcp-kill-switch" style="border-color:#e11d48;color:#e11d48;" data-kp-plugin-i18n="mcp.killSwitchBtn"></button>
                   </div>
                   <div id="kp-mcp-test-result" style="display:none;font-size:11.5px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--muted,rgba(0,0,0,0.03));"></div>
                   <div style="padding:10px 12px;border-radius:8px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--muted,rgba(0,0,0,0.03));display:flex;flex-direction:column;gap:8px;">
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                        <strong style="font-size:12.5px;">AI/API への R-18 アクセス許可</strong>
-                        <span id="kp-mcp-r18-badge" class="kp-pill ok">AI/APIからR-18遮断中（安全）</span>
+                        <strong style="font-size:12.5px;" data-kp-plugin-i18n="mcp.r18AccessTitle"></strong>
+                        <span id="kp-mcp-r18-badge" class="kp-pill ok"></span>
                       </div>
                       <label class="kp-switch"><input type="checkbox" id="kp-mcp-r18-toggle" /><span class="kp-slider"></span></label>
                     </div>
-                    <div id="kp-mcp-r18-hint" class="kp-setting-desc" style="margin:0;font-size:11.5px;line-height:1.5;">
-                      MCP/API有効時は安全のためR-18ボックスおよびR-18検知品は自動遮断され、ローカルファイル名・PSD等の中身も一切露出されません。
-                    </div>
+                    <div id="kp-mcp-r18-hint" class="kp-setting-desc" style="margin:0;font-size:11.5px;line-height:1.5;"></div>
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px dashed var(--border,hsl(240 5.9% 90%));">
                       <div>
-                        <div style="font-size:12px;font-weight:600;">ローカル完結ダウンロード自動登録を許可（書き込み）</div>
-                        <div class="kp-setting-desc" style="margin:0;font-size:11.5px;">AIにファイル名やWeb検索をさせず、ローカル側だけでDL履歴から登録します（Safe時はR-18を自動保留）。</div>
+                        <div style="font-size:12px;font-weight:600;" data-kp-plugin-i18n="mcp.allowWriteTitle"></div>
+                        <div class="kp-setting-desc" style="margin:0;font-size:11.5px;" data-kp-plugin-i18n="mcp.allowWriteDesc"></div>
                       </div>
                       <label class="kp-switch"><input type="checkbox" id="kp-mcp-allow-write" /><span class="kp-slider"></span></label>
                     </div>
                     <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px dashed var(--border,hsl(240 5.9% 90%));">
                       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
                         <div>
-                          <div style="font-size:12px;font-weight:600;">ローカルLLM専用 フルアクセス・トークン（2トークン分離）</div>
-                          <div class="kp-setting-desc" style="margin:0;font-size:11.5px;">通常トークン（クラウドAI用）をR-18遮断のまま保ちつつ、ローカルLLM（Ollama/LM Studio等）だけR-18を許可します。</div>
+                          <div style="font-size:12px;font-weight:600;" data-kp-plugin-i18n="mcp.localTokenTitle"></div>
+                          <div class="kp-setting-desc" style="margin:0;font-size:11.5px;" data-kp-plugin-i18n="mcp.localTokenDesc"></div>
                         </div>
                         <label class="kp-switch"><input type="checkbox" id="kp-mcp-local-token-toggle" /><span class="kp-slider"></span></label>
                       </div>
                       <div id="kp-mcp-local-token-box" style="display:none;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;">
                         <span>Local Full Bearer: <code id="kp-mcp-local-token-val">-</code></span>
-                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-local-token">トークンコピー</button>
-                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-local-http">ローカルLLM用JSONコピー</button>
-                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-local-rest">ローカルcurlコピー</button>
-                        <button type="button" class="kp-btn sm" id="kp-mcp-rotate-local-token">再発行</button>
+                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-local-token" data-kp-plugin-i18n="mcp.localTokenCopyBtn"></button>
+                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-local-http" data-kp-plugin-i18n="mcp.localTokenCopyHttpBtn"></button>
+                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-copy-local-rest" data-kp-plugin-i18n="mcp.localTokenCopyRestBtn"></button>
+                        <button type="button" class="kp-btn sm" id="kp-mcp-rotate-local-token" data-kp-plugin-i18n="mcp.localTokenRotateBtn"></button>
                       </div>
                     </div>
                     <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px dashed var(--border,hsl(240 5.9% 90%));">
-                      <div style="font-size:12px;font-weight:600;">R-18 自動検知キーワード（カンマ区切り）</div>
+                      <div style="font-size:12px;font-weight:600;" data-kp-plugin-i18n="mcp.r18KeywordsTitle"></div>
                       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                        <input id="kp-mcp-keywords-input" class="kp-input" style="flex:1;min-width:200px;padding:5px 8px;font-size:12px;" placeholder="r-18, r18, 18禁, nsfw, 成人向け..." />
-                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-keywords-save">キーワード保存</button>
+                        <input id="kp-mcp-keywords-input" class="kp-input" style="flex:1;min-width:200px;padding:5px 8px;font-size:12px;" placeholder="r-18, r18, 18禁, nsfw..." />
+                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-keywords-save" data-kp-plugin-i18n="mcp.r18KeywordsSaveBtn"></button>
                       </div>
                     </div>
                   </div>
                   <div style="padding:10px 12px;border-radius:8px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--muted,rgba(0,0,0,0.02));display:flex;flex-direction:column;gap:6px;">
-                    <div style="font-size:12px;font-weight:600;">外部 Web ツール許可オリジン（CORS allowed_origins・1行1件）</div>
-                    <div class="kp-setting-desc" style="margin:0;font-size:11.5px;">ブラウザ上の自作ツール等から REST API を呼ぶ場合のみ追加してください（例: <code>http://localhost:3000</code>）。</div>
+                    <div style="font-size:12px;font-weight:600;" data-kp-plugin-i18n="mcp.originsTitle"></div>
+                    <div class="kp-setting-desc" style="margin:0;font-size:11.5px;" data-kp-plugin-i18n="mcp.originsDesc"></div>
                     <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;">
                       <textarea id="kp-mcp-origins-input" class="kp-textarea" rows="2" style="flex:1;min-width:220px;font-family:monospace;font-size:11.5px;padding:6px 8px;" placeholder="http://localhost:3000"></textarea>
-                      <button type="button" class="kp-btn sm secondary" id="kp-mcp-origins-save">オリジン保存</button>
+                      <button type="button" class="kp-btn sm secondary" id="kp-mcp-origins-save" data-kp-plugin-i18n="mcp.originsSaveBtn"></button>
                     </div>
                   </div>
                   <div style="display:flex;flex-direction:column;gap:6px;">
-                    <div class="kp-setting-desc" style="margin-top:0;font-size:12px;">公開中の REST API エンドポイント:</div>
+                    <div class="kp-setting-desc" style="margin-top:0;font-size:12px;" data-kp-plugin-i18n="mcp.restEndpointsTitle"></div>
                     <div id="kp-mcp-rest-endpoints" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
                   </div>
                   <div style="display:flex;flex-direction:column;gap:6px;">
-                    <div class="kp-setting-desc" style="margin-top:0;font-size:12px;">公開中の MCP ツール:</div>
+                    <div class="kp-setting-desc" style="margin-top:0;font-size:12px;" data-kp-plugin-i18n="mcp.toolsTitle"></div>
                     <div id="kp-mcp-tools-list" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
                   </div>
                   <div style="padding:10px 12px;border-radius:8px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--muted,rgba(0,0,0,0.02));display:flex;flex-direction:column;gap:6px;">
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                       <div>
-                        <strong style="font-size:12px;">外部 MCP / API アクセス監査ログ</strong>
-                        <span id="kp-mcp-audit-summary" class="kp-setting-desc" style="margin-left:8px;font-size:11.5px;">直近 0 件</span>
+                        <strong style="font-size:12px;" data-kp-plugin-i18n="mcp.auditTitle"></strong>
+                        <span id="kp-mcp-audit-summary" class="kp-setting-desc" style="margin-left:8px;font-size:11.5px;"></span>
                       </div>
                       <div style="display:flex;gap:6px;">
-                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-audit-refresh">更新</button>
-                        <button type="button" class="kp-btn sm" id="kp-mcp-audit-clear">クリア</button>
+                        <button type="button" class="kp-btn sm secondary" id="kp-mcp-audit-refresh" data-kp-plugin-i18n="mcp.auditRefreshBtn"></button>
+                        <button type="button" class="kp-btn sm" id="kp-mcp-audit-clear" data-kp-plugin-i18n="mcp.auditClearBtn"></button>
                       </div>
                     </div>
                     <div id="kp-mcp-audit-list" style="display:flex;flex-direction:column;gap:4px;max-height:170px;overflow-y:auto;"></div>
@@ -5783,10 +6934,10 @@
                 <div class="kp-card-top" style="align-items:center;">
                   <div>
                     <div class="kp-card-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <span>${kpPluginT("plugin.nativePolicyTitle")}</span>
+                      <span data-kp-plugin-i18n="plugin.nativePolicyTitle"></span>
                       <span id="kp-native-policy-badge" class="kp-pill muted">OFF</span>
                     </div>
-                    <div class="kp-setting-desc" style="margin-top:2px;">${kpPluginT("plugin.nativePolicyDesc")}</div>
+                    <div class="kp-setting-desc" style="margin-top:2px;" data-kp-plugin-i18n="plugin.nativePolicyDesc"></div>
                   </div>
                   <label class="kp-switch"><input type="checkbox" id="kp-native-policy-toggle" /><span class="kp-slider"></span></label>
                 </div>
@@ -5797,6 +6948,18 @@
       </div>
     `;
     document.body.appendChild(pluginsModal);
+    pluginsModal.querySelectorAll("[data-kp-plugin-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-kp-plugin-i18n");
+      if (key) el.textContent = kpPluginT(key);
+    });
+    pluginsModal.querySelector("#kp-mcp-summary-badge").textContent = kpPluginT("mcp.summaryMcp", { state: "OFF" });
+    pluginsModal.querySelector("#kp-rest-summary-badge").textContent = kpPluginT("mcp.summaryApi", { state: "OFF" });
+    pluginsModal.querySelector("#kp-native-summary-badge").textContent = kpPluginT("mcp.summaryNative", { state: "OFF" });
+    pluginsModal.querySelector("#kp-mcp-endpoint").textContent = `${getBridgeUrl()}/mcp`;
+    pluginsModal.querySelector("#kp-mcp-rest-base").textContent = `${getBridgeUrl()}/api/v1`;
+    pluginsModal.querySelector("#kp-mcp-r18-badge").textContent = kpPluginT("mcp.r18BadgeSafe");
+    pluginsModal.querySelector("#kp-mcp-r18-hint").textContent = kpPluginT("mcp.r18HintSafe");
+    pluginsModal.querySelector("#kp-mcp-audit-summary").textContent = kpPluginT("mcp.auditSummary", { count: 0, blocked: 0 });
     document.getElementById("kp-plugins-close").onclick = closePlusViews;
 
     pluginDetailModal = document.createElement("div");
@@ -5806,7 +6969,7 @@
       <div class="kp-drawer" role="region" aria-labelledby="kp-plugin-detail-title">
         <div class="kp-header">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
-            <button type="button" class="kp-btn ghost sm" id="kp-plugin-detail-back">← ${kpPluginT("plugin.backToList")}</button>
+            <button type="button" class="kp-btn ghost sm" id="kp-plugin-detail-back">← <span data-kp-plugin-i18n="plugin.backToList"></span></button>
             <span id="kp-plugin-detail-title" class="kp-page-title"></span>
             <span id="kp-plugin-detail-version" class="kp-badge secondary" style="display:none;"></span>
           </div>
@@ -5958,7 +7121,7 @@
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(next ? "MCP サーバーを有効にしました" : "MCP サーバーを停止しました", next ? "ok" : "info");
+        showKpToast(kpPluginT(next ? "mcp.enabledToast" : "mcp.disabledToast"), next ? "ok" : "info");
       } catch (err) {
         e.target.checked = !next;
         showKpToast(String(err), "error");
@@ -5967,35 +7130,70 @@
         await refreshMcpAndPolicyPanel();
       }
     });
-    document.getElementById("kp-mcp-copy-http")?.addEventListener("click", () => {
+    const REDACTED_TOKEN_PLACEHOLDER = "<REVEAL_OR_ROTATE_TOKEN>";
+    async function revealMcpToken(kind) {
+      const path = kind === "local_full" ? "/api/mcp/local-token/reveal" : "/api/mcp/token/reveal";
+      const res = await _bridgeFetch(`${BRIDGE_URL}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const d = await res.json();
+      if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+      const tok = kind === "local_full" ? String(d.localFullToken || "") : String(d.token || "");
+      if (!tok) throw new Error("Token is not available");
+      return tok;
+    }
+    function materializeSnippetText(raw, token) {
+      return String(raw).split(REDACTED_TOKEN_PLACEHOLDER).join(token);
+    }
+    document.getElementById("kp-mcp-copy-http")?.addEventListener("click", async () => {
       const snip = _latestMcpStatus?.clientSnippets?.streamableHttp;
       if (!snip) return;
-      copyTextWithToast(JSON.stringify(snip, null, 2), "Streamable HTTP 設定JSONをコピーしました");
+      try {
+        const tok = await revealMcpToken("read_only");
+        copyTextWithToast(materializeSnippetText(JSON.stringify(snip, null, 2), tok), kpPluginT("mcp.copiedHttpToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
     });
-    document.getElementById("kp-mcp-copy-stdio")?.addEventListener("click", () => {
+    document.getElementById("kp-mcp-copy-stdio")?.addEventListener("click", async () => {
       const snip = _latestMcpStatus?.clientSnippets?.stdioBridge;
       if (!snip) return;
-      copyTextWithToast(JSON.stringify(snip, null, 2), "stdio ブリッジ設定JSONをコピーしました");
+      try {
+        const tok = await revealMcpToken("read_only");
+        copyTextWithToast(materializeSnippetText(JSON.stringify(snip, null, 2), tok), kpPluginT("mcp.copiedStdioToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
     });
-    document.getElementById("kp-mcp-copy-rest")?.addEventListener("click", () => {
+    document.getElementById("kp-mcp-copy-rest")?.addEventListener("click", async () => {
       const curl = _latestMcpStatus?.clientSnippets?.restCurl;
       if (!curl) return;
-      copyTextWithToast(curl, "REST API curl コマンドをコピーしました");
+      try {
+        const tok = await revealMcpToken("read_only");
+        copyTextWithToast(materializeSnippetText(curl, tok), kpPluginT("mcp.copiedRestToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
     });
-    document.getElementById("kp-mcp-copy-token")?.addEventListener("click", () => {
-      const tok = _latestMcpStatus?.token;
-      if (!tok) return;
-      copyTextWithToast(tok, "Bearer トークンをコピーしました");
+    document.getElementById("kp-mcp-copy-token")?.addEventListener("click", async () => {
+      try {
+        const tok = await revealMcpToken("read_only");
+        copyTextWithToast(tok, kpPluginT("mcp.copiedTokenToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
     });
     document.getElementById("kp-mcp-copy-openapi")?.addEventListener("click", () => {
       const spec = _latestMcpStatus?.clientSnippets?.openapiSpec;
       if (!spec) return;
-      copyTextWithToast(JSON.stringify(spec, null, 2), "OpenAPI 3.1 仕様JSONをコピーしました");
+      copyTextWithToast(JSON.stringify(spec, null, 2), kpPluginT("mcp.copiedOpenApiToast"));
     });
     document.getElementById("kp-mcp-copy-ai-prompt")?.addEventListener("click", () => {
       const prompt = _latestMcpStatus?.clientSnippets?.aiPrompt;
       if (!prompt) return;
-      copyTextWithToast(prompt, "AI 連携開発プロンプトをコピーしました");
+      copyTextWithToast(prompt, kpPluginT("mcp.copiedAiPromptToast"));
     });
     document.getElementById("kp-rest-api-enabled")?.addEventListener("change", async (e) => {
       const next = e.target.checked;
@@ -6008,7 +7206,7 @@
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(next ? "外部 REST API (/api/v1) を有効にしました" : "外部 REST API (/api/v1) を停止しました", next ? "ok" : "info");
+        showKpToast(kpPluginT(next ? "mcp.restEnabledToast" : "mcp.restDisabledToast"), next ? "ok" : "info");
       } catch (err) {
         e.target.checked = !next;
         showKpToast(String(err), "error");
@@ -6028,7 +7226,7 @@
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(next ? "手動モードの R-18 取り込みを ON にしました" : "手動モードの R-18 取り込みを OFF にしました", "info");
+        showKpToast(kpPluginT(next ? "mcp.r18ImportOnToast" : "mcp.r18ImportOffToast"), "info");
       } catch (err) {
         e.target.checked = !next;
         showKpToast(String(err), "error");
@@ -6039,24 +7237,32 @@
     });
     document.getElementById("kp-mcp-test-api")?.addEventListener("click", async () => {
       const box = document.getElementById("kp-mcp-test-result");
-      const tok = _latestMcpStatus?.token;
       const base = _latestMcpStatus?.restApiBase || `${BRIDGE_URL}/api/v1`;
       if (!box) return;
       box.style.display = "block";
-      box.textContent = "疎通テスト中...";
+      box.textContent = kpPluginT("mcp.testRunning");
       try {
+        const tok = await revealMcpToken("read_only");
         const res = await fetch(`${base}/status`, {
           headers: tok ? { Authorization: `Bearer ${tok}` } : {},
           cache: "no-store",
         });
         const d = await res.json();
         if (!res.ok) {
-          box.textContent = `[エラー] HTTP ${res.status}: ${d.error || "接続できませんでした"}`;
+          box.textContent = kpPluginT("mcp.testHttpError", {
+            status: res.status,
+            error: d.error || kpPluginT("mcp.testConnectFailed"),
+          });
         } else {
-          box.textContent = `[OK] 接続OK (v${d.version}) · scope=${d.tokenScope} · R-18=${d.allowSensitive ? "許可" : "遮断"} · 書き込み=${d.allowWrite ? "許可" : "読取専用"}`;
+          box.textContent = kpPluginT("mcp.testOk", {
+            version: d.version,
+            scope: d.tokenScope,
+            r18: d.allowSensitive ? kpPluginT("mcp.testAllowed") : kpPluginT("mcp.testBlocked"),
+            write: d.allowWrite ? kpPluginT("mcp.testAllowed") : kpPluginT("mcp.testReadOnly"),
+          });
         }
       } catch (err) {
-        box.textContent = `[エラー] 疎通エラー: ${String(err)}`;
+        box.textContent = kpPluginT("mcp.testNetError", { error: String(err) });
       } finally {
         await refreshMcpAndPolicyPanel();
       }
@@ -6073,7 +7279,7 @@
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(`許可オリジンを保存しました（${(d.allowedOrigins || []).length}件）`, "ok");
+        showKpToast(kpPluginT("mcp.originsSavedToast", { count: (d.allowedOrigins || []).length }), "ok");
         await refreshMcpAndPolicyPanel();
       } catch (err) {
         showKpToast(String(err), "error");
@@ -6091,7 +7297,7 @@
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(`R-18 検知キーワードを保存しました（${(d.sensitiveKeywords || []).length}件）`, "ok");
+        showKpToast(kpPluginT("mcp.keywordsSavedToast", { count: (d.sensitiveKeywords || []).length }), "ok");
         await refreshMcpAndPolicyPanel();
       } catch (err) {
         showKpToast(String(err), "error");
@@ -6109,14 +7315,14 @@
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast("監査ログをクリアしました", "info");
+        showKpToast(kpPluginT("mcp.auditClearedToast"), "info");
         await refreshMcpAndPolicyPanel();
       } catch (err) {
         showKpToast(String(err), "error");
       }
     });
     document.getElementById("kp-mcp-kill-switch")?.addEventListener("click", async () => {
-      if (!confirm("緊急全停止を実行しますか？\nMCPサーバー・外部REST API・書き込み権限・R-18許可・ローカルLLM専用トークンをすべて即座にOFFにし、トークンを再発行します。")) return;
+      if (!confirm(kpPluginT("mcp.killSwitchConfirm"))) return;
       try {
         const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/kill-switch`, {
           method: "POST",
@@ -6125,21 +7331,29 @@
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast("外部 MCP / REST API を緊急全停止し、トークンを再発行しました", "info");
+        showKpToast(kpPluginT("mcp.killSwitchDoneToast"), "info");
         await refreshMcpAndPolicyPanel();
       } catch (err) {
         showKpToast(String(err), "error");
       }
     });
-    document.getElementById("kp-mcp-copy-local-token")?.addEventListener("click", () => {
-      const lt = _latestMcpStatus?.localFullToken;
-      if (!lt) return;
-      copyTextWithToast(lt, "ローカルLLM専用トークンをコピーしました");
+    document.getElementById("kp-mcp-copy-local-token")?.addEventListener("click", async () => {
+      try {
+        const lt = await revealMcpToken("local_full");
+        copyTextWithToast(lt, kpPluginT("mcp.copiedLocalTokenToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
     });
-    document.getElementById("kp-mcp-copy-local-rest")?.addEventListener("click", () => {
+    document.getElementById("kp-mcp-copy-local-rest")?.addEventListener("click", async () => {
       const curl = _latestMcpStatus?.clientSnippets?.localFullRestCurl;
       if (!curl) return;
-      copyTextWithToast(curl, "ローカルLLM用 REST curl コマンドをコピーしました");
+      try {
+        const lt = await revealMcpToken("local_full");
+        copyTextWithToast(materializeSnippetText(curl, lt), kpPluginT("mcp.copiedLocalRestToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
     });
 
     // お引っ越し丸ごとバックアップ（設定・ボックス・コーデ・プラグイン設定）
@@ -6248,7 +7462,7 @@
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
         showKpToast(
-          next ? "ローカル完結ダウンロード自動登録（書き込み）を許可しました" : "MCP/API を読み取り専用に戻しました",
+          kpPluginT(next ? "mcp.allowWriteOnToast" : "mcp.allowWriteOffToast"),
           next ? "ok" : "info"
         );
       } catch (err) {
@@ -6269,30 +7483,48 @@
       card.className = "kp-card";
       card.style.cssText =
         "max-width:520px;width:100%;padding:20px;background:var(--background,#fff);color:var(--foreground,#111);border:1px solid var(--border,#ddd);border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,0.3);display:flex;flex-direction:column;gap:12px;";
-      card.innerHTML = `
-        <div class="kp-page-title" style="font-size:16px;">AI / 外部API への R-18 アクセス許可の確認</div>
-        <div style="padding:10px 12px;border-radius:8px;border:1px solid rgba(225,29,72,0.45);background:rgba(225,29,72,0.08);font-size:12.5px;line-height:1.55;">
-          ON にすると、MCP / REST API 経由で <strong>R-18 ボックスおよびセンシティブ商品</strong> のタイトル・タグ等が接続先 AI へ送信される可能性があります。<br/>
-          クラウドAI（Claude / ChatGPT / Gemini 等）へ接続中は <strong>OFF のまま</strong> を強く推奨します。<br/>
-          ※ローカルファイル名や PSD 等の中身自体は常に非露出のまま保護されます。
-        </div>
-        <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;cursor:pointer;padding:8px 10px;border-radius:8px;border:1px solid var(--border,#ddd);">
-          <input type="checkbox" id="kp-r18-persist-check" style="margin-top:2px;" />
-          <span><strong>ローカルLLM専用として設定を保存し、次回起動後もずっとONを維持する</strong>（チェックなしの場合は「今回だけON」となり、再起動・MCP再切替で毎回自動リセットされます）</span>
-        </label>
-        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="kp-btn sm secondary" id="kp-r18-cancel">キャンセル（遮断を維持）</button>
-          <button type="button" class="kp-btn sm primary" id="kp-r18-confirm">警告を理解して許可する</button>
-        </div>
-      `;
+      const titleDiv = document.createElement("div");
+      titleDiv.className = "kp-page-title";
+      titleDiv.style.fontSize = "16px";
+      titleDiv.textContent = kpPluginT("mcp.r18ModalTitle");
+      const warnBox = document.createElement("div");
+      warnBox.style.cssText = "padding:10px 12px;border-radius:8px;border:1px solid rgba(225,29,72,0.45);background:rgba(225,29,72,0.08);font-size:12.5px;line-height:1.55;display:flex;flex-direction:column;gap:4px;";
+      for (const k of ["mcp.r18ModalWarn1", "mcp.r18ModalWarn2", "mcp.r18ModalWarn3"]) {
+        const p = document.createElement("div");
+        p.textContent = kpPluginT(k);
+        warnBox.appendChild(p);
+      }
+      const persistLabel = document.createElement("label");
+      persistLabel.style.cssText = "display:flex;align-items:flex-start;gap:8px;font-size:12px;cursor:pointer;padding:8px 10px;border-radius:8px;border:1px solid var(--border,#ddd);";
+      const persistChk = document.createElement("input");
+      persistChk.type = "checkbox";
+      persistChk.id = "kp-r18-persist-check";
+      persistChk.style.marginTop = "2px";
+      const persistText = document.createElement("span");
+      persistText.textContent = kpPluginT("mcp.r18ModalPersistLabel");
+      persistLabel.append(persistChk, persistText);
+      const btnRow = document.createElement("div");
+      btnRow.style.cssText = "display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "kp-btn sm secondary";
+      cancelBtn.id = "kp-r18-cancel";
+      cancelBtn.textContent = kpPluginT("mcp.r18ModalCancel");
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "kp-btn sm primary";
+      confirmBtn.id = "kp-r18-confirm";
+      confirmBtn.textContent = kpPluginT("mcp.r18ModalConfirm");
+      btnRow.append(cancelBtn, confirmBtn);
+      card.append(titleDiv, warnBox, persistLabel, btnRow);
       dlg.appendChild(card);
       document.body.appendChild(dlg);
-      dlg.querySelector("#kp-r18-cancel").onclick = () => {
+      cancelBtn.onclick = () => {
         dlg.remove();
         onChosen(null);
       };
-      dlg.querySelector("#kp-r18-confirm").onclick = () => {
-        const persist = Boolean(dlg.querySelector("#kp-r18-persist-check")?.checked);
+      confirmBtn.onclick = () => {
+        const persist = Boolean(persistChk.checked);
         dlg.remove();
         onChosen(persist ? "persistent" : "session");
       };
@@ -6308,8 +7540,11 @@
             body: JSON.stringify({ mode: "off" }),
           });
           const d = await res.json();
-          if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-          showKpToast("AI/API からの R-18 アクセスを遮断（安全）に戻しました", "ok");
+          if (!res.ok || !d.ok) {
+            const msg = d.errorCode === "mcp_r18_locked_safe_mode" ? kpPluginT("mcp.r18LockedSafeMode") : (d.error || `HTTP ${res.status}`);
+            throw new Error(msg);
+          }
+          showKpToast(kpPluginT("mcp.r18OffToast"), "ok");
         } catch (err) {
           e.target.checked = true;
           showKpToast(String(err), "error");
@@ -6330,11 +7565,12 @@
             body: JSON.stringify({ mode: chosenMode, acknowledgedWarning: true }),
           });
           const d = await res.json();
-          if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+          if (!res.ok || !d.ok) {
+            const msg = d.errorCode === "mcp_r18_locked_safe_mode" ? kpPluginT("mcp.r18LockedSafeMode") : (d.error || `HTTP ${res.status}`);
+            throw new Error(msg);
+          }
           showKpToast(
-            chosenMode === "persistent"
-              ? "R-18 許可を永続保存しました（ローカルLLM専用）"
-              : "R-18 を今回だけ許可しました（再起動・MCP再切替で自動リセット）",
+            kpPluginT(chosenMode === "persistent" ? "mcp.r18PersistentToast" : "mcp.r18SessionToast"),
             "info"
           );
         } catch (err) {
@@ -6347,26 +7583,32 @@
     });
     document.getElementById("kp-mcp-local-token-toggle")?.addEventListener("change", async (e) => {
       const next = e.target.checked;
-      if (
-        next &&
-        !confirm(
-          "ローカルLLM専用のフルアクセス・トークンを発行しますか？\nこのトークンを使うクライアントは R-18 ボックス内も閲覧可能になります。クラウドAIには絶対に渡さないでください。"
-        )
-      ) {
-        e.target.checked = false;
-        return;
-      }
       e.target.disabled = true;
       try {
+        let approvalToken = null;
+        if (next) {
+          const bridgeIpc = window.__KAP_BRIDGE_IPC__;
+          if (!bridgeIpc || typeof bridgeIpc.approveLocalFullToken !== "function") {
+            throw new Error("local_full token activation requires Tauri native confirmation.");
+          }
+          approvalToken = await bridgeIpc.approveLocalFullToken();
+          if (!approvalToken) {
+            e.target.checked = false;
+            return;
+          }
+        }
+        const payload = next
+          ? { enabled: true, acknowledgedWarning: true, approvalToken }
+          : { enabled: false, acknowledgedWarning: false };
         const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/local-token`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: next, acknowledgedWarning: next }),
+          body: JSON.stringify(payload),
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
         showKpToast(
-          next ? "ローカルLLM専用フルアクセス・トークンを有効にしました" : "ローカルLLM専用トークンを無効化しました",
+          kpPluginT(next ? "mcp.localTokenOnToast" : "mcp.localTokenOffToast"),
           next ? "ok" : "info"
         );
       } catch (err) {
@@ -6377,13 +7619,18 @@
         await refreshMcpAndPolicyPanel();
       }
     });
-    document.getElementById("kp-mcp-copy-local-http")?.addEventListener("click", () => {
+    document.getElementById("kp-mcp-copy-local-http")?.addEventListener("click", async () => {
       const snip = _latestMcpStatus?.clientSnippets?.localFullHttp;
       if (!snip) return;
-      copyTextWithToast(JSON.stringify(snip, null, 2), "ローカルLLM用フルアクセス設定JSONをコピーしました");
+      try {
+        const lt = await revealMcpToken("local_full");
+        copyTextWithToast(materializeSnippetText(JSON.stringify(snip, null, 2), lt), kpPluginT("mcp.copiedLocalHttpToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
     });
     document.getElementById("kp-mcp-rotate-local-token")?.addEventListener("click", async () => {
-      if (!confirm("ローカルLLM専用トークンを再発行しますか？")) return;
+      if (!confirm(kpPluginT("mcp.localTokenRotateConfirm"))) return;
       try {
         const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/local-token`, {
           method: "POST",
@@ -6392,14 +7639,14 @@
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast("ローカルLLM専用トークンを再発行しました", "ok");
+        showKpToast(kpPluginT("mcp.localTokenRotatedToast"), "ok");
         await refreshMcpAndPolicyPanel();
       } catch (err) {
         showKpToast(String(err), "error");
       }
     });
     document.getElementById("kp-mcp-rotate-token")?.addEventListener("click", async () => {
-      if (!confirm("MCP Bearer トークンを再発行しますか？（既存クライアントの設定更新が必要になります）")) return;
+      if (!confirm(kpPluginT("mcp.rotateTokenConfirm"))) return;
       try {
         const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/token/rotate`, {
           method: "POST",
@@ -6408,7 +7655,7 @@
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast("MCP トークンを再発行しました", "ok");
+        showKpToast(kpPluginT("mcp.rotatedTokenToast"), "ok");
         await refreshMcpAndPolicyPanel();
       } catch (err) {
         showKpToast(String(err), "error");
@@ -6553,6 +7800,162 @@
     ["kp-open-dash-shortcut", "kp-go-dash-1", "kp-go-dash-2", "kp-go-dash-3"].forEach((id) => {
       document.getElementById(id).onclick = () => switchKpTab("dashboard");
     });
+    (() => {
+      const portInput = document.getElementById("kp-bridge-port-input");
+      const applyBtn = document.getElementById("kp-bridge-port-apply");
+      const resetBtn = document.getElementById("kp-bridge-port-reset");
+      const feedbackEl = document.getElementById("kp-bridge-port-feedback");
+      const suggestBtn = document.getElementById("kp-bridge-port-suggest");
+      const extHintEl = document.getElementById("kp-bridge-port-ext-hint");
+      if (!portInput || !applyBtn || !resetBtn || !feedbackEl || !suggestBtn || !extHintEl) return;
+
+      let checkTimer = null;
+      let checkSeq = 0;
+      let suggestedPortVal = null;
+      let busy = false;
+
+      function updateExtHint(port) {
+        const show = port !== DEFAULT_BRIDGE_PORT;
+        extHintEl.style.display = show ? "block" : "none";
+        if (show) extHintEl.textContent = extensionText("bridgePortExtSyncHint", { port });
+      }
+
+      function setFeedback(text, tone, suggested = null) {
+        feedbackEl.textContent = text || "";
+        feedbackEl.style.display = text ? "inline" : "none";
+        feedbackEl.style.color =
+          tone === "error" ? "#dc2626" :
+          tone === "warn" ? "#d97706" :
+          tone === "ok" ? "#059669" : "";
+        suggestedPortVal = suggested;
+        if (suggested) {
+          suggestBtn.textContent = extensionText("bridgePortSuggest", { port: suggested });
+          suggestBtn.style.display = "inline-flex";
+        } else {
+          suggestBtn.style.display = "none";
+        }
+      }
+
+      async function runPortCheck(rawVal) {
+        const parsed = Number(rawVal);
+        if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+          setFeedback(extensionText("bridgePortInvalidRange"), "error", null);
+          applyBtn.disabled = true;
+          return;
+        }
+        if (parsed === RESERVED_TEST_PORT) {
+          setFeedback(extensionText("bridgePortReserved"), "error", 18323);
+          applyBtn.disabled = true;
+          return;
+        }
+        const ipc = window.__KAP_BRIDGE_IPC__;
+        if (!ipc || typeof ipc.checkPort !== "function") {
+          setFeedback("", "muted", null);
+          applyBtn.disabled = busy;
+          return;
+        }
+        const seq = ++checkSeq;
+        setFeedback(extensionText("bridgePortChecking"), "muted", null);
+        try {
+          const res = await ipc.checkPort(parsed);
+          if (seq !== checkSeq) return;
+          if (res.state === "occupiedByOther") {
+            setFeedback(extensionText("bridgePortConflict", { port: parsed }), "warn", res.suggestedPort || null);
+            applyBtn.disabled = true;
+          } else if (res.state === "reservedTestPort") {
+            setFeedback(extensionText("bridgePortReserved"), "error", res.suggestedPort || 18323);
+            applyBtn.disabled = true;
+          } else if (res.state === "invalidRange") {
+            setFeedback(extensionText("bridgePortInvalidRange"), "error", null);
+            applyBtn.disabled = true;
+          } else if (res.state === "occupiedByBridge") {
+            setFeedback(extensionText("bridgePortInUseBridge", { port: parsed }), "ok", null);
+            applyBtn.disabled = busy;
+          } else {
+            setFeedback(extensionText("bridgePortFree", { port: parsed }), "ok", null);
+            applyBtn.disabled = busy;
+          }
+        } catch {
+          if (seq !== checkSeq) return;
+          setFeedback("", "muted", null);
+          applyBtn.disabled = busy;
+        }
+      }
+
+      portInput.addEventListener("input", () => {
+        if (checkTimer) clearTimeout(checkTimer);
+        checkTimer = setTimeout(() => { void runPortCheck(portInput.value); }, 300);
+      });
+
+      suggestBtn.addEventListener("click", () => {
+        if (!suggestedPortVal) return;
+        portInput.value = String(suggestedPortVal);
+        void runPortCheck(portInput.value);
+      });
+
+      resetBtn.addEventListener("click", () => {
+        portInput.value = String(DEFAULT_BRIDGE_PORT);
+        void runPortCheck(portInput.value);
+      });
+
+      applyBtn.addEventListener("click", async () => {
+        if (busy) return;
+        const parsed = Number(portInput.value);
+        if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+          setFeedback(extensionText("bridgePortInvalidRange"), "error", null);
+          return;
+        }
+        if (parsed === RESERVED_TEST_PORT) {
+          setFeedback(extensionText("bridgePortReserved"), "error", 18323);
+          return;
+        }
+        const ipc = window.__KAP_BRIDGE_IPC__;
+        if (!ipc || typeof ipc.setPort !== "function") return;
+        busy = true;
+        applyBtn.disabled = true;
+        resetBtn.disabled = true;
+        setFeedback(extensionText("bridgePortRestarting", { port: parsed }), "muted", null);
+        try {
+          const res = await ipc.setPort(parsed);
+          if (res.ok) {
+            syncBridgeEndpointFromGlobals(res.port);
+            portInput.value = String(res.port);
+            updateExtHint(res.port);
+            if (res.errorCode === "EXTERNAL_BRIDGE_RUNNING") {
+              setFeedback(extensionText("bridgePortExternalNotice", { port: res.port }), "warn", null);
+            } else {
+              setFeedback(extensionText("bridgePortSaved", { port: res.port }), "ok", null);
+              showKpToast(extensionText("bridgePortSaved", { port: res.port }), "ok");
+            }
+            await refreshBridgeStatus();
+          } else {
+            portInput.value = String(res.previousPort);
+            updateExtHint(res.previousPort);
+            if (res.errorCode === "PORT_IN_USE" || res.errorCode === "ADDR_IN_USE") {
+              setFeedback(extensionText("bridgePortConflict", { port: parsed }), "warn", res.suggestedPort || null);
+            } else {
+              setFeedback(extensionText("bridgePortFailed", { port: res.previousPort }), "error", res.suggestedPort || null);
+            }
+          }
+        } catch {
+          setFeedback(extensionText("bridgePortFailed", { port: getBridgePort() }), "error", null);
+        } finally {
+          busy = false;
+          applyBtn.disabled = false;
+          resetBtn.disabled = false;
+        }
+      });
+
+      window.addEventListener("kap:bridge-url-changed", (ev) => {
+        const p = ev && ev.detail && Number(ev.detail.port);
+        if (Number.isInteger(p) && p >= 1024 && p <= 65535) {
+          if (document.activeElement !== portInput) portInput.value = String(p);
+          updateExtHint(p);
+        }
+      });
+
+      updateExtHint(getBridgePort());
+    })();
     document.getElementById("kp-ext-copy-path")?.addEventListener("click", () => handleCopyExtensionPath());
     document.getElementById("kp-ext-open-folder")?.addEventListener("click", () => handleOpenExtensionFolder());
     document.getElementById("kp-ext-copy-url")?.addEventListener("click", () => handleCopyExtensionsUrl());
@@ -6701,6 +8104,501 @@
       };
     }
 
+    (function initExtSettingsIo() {
+      const EXT_IO_SCHEMA = "konoasset-plus-ext-settings";
+      const EXT_IO_MAX_BYTES = 512 * 1024;
+      const BRIDGE_BOOL_KEYS = [
+        "booth_auto_mode",
+        "booth_auto_register_purchased",
+        "booth_capture_unpurchased",
+        "auto_flush_on_exit",
+        "allow_write_while_running",
+        "unity_hotkey_enabled",
+      ];
+      const BRIDGE_STR_KEYS = ["ui_theme", "ui_lang", "unity_hotkey"];
+
+      const btnExport = document.getElementById("kp-ext-io-export");
+      const btnImport = document.getElementById("kp-ext-io-import");
+      const fileInput = document.getElementById("kp-ext-io-file");
+      const previewBox = document.getElementById("kp-ext-io-preview");
+      const previewHead = document.getElementById("kp-ext-io-preview-head");
+      const previewDetails = document.getElementById("kp-ext-io-preview-details");
+      const rowUi = document.getElementById("kp-ext-io-row-ui");
+      const rowBridge = document.getElementById("kp-ext-io-row-bridge");
+      const rowPort = document.getElementById("kp-ext-io-row-port");
+      const chkUi = document.getElementById("kp-ext-io-chk-ui");
+      const chkBridge = document.getElementById("kp-ext-io-chk-bridge");
+      const chkPort = document.getElementById("kp-ext-io-chk-port");
+      const lblUi = document.getElementById("kp-ext-io-lbl-ui");
+      const lblBridge = document.getElementById("kp-ext-io-lbl-bridge");
+      const lblPort = document.getElementById("kp-ext-io-lbl-port");
+      const btnApply = document.getElementById("kp-ext-io-apply");
+      const btnCancel = document.getElementById("kp-ext-io-cancel");
+      const statusEl = document.getElementById("kp-ext-io-status");
+      if (!btnExport || !btnImport || !fileInput || !previewBox || !btnApply || !btnCancel) return;
+
+      let pendingImport = null;
+
+      function setIoStatus(text, tone) {
+        if (!statusEl) return;
+        statusEl.textContent = text || "";
+        statusEl.style.display = text ? "block" : "none";
+        statusEl.style.color =
+          tone === "error" ? "#dc2626" :
+          tone === "warn" ? "#d97706" :
+          tone === "ok" ? "#059669" : "";
+      }
+
+
+
+      function parseImportPayload(raw) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+        if (raw.schema !== EXT_IO_SCHEMA || raw.version !== 1) return null;
+
+        const result = {
+          exportedAt: typeof raw.exportedAt === "string" ? raw.exportedAt.slice(0, 32) : "",
+          uiSettings: null,
+          bridgeSettings: null,
+          bridgePort: null,
+        };
+
+        if (raw.uiSettings && typeof raw.uiSettings === "object" && !Array.isArray(raw.uiSettings)) {
+          const src = raw.uiSettings;
+          const ui = {};
+          if (typeof src.themeEnabled === "boolean") ui.themeEnabled = src.themeEnabled;
+          if (typeof src.preset === "string" && Object.prototype.hasOwnProperty.call(PRESETS, src.preset)) {
+            ui.preset = src.preset;
+          }
+          if (src.accentMode === "skyblue" || src.accentMode === "pink") {
+            ui.accentMode = src.accentMode;
+          }
+          if (src.uiLang === "auto" || EXTENSION_LANGS.includes(src.uiLang)) {
+            ui.uiLang = src.uiLang;
+          }
+          if (src.bgImageUrl !== undefined) {
+            const safeBg = sanitizeBgUrl(src.bgImageUrl);
+            if (safeBg !== null) ui.bgImageUrl = safeBg;
+          }
+          if (typeof src.bgOpacity === "number" && Number.isFinite(src.bgOpacity)) {
+            ui.bgOpacity = Math.max(0, Math.min(0.8, src.bgOpacity));
+          }
+          if (typeof src.bgBlur === "number" && Number.isFinite(src.bgBlur)) {
+            ui.bgBlur = Math.max(0, Math.min(24, Math.round(src.bgBlur)));
+          }
+          if (src.customCss !== undefined) {
+            const safeCss = sanitizeCss(src.customCss);
+            if (safeCss !== null) ui.customCss = safeCss;
+          }
+          if (typeof src.appShortcutsEnabled === "boolean") {
+            ui.appShortcutsEnabled = src.appShortcutsEnabled;
+          }
+          if (src.appShortcuts && typeof src.appShortcuts === "object" && !Array.isArray(src.appShortcuts)) {
+            const validIds = new Set(APP_SHORTCUT_ACTIONS.map((a) => a.id));
+            const sc = {};
+            for (const [k, v] of Object.entries(src.appShortcuts)) {
+              if (!validIds.has(k) || typeof v !== "string") continue;
+              const norm = normalizeAppShortcutKey(v);
+              if (norm !== null) sc[k] = norm;
+            }
+            if (Object.keys(sc).length > 0) ui.appShortcuts = sc;
+          }
+          if (Object.keys(ui).length > 0) result.uiSettings = ui;
+        }
+
+        if (raw.bridgeSettings && typeof raw.bridgeSettings === "object" && !Array.isArray(raw.bridgeSettings)) {
+          const src = raw.bridgeSettings;
+          const br = {};
+          for (const k of BRIDGE_BOOL_KEYS) {
+            if (typeof src[k] === "boolean") br[k] = src[k];
+          }
+          for (const k of BRIDGE_STR_KEYS) {
+            if (typeof src[k] === "string" && src[k].trim().length > 0 && src[k].length <= 64) {
+              br[k] = src[k].trim();
+            }
+          }
+          if (Object.keys(br).length > 0) result.bridgeSettings = br;
+        }
+
+        if (Number.isInteger(raw.bridgePort) && raw.bridgePort >= 1024 && raw.bridgePort <= 65535 && raw.bridgePort !== RESERVED_TEST_PORT) {
+          result.bridgePort = raw.bridgePort;
+        }
+
+        if (!result.uiSettings && !result.bridgeSettings && result.bridgePort === null) return null;
+        return result;
+      }
+
+      function closePreview() {
+        pendingImport = null;
+        previewBox.style.display = "none";
+        fileInput.value = "";
+      }
+
+      btnExport.addEventListener("click", async () => {
+        const s = loadSettings();
+        const uiSettings = {
+          themeEnabled: Boolean(s.themeEnabled),
+          preset: Object.prototype.hasOwnProperty.call(PRESETS, s.preset) ? s.preset : "default",
+          accentMode: s.accentMode === "pink" ? "pink" : "skyblue",
+          uiLang: s.uiLang === "auto" || EXTENSION_LANGS.includes(s.uiLang) ? s.uiLang : "auto",
+          bgImageUrl: sanitizeBgUrl(s.bgImageUrl) ?? "",
+          bgOpacity: typeof s.bgOpacity === "number" && Number.isFinite(s.bgOpacity) ? s.bgOpacity : DEFAULT_SETTINGS.bgOpacity,
+          bgBlur: typeof s.bgBlur === "number" && Number.isFinite(s.bgBlur) ? s.bgBlur : DEFAULT_SETTINGS.bgBlur,
+          customCss: sanitizeCss(s.customCss) ?? "",
+          appShortcutsEnabled: Boolean(_shortcutState.appShortcutsEnabled),
+          appShortcuts: mergeAppShortcutBindings(_shortcutState.appShortcutBindings),
+        };
+
+        let bridgeSettings = null;
+        try {
+          const r = await _bridgeFetch(`${BRIDGE_URL}/api/config`);
+          if (r.ok) {
+            const cfg = await r.json();
+            const picked = {};
+            for (const k of BRIDGE_BOOL_KEYS) {
+              if (typeof cfg[k] === "boolean") picked[k] = cfg[k];
+            }
+            for (const k of BRIDGE_STR_KEYS) {
+              if (typeof cfg[k] === "string" && cfg[k].trim()) picked[k] = cfg[k].trim();
+            }
+            if (Object.keys(picked).length > 0) bridgeSettings = picked;
+          }
+        } catch {
+          // Offline: export UI settings and port only.
+        }
+
+        const payload = {
+          schema: EXT_IO_SCHEMA,
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          uiSettings,
+          ...(bridgeSettings ? { bridgeSettings } : {}),
+          bridgePort: getBridgePort(),
+        };
+
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `konoasset-plus-ext-settings-${stamp}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+        const msg = extensionText(bridgeSettings ? "extSettingsIoExportOk" : "extSettingsIoExportOffline");
+        setIoStatus(msg, bridgeSettings ? "ok" : "warn");
+        showKpToast(msg, bridgeSettings ? "ok" : "warn");
+      });
+
+      btnImport.addEventListener("click", () => {
+        fileInput.value = "";
+        fileInput.click();
+      });
+
+      fileInput.addEventListener("change", async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        if (file.size > EXT_IO_MAX_BYTES) {
+          const errMsg = extensionText("extSettingsIoErrSize");
+          setIoStatus(errMsg, "error");
+          showKpToast(errMsg, "error");
+          fileInput.value = "";
+          return;
+        }
+        try {
+          const text = (await file.text()).replace(/^\uFEFF/, "");
+          const parsed = parseImportPayload(JSON.parse(text));
+          if (!parsed) {
+            const errMsg = extensionText("extSettingsIoErrFormat");
+            setIoStatus(errMsg, "error");
+            showKpToast(errMsg, "error");
+            fileInput.value = "";
+            return;
+          }
+          pendingImport = parsed;
+          if (previewHead) {
+            previewHead.textContent = extensionText("extSettingsIoPreviewHead", {
+              date: parsed.exportedAt ? parsed.exportedAt.replace("T", " ").slice(0, 19) : "-",
+            });
+          }
+          if (rowUi && chkUi && lblUi) {
+            const hasUi = Boolean(parsed.uiSettings);
+            rowUi.style.display = hasUi ? "flex" : "none";
+            chkUi.checked = hasUi;
+            lblUi.textContent = extensionText("extSettingsIoOptUi");
+          }
+          if (rowBridge && chkBridge && lblBridge) {
+            const hasBr = Boolean(parsed.bridgeSettings);
+            rowBridge.style.display = hasBr ? "flex" : "none";
+            chkBridge.checked = hasBr;
+            lblBridge.textContent = extensionText("extSettingsIoOptBridge");
+          }
+          if (rowPort && chkPort && lblPort) {
+            const hasPort = parsed.bridgePort !== null;
+            rowPort.style.display = hasPort ? "flex" : "none";
+            chkPort.checked = false;
+            lblPort.textContent = hasPort
+              ? extensionText("extSettingsIoOptPort", { port: parsed.bridgePort })
+              : "";
+          }
+          if (previewDetails) {
+            const lines = [];
+            if (parsed.uiSettings) {
+              lines.push(`UI: ${Object.keys(parsed.uiSettings).join(", ")}`);
+            }
+            if (parsed.bridgeSettings) {
+              lines.push(`Bridge: ${Object.keys(parsed.bridgeSettings).join(", ")}`);
+            }
+            if (parsed.bridgePort !== null) {
+              lines.push(`Port: ${parsed.bridgePort}`);
+            }
+            previewDetails.textContent = lines.join("\n");
+          }
+          previewBox.style.display = "block";
+          setIoStatus("", "muted");
+        } catch {
+          const errMsg = extensionText("extSettingsIoErrFormat");
+          setIoStatus(errMsg, "error");
+          showKpToast(errMsg, "error");
+          fileInput.value = "";
+        }
+      });
+
+      btnCancel.addEventListener("click", closePreview);
+
+      btnApply.addEventListener("click", async () => {
+        if (!pendingImport) return;
+        const applyUi = Boolean(chkUi && chkUi.checked && pendingImport.uiSettings);
+        const applyBridge = Boolean(chkBridge && chkBridge.checked && pendingImport.bridgeSettings);
+        const applyPort = Boolean(chkPort && chkPort.checked && pendingImport.bridgePort !== null);
+        if (!applyUi && !applyBridge && !applyPort) {
+          const msg = extensionText("extSettingsIoNoSelection");
+          setIoStatus(msg, "warn");
+          showKpToast(msg, "warn");
+          return;
+        }
+
+        btnApply.disabled = true;
+        let partialSkipped = false;
+        try {
+          if (applyUi) {
+            const ui = pendingImport.uiSettings;
+            const merged = Object.assign({}, loadSettings());
+            for (const k of ["themeEnabled", "preset", "accentMode", "uiLang", "bgImageUrl", "bgOpacity", "bgBlur", "customCss"]) {
+              if (Object.prototype.hasOwnProperty.call(ui, k) && ui[k] !== undefined) merged[k] = ui[k];
+            }
+            const next = sanitizeUiSettings(merged);
+            if (saveSettings(next)) {
+              syncInputs(next);
+              applyTheme(next);
+              updateThemeBadge(next);
+              applyExtensionLanguage(next);
+              publishLanguages(next);
+            }
+            if (ui.appShortcutsEnabled !== undefined || ui.appShortcuts) {
+              await saveShortcutCfg(
+                {
+                  ...(ui.appShortcutsEnabled !== undefined ? { appShortcutsEnabled: ui.appShortcutsEnabled } : {}),
+                  ...(ui.appShortcuts ? { appShortcutBindings: ui.appShortcuts } : {}),
+                },
+                { localOnlyFallback: true }
+              );
+            }
+          }
+
+          if (applyBridge) {
+            try {
+              const r = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(pendingImport.bridgeSettings),
+              });
+              if (!r.ok) partialSkipped = true;
+            } catch {
+              partialSkipped = true;
+            }
+          }
+
+          if (applyPort && pendingImport.bridgePort !== getBridgePort()) {
+            const ipc = window.__KAP_BRIDGE_IPC__;
+            if (ipc && typeof ipc.setPort === "function") {
+              try {
+                const res = await ipc.setPort(pendingImport.bridgePort);
+                if (!res || !res.ok) partialSkipped = true;
+              } catch {
+                partialSkipped = true;
+              }
+            } else {
+              partialSkipped = true;
+            }
+          }
+
+          await refreshBridgeStatus();
+          const msg = extensionText(partialSkipped ? "extSettingsIoApplyPartial" : "extSettingsIoApplyOk");
+          setIoStatus(msg, partialSkipped ? "warn" : "ok");
+          showKpToast(msg, partialSkipped ? "warn" : "ok");
+          closePreview();
+        } finally {
+          btnApply.disabled = false;
+        }
+      });
+    })();
+
+    (() => {
+      if (window.__kpPlusUpdaterBound) return;
+      const modeSelect = document.getElementById("kp-plus-updater-mode");
+      const checkBtn = document.getElementById("kp-plus-updater-check");
+      const statusEl = document.getElementById("kp-plus-updater-status");
+      if (!modeSelect || !checkBtn || !statusEl) return;
+      window.__kpPlusUpdaterBound = true;
+
+      let busy = false;
+      let updaterConfigured = false;
+      let lastStatusState = null;
+
+      function toModeValue(autoUpdate, updateChannel) {
+        if (autoUpdate === false) return "Disabled";
+        return updateChannel === "PreRelease" ? "PreRelease" : "Stable";
+      }
+
+      function updateCheckButtonState() {
+        checkBtn.disabled = busy || (updaterConfigured && modeSelect.value === "Disabled");
+      }
+
+      function renderStatus(lang = getActiveUiLang()) {
+        if (!lastStatusState) {
+          statusEl.textContent = "";
+          statusEl.style.display = "none";
+          statusEl.style.color = "";
+          return;
+        }
+        const { key, vars, tone } = lastStatusState;
+        statusEl.textContent = extensionText(key, lang, vars || null);
+        statusEl.style.display = "inline";
+        statusEl.style.color =
+          tone === "error" ? "#dc2626" :
+          tone === "warn" ? "#d97706" :
+          tone === "ok" ? "#059669" : "";
+      }
+
+      function setStatus(key, vars, tone) {
+        lastStatusState = key ? { key, vars: vars || null, tone: tone || "muted" } : null;
+        renderStatus();
+      }
+
+      window.__kpRenderPlusUpdaterStatus = renderStatus;
+
+      async function syncUpdaterStatus() {
+        const ipc = window.__KAP_UPDATER_IPC__;
+        if (!ipc || typeof ipc.getStatus !== "function") {
+          updateCheckButtonState();
+          return;
+        }
+        try {
+          const st = await ipc.getStatus();
+          updaterConfigured = Boolean(st && st.configured);
+          const nextMode = toModeValue(st?.autoUpdate, st?.updateChannel);
+          if (modeSelect.value !== nextMode) {
+            modeSelect.value = nextMode;
+          }
+          if (!updaterConfigured) {
+            setStatus("plusUpdaterNotConfigured", { current: st?.currentVersion || "" }, "warn");
+          } else if (st && st.updateAvailable && st.availableVersion) {
+            setStatus("plusUpdaterUpdateAvailable", { current: st.currentVersion || "", latest: st.availableVersion }, "ok");
+          } else if (nextMode === "Disabled") {
+            setStatus("plusUpdaterDisabled", null, "muted");
+          }
+        } catch {
+          // Keep existing UI state on transient startup race
+        } finally {
+          updateCheckButtonState();
+        }
+      }
+
+      modeSelect.addEventListener("change", async () => {
+        const nextMode = modeSelect.value;
+        if (nextMode !== "Stable" && nextMode !== "PreRelease" && nextMode !== "Disabled") return;
+        const ipc = window.__KAP_UPDATER_IPC__;
+        if (!ipc || typeof ipc.setMode !== "function") {
+          setStatus("plusUpdaterUnavailable", null, "error");
+          return;
+        }
+        modeSelect.disabled = true;
+        try {
+          const st = await ipc.setMode(nextMode);
+          updaterConfigured = Boolean(st && st.configured);
+          if (updaterConfigured && nextMode === "Disabled") {
+            setStatus("plusUpdaterDisabled", null, "muted");
+          } else if (lastStatusState?.key === "plusUpdaterDisabled") {
+            setStatus(null, null, "muted");
+          }
+        } catch (err) {
+          setStatus("plusUpdaterError", { error: String(err?.message || err) }, "error");
+          await syncUpdaterStatus();
+        } finally {
+          modeSelect.disabled = false;
+          updateCheckButtonState();
+        }
+      });
+
+      checkBtn.addEventListener("click", async () => {
+        if (busy) return;
+        const ipc = window.__KAP_UPDATER_IPC__;
+        if (!ipc || typeof ipc.checkNow !== "function") {
+          setStatus("plusUpdaterUnavailable", null, "error");
+          return;
+        }
+        busy = true;
+        updateCheckButtonState();
+        setStatus("plusUpdaterChecking", null, "muted");
+        try {
+          const res = await ipc.checkNow();
+          if (!res || typeof res !== "object") {
+            setStatus("plusUpdaterError", { error: "Invalid response" }, "error");
+          } else if (res.status === "upToDate") {
+            setStatus("plusUpdaterUpToDate", { current: res.currentVersion || "" }, "ok");
+          } else if (res.status === "updateAvailable") {
+            setStatus("plusUpdaterUpdateAvailable", { current: res.currentVersion || "", latest: res.latestVersion || "" }, "ok");
+          } else if (res.status === "notConfigured") {
+            updaterConfigured = false;
+            setStatus("plusUpdaterNotConfigured", { current: res.currentVersion || "" }, "warn");
+          } else if (res.status === "disabled") {
+            setStatus("plusUpdaterDisabled", null, "muted");
+          } else if (res.status === "alreadyChecking") {
+            setStatus("plusUpdaterAlreadyChecking", null, "muted");
+          } else {
+            setStatus("plusUpdaterError", { error: res.message || "Unknown error" }, "error");
+          }
+        } catch (err) {
+          setStatus("plusUpdaterError", { error: String(err?.message || err) }, "error");
+        } finally {
+          busy = false;
+          updateCheckButtonState();
+        }
+      });
+
+      window.addEventListener("kap:updater-pref-changed", (ev) => {
+        const detail = ev?.detail;
+        if (!detail || typeof detail !== "object") return;
+        const nextMode = toModeValue(detail.autoUpdate, detail.updateChannel);
+        if (modeSelect.value !== nextMode) {
+          modeSelect.value = nextMode;
+        }
+        if (updaterConfigured && nextMode === "Disabled") {
+          setStatus("plusUpdaterDisabled", null, "muted");
+        } else if (lastStatusState?.key === "plusUpdaterDisabled" && nextMode !== "Disabled") {
+          setStatus(null, null, "muted");
+        }
+        updateCheckButtonState();
+      });
+
+      void syncUpdaterStatus();
+      setTimeout(() => { void syncUpdaterStatus(); }, 800);
+    })();
+
     window.addEventListener("resize", () => syncEmbeddedLayout());
     window.addEventListener("keydown", captureShortcutRecording, true);
     window.addEventListener("keydown", (e) => {
@@ -6770,8 +8668,11 @@
     setPluginBridgeControlsState(false);
     if (tgAppSc) tgAppSc.checked = _shortcutState.appShortcutsEnabled;
 
-    // Single debounced MutationObserver for DOM injection & branding
+    // L-02: Single debounced MutationObserver with retained handles and pagehide cleanup
     let timer = null;
+    let themeRafId = null;
+    let domObserver = null;
+    let themeObserver = null;
     const onMutate = () => {
       if (timer) return;
       timer = setTimeout(() => {
@@ -6781,26 +8682,43 @@
       }, 250);
     };
     const root = document.getElementById("root");
-    if (root) new MutationObserver(records => {
-      if (_activePlusView && records.some(r => r.removedNodes.length > 0) && !document.querySelector("[data-preference-tab]")) {
-        closePlusViews();
-      }
-      if (timer || document.getElementById("kp-settings-nav-btn")) return;
-      for (const record of records) {
-        for (const node of record.addedNodes) {
-          if (node.nodeType === 1 && (node.matches("[data-preference-tab]") || node.querySelector("[data-preference-tab]"))) {
-            onMutate();
-            return;
+    if (root) {
+      domObserver = new MutationObserver(records => {
+        if (_activePlusView && records.some(r => r.removedNodes.length > 0) && !document.querySelector("[data-preference-tab]")) {
+          closePlusViews();
+        }
+        if (timer || document.getElementById("kp-settings-nav-btn")) return;
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType === 1 && (node.matches("[data-preference-tab]") || node.querySelector("[data-preference-tab]"))) {
+              onMutate();
+              return;
+            }
           }
         }
-      }
-    }).observe(root, {childList:true, subtree:true});
+      });
+      domObserver.observe(root, {childList:true, subtree:true});
+    }
 
-    // Dedicated attribute observer for dark/light mode changes
-    new MutationObserver(() => syncThemeToBridge(loadSettings())).observe(document.documentElement, {
+    // Dedicated rAF-debounced attribute observer for dark/light mode changes
+    themeObserver = new MutationObserver(() => {
+      if (themeRafId !== null) return;
+      themeRafId = requestAnimationFrame(() => {
+        themeRafId = null;
+        syncThemeToBridge(loadSettings());
+      });
+    });
+    themeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["class", "data-theme"],
     });
+
+    window.addEventListener("pagehide", () => {
+      if (domObserver) { domObserver.disconnect(); domObserver = null; }
+      if (themeObserver) { themeObserver.disconnect(); themeObserver = null; }
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (themeRafId !== null) { cancelAnimationFrame(themeRafId); themeRafId = null; }
+    }, { once: true });
 
     injectSettingsMenuItem();
     applyBrandElements();

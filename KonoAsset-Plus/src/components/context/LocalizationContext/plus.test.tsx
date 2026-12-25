@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { LocalizationContextProvider } from '.'
@@ -9,6 +9,7 @@ import { LocalizationContext } from '.'
 import { useLocalization } from '@/hooks/use-localization'
 import { LanguageSelectArea } from '@/pages/AnimatedSetup/components/LanguageSelectArea'
 import en from '@/locales/en-US.json'
+import enGb from '@/locales/en-GB.json'
 import ja from '@/locales/ja-JP.json'
 import zh from '@/locales/zh-CN.json'
 
@@ -21,16 +22,41 @@ afterEach(() => {
   delete window.kapLanguages
 })
 
-it('matches every core translation key', () => {
-  for (const language of [ja, zh, ...locales]) {
+it('matches every core translation key across src/locales and public/plus-locales', () => {
+  const allowedEmptyKeys: Record<string, ReadonlySet<string>> = {
+    'ja-JP': new Set(['mainnavbar:total-asset-count:foretext']),
+  }
+  for (const language of [enGb, ja, zh, ...locales]) {
     expect(Object.keys(language.data).sort()).toEqual(
       Object.keys(en.data).sort(),
     )
   }
-  for (const language of locales) {
-    for (const value of Object.values(language.data)) {
-      expect(value).toEqual(expect.any(String))
+  for (const language of [en, enGb, ja, zh, ...locales]) {
+    const allowedEmpty = allowedEmptyKeys[language.language]
+    for (const [key, value] of Object.entries(language.data)) {
+      expect(value, `${language.language}.${key}`).toEqual(expect.any(String))
+      if (allowedEmpty?.has(key) && value === '') continue
       expect(value).not.toMatch(/^\s*$|\?\?|�/)
+    }
+  }
+})
+
+it('matches every 5-language key in KonoAsset-Ext extension/locales when present', () => {
+  const extJaPath = '../KonoAsset-Ext/extension/locales/ja.json'
+  if (!existsSync(extJaPath)) return
+  const extBase = JSON.parse(readFileSync(extJaPath, 'utf8')) as Record<string, string>
+  const baseKeys = Object.keys(extBase).sort()
+  expect(baseKeys.length).toBeGreaterThan(0)
+  for (const code of ['en', 'ko', 'zh-CN', 'zh-TW']) {
+    const dict = JSON.parse(
+      readFileSync(`../KonoAsset-Ext/extension/locales/${code}.json`, 'utf8'),
+    ) as Record<string, string>
+    expect(Object.keys(dict).sort(), `extension locale mismatch: ${code}`).toEqual(
+      baseKeys,
+    )
+    for (const [k, v] of Object.entries(dict)) {
+      expect(typeof v, `${code}.${k}`).toBe('string')
+      expect(v.trim().length, `${code}.${k}`).toBeGreaterThan(0)
     }
   }
 })

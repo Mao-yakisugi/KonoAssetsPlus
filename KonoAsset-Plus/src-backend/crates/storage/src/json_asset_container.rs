@@ -3,6 +3,7 @@ use std::{
     hash::Hash,
     io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use loader::HashSetVersionedLoader;
@@ -67,6 +68,53 @@ fn marker(path: &Path) -> Result<Option<Uuid>, String> {
     }
 }
 
+pub type FileStamp = (Option<SystemTime>, u64);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ExternalFileChanges {
+    pub has_changes: bool,
+    pub added: u32,
+    pub updated: u32,
+    pub removed: u32,
+}
+
+impl ExternalFileChanges {
+    pub fn merge(&mut self, other: &ExternalFileChanges) {
+        self.added = self.added.saturating_add(other.added);
+        self.updated = self.updated.saturating_add(other.updated);
+        self.removed = self.removed.saturating_add(other.removed);
+        self.has_changes = self.has_changes || other.has_changes;
+    }
+
+    pub fn total_changed(&self) -> u32 {
+        self.added
+            .saturating_add(self.updated)
+            .saturating_add(self.removed)
+    }
+}
+
+pub struct PreparedReload<T> {
+    data: HashSet<T>,
+    bytes: Option<Vec<u8>>,
+    stamp: Option<FileStamp>,
+    diff: ExternalFileChanges,
+}
+
+impl<T> PreparedReload<T> {
+    pub fn total_count(&self) -> u32 {
+        self.data.len() as u32
+    }
+
+    pub fn diff(&self) -> &ExternalFileChanges {
+        &self.diff
+    }
+}
+
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
 pub struct JsonAssetContainer<
     T: AssetTrait + HashSetVersionedLoader<T> + Clone + Serialize + DeserializeOwned + Eq + Hash,
 > {
@@ -75,6 +123,7 @@ pub struct JsonAssetContainer<
     uuid: Option<Uuid>,
     assets: Mutex<HashSet<T>>,
     snapshot: Mutex<Option<Vec<u8>>>,
+    file_stamp: Mutex<Option<FileStamp>>,
     pub(crate) shared: bool,
     pub(crate) warnings: Mutex<Vec<String>>,
 }
@@ -98,9 +147,163 @@ impl<T: AssetTrait + HashSetVersionedLoader<T> + Clone + Serialize + Deserialize
             uuid: marker(data_dir)?,
             assets: Mutex::new(HashSet::new()),
             snapshot: Mutex::new(None),
+            file_stamp: Mutex::new(None),
             shared: false,
             warnings: Mutex::new(Vec::new()),
         })
+    }
+
+    fn metadata_path(&self) -> PathBuf {
+        self.data_dir.join("metadata").join(T::filename())
+    }
+
+    fn deserialize_bytes(bytes: &[u8]) -> Result<HashSet<T>, String> {
+        let filename = T::filename();
+        let result: T::VersionedType = serde_json::from_slice(bytes)
+            .map_err(|e| format!("Failed to deserialize: {:?} ( file: {} )", e, filename))?;
+        result.try_into()
+    }
+
+    fn compute_diff(current: &HashSet<T>, incoming: &HashSet<T>) -> ExternalFileChanges {
+        let current_by_id: HashMap<Uuid, &T> =
+            current.iter().map(|item| (item.get_id(), item)).collect();
+        let incoming_by_id: HashMap<Uuid, &T> =
+            incoming.iter().map(|item| (item.get_id(), item)).collect();
+
+        let mut added: u32 = 0;
+        let mut updated: u32 = 0;
+        let mut removed: u32 = 0;
+
+        for (id, inc_item) in &incoming_by_id {
+            match current_by_id.get(id) {
+                None => added = added.saturating_add(1),
+                Some(cur_item) => {
+                    if *cur_item != *inc_item {
+                        updated = updated.saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        for id in current_by_id.keys() {
+            if !incoming_by_id.contains_key(id) {
+                removed = removed.saturating_add(1);
+            }
+        }
+
+        ExternalFileChanges {
+            has_changes: added > 0 || updated > 0 || removed > 0,
+            added,
+            updated,
+            removed,
+        }
+    }
+
+    async fn diff_for_missing_file(&self) -> ExternalFileChanges {
+        let has_snapshot = self.snapshot.lock().await.is_some();
+        if !has_snapshot {
+            return ExternalFileChanges::default();
+        }
+        let removed = self.assets.lock().await.len() as u32;
+        ExternalFileChanges {
+            has_changes: removed > 0,
+            added: 0,
+            updated: 0,
+            removed,
+        }
+    }
+
+    pub async fn check_external_changes(&self) -> Result<ExternalFileChanges, String> {
+        let path = self.metadata_path();
+        let disk_stamp = read_file_stamp(&path);
+
+        if disk_stamp.is_none() {
+            return Ok(self.diff_for_missing_file().await);
+        }
+
+        {
+            let last_stamp = self.file_stamp.lock().await;
+            if *last_stamp == disk_stamp {
+                return Ok(ExternalFileChanges::default());
+            }
+        }
+
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(self.diff_for_missing_file().await);
+            }
+            Err(e) => {
+                log::warn!("Skipping external change check for {:?}: {}", path, e);
+                return Ok(ExternalFileChanges::default());
+            }
+        };
+
+        {
+            let snapshot = self.snapshot.lock().await;
+            if snapshot.as_deref() == Some(bytes.as_slice()) {
+                drop(snapshot);
+                *self.file_stamp.lock().await = disk_stamp;
+                return Ok(ExternalFileChanges::default());
+            }
+        }
+
+        let incoming = match Self::deserialize_bytes(&bytes) {
+            Ok(data) => data,
+            Err(e) => {
+                log::warn!(
+                    "Deferred external change check for {:?} (likely mid-write): {}",
+                    path,
+                    e
+                );
+                return Ok(ExternalFileChanges::default());
+            }
+        };
+
+        let assets = self.assets.lock().await;
+        Ok(Self::compute_diff(&assets, &incoming))
+    }
+
+    pub async fn prepare_reload(&self) -> Result<PreparedReload<T>, String> {
+        let path = self.metadata_path();
+        let stamp = read_file_stamp(&path);
+
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let data = HashSet::new();
+                let diff = {
+                    let assets = self.assets.lock().await;
+                    Self::compute_diff(&assets, &data)
+                };
+                return Ok(PreparedReload {
+                    data,
+                    bytes: None,
+                    stamp: None,
+                    diff,
+                });
+            }
+            Err(e) => return Err(format!("Failed to read file at {}: {}", path.display(), e)),
+        };
+
+        let data = Self::deserialize_bytes(&bytes)?;
+        let diff = {
+            let assets = self.assets.lock().await;
+            Self::compute_diff(&assets, &data)
+        };
+
+        Ok(PreparedReload {
+            data,
+            bytes: Some(bytes),
+            stamp,
+            diff,
+        })
+    }
+
+    pub async fn apply_prepared_reload(&self, prepared: PreparedReload<T>) {
+        *self.assets.lock().await = prepared.data;
+        *self.snapshot.lock().await = prepared.bytes;
+        *self.file_stamp.lock().await = prepared.stamp;
     }
 
     pub async fn get_all(&self) -> HashSet<T> {
@@ -117,32 +320,27 @@ impl<T: AssetTrait + HashSetVersionedLoader<T> + Clone + Serialize + Deserialize
     }
 
     pub async fn load(&self) -> Result<(), String> {
-        let filename = T::filename();
-
-        let mut path = self.data_dir.clone();
-        path.push("metadata");
-        path.push(&filename);
+        let path = self.metadata_path();
 
         let mut assets = self.assets.lock().await;
         let mut snapshot = self.snapshot.lock().await;
+        let mut file_stamp = self.file_stamp.lock().await;
         if !path.try_exists().map_err(|e| e.to_string())? {
             *snapshot = None;
+            *file_stamp = None;
             assets.clear();
             return Ok(());
         }
 
         let bytes = std::fs::read(&path)
             .map_err(|e| format!("Failed to read file at {}: {}", path.display(), e))?;
+        let stamp = read_file_stamp(&path);
 
-        {
-            let result: T::VersionedType = serde_json::from_slice(&bytes)
-                .map_err(|e| format!("Failed to deserialize: {:?} ( file: {} )", e, filename))?;
+        let data = Self::deserialize_bytes(&bytes)?;
 
-            let data: HashSet<T> = result.try_into()?;
-
-            *assets = data;
-            *snapshot = Some(bytes);
-        }
+        *assets = data;
+        *snapshot = Some(bytes);
+        *file_stamp = stamp;
 
         Ok(())
     }
@@ -451,6 +649,7 @@ impl<T: AssetTrait + HashSetVersionedLoader<T> + Clone + Serialize + Deserialize
         })
         .map_err(|e| format!("Failed to write file at {}: {}", path.display(), e))?;
         *snapshot = Some(encoded);
+        *self.file_stamp.lock().await = read_file_stamp(&path);
         Ok(())
     }
 }
@@ -751,5 +950,117 @@ mod tests {
         assert!(saved.description.dependencies.is_empty());
 
         std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    fn make_test_avatar(name: &str) -> Avatar {
+        Avatar {
+            id: Uuid::new_v4(),
+            description: AssetDescription {
+                name: name.into(),
+                creator: "Test Creator".into(),
+                image_filename: None,
+                tags: vec![],
+                memo: None,
+                booth_item_id: None,
+                dependencies: vec![],
+                created_at: 1700000000000,
+                published_at: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn external_add_is_detected_and_reloaded_cleanly() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = JsonAssetContainer::<Avatar>::create(&dir).unwrap();
+        let initial = make_test_avatar("Initial");
+        store.add_asset_and_save(initial.clone()).await.unwrap();
+
+        // 自己保存直後は外部変更なし
+        let check = store.check_external_changes().await.unwrap();
+        assert!(!check.has_changes);
+        assert_eq!(check.added, 0);
+
+        // 外部プロセス相当の別コンテナから2件追加
+        let external = JsonAssetContainer::<Avatar>::create(&dir).unwrap();
+        external.load().await.unwrap();
+        let ext1 = make_test_avatar("External 1");
+        let ext2 = make_test_avatar("External 2");
+        external.add_asset_and_save(ext1.clone()).await.unwrap();
+        external.add_asset_and_save(ext2.clone()).await.unwrap();
+
+        // 外部変更が検知される（added=2）
+        let check = store.check_external_changes().await.unwrap();
+        assert!(check.has_changes);
+        assert_eq!(check.added, 2);
+        assert_eq!(check.updated, 0);
+        assert_eq!(check.removed, 0);
+
+        // 2フェーズ再読込で安全に反映され、以降は差分ゼロになる
+        let prepared = store.prepare_reload().await.unwrap();
+        assert_eq!(prepared.diff.added, 2);
+        store.apply_prepared_reload(prepared).await;
+
+        assert_eq!(store.get_all().await.len(), 3);
+        assert!(store.get_asset(ext1.id).await.is_some());
+        assert!(store.get_asset(ext2.id).await.is_some());
+
+        let after = store.check_external_changes().await.unwrap();
+        assert!(!after.has_changes);
+
+        // 再読込後は自己保存も正常に成功する
+        let own = make_test_avatar("After Reload");
+        store.add_asset_and_save(own.clone()).await.unwrap();
+        assert_eq!(store.get_all().await.len(), 4);
+        assert!(!store.check_external_changes().await.unwrap().has_changes);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn corrupt_json_is_skipped_on_check_and_rejected_on_reload() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = JsonAssetContainer::<Avatar>::create(&dir).unwrap();
+        let initial = make_test_avatar("Safe Avatar");
+        store.add_asset_and_save(initial.clone()).await.unwrap();
+
+        // 書き込み途中を想定した不正JSONを配置
+        let path = dir.join("metadata").join(Avatar::filename());
+        std::fs::write(&path, b"{ broken json").unwrap();
+
+        // 検知ポーリングはエラーを返さず静かにスキップ
+        let check = store.check_external_changes().await.unwrap();
+        assert!(!check.has_changes);
+
+        // 明示的な再読込はエラーを返し、メモリ上の既存データは壊さない
+        assert!(store.prepare_reload().await.is_err());
+        assert_eq!(store.get_all().await.len(), 1);
+        assert_eq!(store.get_asset(initial.id).await, Some(initial));
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn external_file_deletion_is_detected_and_reloadable() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = JsonAssetContainer::<Avatar>::create(&dir).unwrap();
+        let initial = make_test_avatar("To Be Removed");
+        store.add_asset_and_save(initial).await.unwrap();
+
+        let path = dir.join("metadata").join(Avatar::filename());
+        std::fs::remove_file(&path).unwrap();
+
+        let check = store.check_external_changes().await.unwrap();
+        assert!(check.has_changes);
+        assert_eq!(check.removed, 1);
+
+        let prepared = store.prepare_reload().await.unwrap();
+        assert_eq!(prepared.diff.removed, 1);
+        store.apply_prepared_reload(prepared).await;
+
+        assert!(store.get_all().await.is_empty());
+        assert!(!store.check_external_changes().await.unwrap().has_changes);
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -11,6 +11,7 @@ it('keeps the language offline, reconnects, and reverts rejected writes', async 
   let online = false
   let scans = 0
   const writes = []
+  vi.stubGlobal('__KAP_BRIDGE_IPC__', { getToken: async () => 'dummy' })
   vi.stubGlobal('fetch', async (url,options={}) => {
     if (!online || url.startsWith('/')) return {ok:false,status:503}
     if (url.endsWith('/api/plugins')) scans++
@@ -82,6 +83,7 @@ it('reports unsynced language once after retry fails and translates migration pr
   document.body.innerHTML = '<div id="root"><button data-preference-tab="logs"></button></div>'
   let rejectLangWrites = 0
   let langWriteAttempts = 0
+  vi.stubGlobal('__KAP_BRIDGE_IPC__', { getToken: async () => 'dummy' })
   vi.stubGlobal('fetch', async (url, options = {}) => {
     if (url.startsWith('/')) return { ok: false, status: 503 }
     if (url.endsWith('/api/migration/preview')) {

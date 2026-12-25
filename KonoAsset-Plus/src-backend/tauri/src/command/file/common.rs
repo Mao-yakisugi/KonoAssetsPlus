@@ -100,13 +100,18 @@ pub async fn migrate_data_dir(
         #[cfg(not(feature = "e2e"))]
         let (new_path, shared) =
             crate::library::prepare_target(&cloned_app_handle, new_path, migrate_data)?;
-        let mut basic_store = cloned_basic_store.lock().await;
 
-        if migrate_data {
-            basic_store.check_identity()?;
-        }
+        // H-06: data_dir 読み取り時のみ短時間ロックして解放し、重い I/O はロック外で実行する。
+        let current_data_dir = {
+            let basic_store = cloned_basic_store.lock().await;
+            if migrate_data {
+                basic_store.check_identity()?;
+            }
+            basic_store.data_dir().to_path_buf()
+        };
+
         let mut staged = if migrate_data {
-            AssetStorage::create(basic_store.data_dir())?
+            AssetStorage::create(&current_data_dir)?
         } else {
             let mut candidate = AssetStorage::create(&new_path)?;
             candidate.load_all_assets_from_files().await?;
@@ -137,26 +142,30 @@ pub async fn migrate_data_dir(
             }
         }
 
-        let mut preference = cloned_preference.lock().await;
-        let mut new_preference = preference.clone();
-        new_preference.set_data_dir(new_path.clone());
-
-        #[cfg(not(feature = "e2e"))]
+        // コミット時の差し替えのみ統一されたロック順序 (basic_store -> preference) で短時間ロックする。
         {
-            staged.check_identity()?;
-            crate::library::commit_target(
-                &new_preference,
-                shared,
-                migrate_data,
-                Some(&mut staged),
-            )?;
+            let mut basic_store = cloned_basic_store.lock().await;
+            let mut preference = cloned_preference.lock().await;
+            let mut new_preference = preference.clone();
+            new_preference.set_data_dir(new_path.clone());
+
+            #[cfg(not(feature = "e2e"))]
+            {
+                staged.check_identity()?;
+                crate::library::commit_target(
+                    &new_preference,
+                    shared,
+                    migrate_data,
+                    Some(&mut staged),
+                )?;
+            }
+            #[cfg(feature = "e2e")]
+            loader::wrapper::save_preference_store(&new_preference).map_err(|e| e.to_string())?;
+            preference.overwrite(&new_preference);
+            #[cfg(not(feature = "e2e"))]
+            staged.set_shared(shared);
+            *basic_store = staged;
         }
-        #[cfg(feature = "e2e")]
-        loader::wrapper::save_preference_store(&new_preference).map_err(|e| e.to_string())?;
-        preference.overwrite(&new_preference);
-        #[cfg(not(feature = "e2e"))]
-        staged.set_shared(shared);
-        *basic_store = staged;
 
         cloned_pximg_resolver
             .lock()

@@ -1,6 +1,7 @@
-import { useState, useEffect, useContext } from 'react'
+import { useState, useEffect, useContext, useRef } from 'react'
 import { onFileDrop } from './logic'
 import { UpdateDialogContext } from '@/components/context/UpdateDialogContext'
+import { PreferenceContext } from '@/components/context/PreferenceContext'
 import { useDragDropStore } from '@/stores/DragDropStore'
 import { DragDropHandler } from '@/stores/DragDropStore/index.types'
 
@@ -30,6 +31,8 @@ export const useTopPage = (): ReturnProps => {
 
   const { register } = useDragDropStore()
   const { checkForUpdate } = useContext(UpdateDialogContext)
+  const { preference } = useContext(PreferenceContext)
+  const checkedUpdateRef = useRef(false)
 
   useEffect(() => {
     const handler: DragDropHandler = {
@@ -45,8 +48,11 @@ export const useTopPage = (): ReturnProps => {
   }, [register])
 
   useEffect(() => {
+    if (checkedUpdateRef.current) return
+    if (preference.autoUpdate === false) return
+    checkedUpdateRef.current = true
     checkForUpdate()
-  }, [checkForUpdate])
+  }, [checkForUpdate, preference.autoUpdate])
 
   return {
     isDragAndHover,

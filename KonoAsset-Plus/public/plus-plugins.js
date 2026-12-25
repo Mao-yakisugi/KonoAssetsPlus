@@ -124,6 +124,10 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
             port.postMessage({seq,error:String(err)});
           }
         };
+        const handshakeToken =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
         frame.onload = () => {
           frame.onload = null;
           if (!disposed) {
@@ -132,10 +136,11 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
             frame.contentWindow.postMessage({
               id:plugin.id, version:plugin.version, permissions:plugin.permissions,
               renderer, css, lang:withLang ? getLang() : undefined, hostTheme,
+              handshakeToken,
             },"*",[port2]);
           }
         };
-        frame.src = bridge + "/plugin-frame";
+        frame.src = `${bridge}/plugin-frame#${encodeURIComponent(handshakeToken)}`;
         if (embedded) hostContainer.append(frame);
         else document.body.append(dialog);
       });

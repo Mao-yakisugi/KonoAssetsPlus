@@ -129,16 +129,16 @@ export const LoadErrorPage: FC<Props> = ({ preferenceLoaded, error }) => {
       <div className="mt-4 flex flex-row text-muted-foreground space-x-2">
         <p>{t('loaderror:report-error')}</p>
         <a
-          href="https://go.konoasset.dev/discord"
+          href="https://github.com/Mao-yakisugi/KonoAssetsPlus/issues"
           rel="noopener noreferrer"
           target="_blank"
           className="underline"
         >
-          Discord
+          Issues
         </a>
         <p>/</p>
         <a
-          href="https://go.konoasset.dev/github"
+          href="https://github.com/Mao-yakisugi/KonoAssetsPlus"
           rel="noopener noreferrer"
           target="_blank"
           className="underline"

@@ -8,6 +8,7 @@ type ReturnProps = {
   setUpdateDialogOpen: (open: boolean) => void
   updateDownloadTaskId: string | null
   checkForUpdate: () => Promise<void>
+  showUpdateNotification: () => void
   updateNotificationVisible: boolean
   setUpdateNotificationVisible: (visible: boolean) => void
   startUpdateDownloadingAndOpenDialog: () => Promise<void>
@@ -66,6 +67,11 @@ export const useUpdateDialogContext = (): ReturnProps => {
     }, ANIMATION_DURATION_MS)
   }, [])
 
+  const showUpdateNotification = useCallback(() => {
+    setUpdateNotificationVisible(true)
+    setIsNotificationClosing(false)
+  }, [])
+
   const executeUpdateCheck = useCallback(async () => {
     const updateAvailable = await checkForUpdate()
 
@@ -73,15 +79,15 @@ export const useUpdateDialogContext = (): ReturnProps => {
       return
     }
 
-    setUpdateNotificationVisible(true)
-    setIsNotificationClosing(false)
-  }, [])
+    showUpdateNotification()
+  }, [showUpdateNotification])
 
   return {
     updateDialogOpen,
     setUpdateDialogOpen,
     updateDownloadTaskId,
     checkForUpdate: executeUpdateCheck,
+    showUpdateNotification,
     updateNotificationVisible,
     setUpdateNotificationVisible,
     startUpdateDownloadingAndOpenDialog,

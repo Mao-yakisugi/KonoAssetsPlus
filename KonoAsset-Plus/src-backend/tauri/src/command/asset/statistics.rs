@@ -48,12 +48,13 @@ pub async fn execute_volume_statistics_calculation_task(
 
         let result = calculate_asset_volumes(cloned_basic_store, &cloned_app_handle).await;
 
-        if let Err(e) = result {
-            log::error!("Failed to calculate asset volumes: {}", e);
-            return Err(e);
+        match result {
+            Ok(stats) => statistics_cache.set_cache(stats),
+            Err(e) => {
+                log::error!("Failed to calculate asset volumes: {}", e);
+                return Err(e);
+            }
         }
-
-        statistics_cache.set_cache(result.unwrap());
 
         Ok(())
     })

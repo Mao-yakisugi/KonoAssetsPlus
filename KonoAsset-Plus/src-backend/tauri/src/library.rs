@@ -3,6 +3,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn symlink_abort_message(lang: &str) -> &'static str {
+    let lang = lang.to_ascii_lowercase();
+    if lang.starts_with("ja") {
+        "リンクを含むため中止しました"
+    } else if lang.starts_with("ko") {
+        "심볼릭 링크가 포함되어 중단되었습니다"
+    } else if lang.starts_with("zh") {
+        if ["tw", "hk", "mo", "hant"].iter().any(|v| lang.contains(v)) {
+            "因包含連結而已中止"
+        } else {
+            "因包含链接而中止"
+        }
+    } else {
+        "Aborted because a symlink or reparse point was detected"
+    }
+}
+
 fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
     fs::create_dir(target).map_err(|e| format!("{}: {e}", target.display()))?;
     for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
@@ -23,7 +40,8 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
                 != 0
             {
                 return Err(format!(
-                    "リンクを含むため中止しました: {}",
+                    "{}: {}",
+                    symlink_abort_message(&dialog_locale(Path::new("."))),
                     entry.path().display()
                 ));
             }
@@ -35,7 +53,7 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
             let mut output = fs::File::create_new(dest).map_err(|e| e.to_string())?;
             std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
         } else {
-            return Err("リンクを含むため中止しました".into());
+            return Err(symlink_abort_message(&dialog_locale(Path::new("."))).into());
         }
     }
     Ok(())

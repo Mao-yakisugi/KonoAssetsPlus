@@ -26,15 +26,15 @@ KonoAssetへのコントリビューションを行う時、必ずしもコー�
 - バグ報告や機能リクエストに関する Issue を作成する
 - 翻訳ファイルを作成または修正する
 - ドキュメントを作成または改善する
-- [Discussions](https://github.com/siloneco/KonoAsset/discussions) に寄せられた質問等に回答する
+- [Discussions](https://github.com/Mao-yakisugi/KonoAssetsPlus/discussions) に寄せられた質問等に回答する
 
 など、様々なコントリビューションの形があります。
 
 
 ### Issues
 
-コードに変更を加える前には [Issue](https://github.com/siloneco/KonoAsset/issues) を作成し、どのような変更を加えるのかについて議論を行うことを推奨します。  
-コードの変更に無関係な質問やトラブルシューティングなどは [Discussions](https://github.com/siloneco/KonoAsset/discussions) で行ってください。
+コードに変更を加える前には [Issue](https://github.com/Mao-yakisugi/KonoAssetsPlus/issues) を作成し、どのような変更を加えるのかについて議論を行うことを推奨します。  
+コードの変更に無関係な質問やトラブルシューティングなどは [Discussions](https://github.com/Mao-yakisugi/KonoAssetsPlus/discussions) で行ってください。
 
 Issue の解決に取り組む場合には、作業の衝突を避けるために自分自身をアサインしてください。  
 もしアサインする権限がない場合はコメント等を残し、その旨を表明してください。
@@ -59,7 +59,7 @@ PR 作成後に、その言語に長けた人へ翻訳ファイルの作成を�
 
 ### セキュリティに関係する報告
 
-もし脆弱性やそれに関係したバグを発見した場合、[GitHub Security Advisories](https://github.com/siloneco/KonoAsset/security/advisories/new) から問題を報告してください。  
+もし脆弱性やそれに関係したバグを発見した場合、[GitHub Security Advisories](https://github.com/Mao-yakisugi/KonoAssetsPlus/security/advisories/new) から問題を報告してください。  
 また、修正のコミットを自身で作成する場合、状況に応じて以下の対応を行ってください。
 
 - 修正配信前に PoC (Proof of Concept) が公開されることが危険だと考えられる場合

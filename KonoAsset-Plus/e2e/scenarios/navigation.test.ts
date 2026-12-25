@@ -29,8 +29,7 @@ test(
       { timeoutMsg: 'アプリのバージョンが正しく表示されませんでした' },
     )
     for (const href of [
-      'https://go.konoasset.dev/github',
-      'https://go.konoasset.dev/discord',
+      'https://github.com/siloneco/KonoAsset',
       'https://github.com/siloneco/KonoAsset/blob/develop/CHANGELOG.md',
       'https://github.com/siloneco',
       'https://github.com/Raifa21',

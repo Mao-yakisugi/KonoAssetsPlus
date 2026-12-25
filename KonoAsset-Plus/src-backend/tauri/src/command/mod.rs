@@ -1,6 +1,7 @@
 use tauri_specta::{Builder, collect_commands};
 
 mod asset;
+mod bridge;
 mod deep_link;
 mod external;
 mod file;
@@ -23,6 +24,8 @@ pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
         asset::delete::request_asset_deletion,
         asset::update::update_asset,
         asset::filter::get_filtered_asset_ids,
+        asset::reload::check_external_metadata_changes,
+        asset::reload::reload_metadata_from_disk,
         asset::status::get_load_status,
         asset::adapter::import_from_other_data_store,
         asset::adapter::export_as_konoasset_zip,
@@ -43,6 +46,8 @@ pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
         external::booth::get_booth_url,
         // アップデート関連
         update::common::check_for_update,
+        update::common::get_plus_updater_status,
+        update::common::check_for_update_manual,
         update::common::download_update,
         update::common::install_update,
         update::common::do_not_notify_update,
@@ -82,5 +87,12 @@ pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
         // AppState関係
         state::common::get_app_state,
         state::common::save_app_state,
+        // Local Bridge関係
+        bridge::get_local_bridge_status,
+        bridge::start_local_bridge,
+        bridge::check_local_bridge_port,
+        bridge::set_local_bridge_port,
+        bridge::get_local_bridge_token,
+        bridge::approve_local_full_token,
     ])
 }

@@ -31,6 +31,18 @@ export const usePreferenceContext = (): ReturnProps => {
       })
   }, [])
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    window.dispatchEvent(
+      new CustomEvent('kap:updater-pref-changed', {
+        detail: {
+          autoUpdate: preference.autoUpdate ?? true,
+          updateChannel: preference.updateChannel,
+        },
+      }),
+    )
+  }, [preference.autoUpdate, preference.updateChannel])
+
   const setPreferenceWithSave = async (
     pref: PreferenceStore,
     save: boolean,

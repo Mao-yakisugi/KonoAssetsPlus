@@ -4,7 +4,7 @@ import { FC } from 'react'
 
 type Props = {
   name: string
-  iconUrl: string
+  iconUrl?: string
 
   xUsername?: string
   githubUsername?: string
@@ -19,7 +19,7 @@ export const UserProfile: FC<Props> = ({
   return (
     <div className="flex flex-row items-center space-x-4">
       <Avatar className="select-none">
-        <AvatarImage src={iconUrl} alt={name} />
+        {iconUrl && <AvatarImage src={iconUrl} alt={name} />}
         <AvatarFallback>{name}</AvatarFallback>
       </Avatar>
       <div className="flex flex-col">

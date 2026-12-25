@@ -17,6 +17,8 @@ export const commands = {
 	requestAssetDeletion: (id: string) => typedError<null, string>(__TAURI_INVOKE("request_asset_deletion", { id })),
 	updateAsset: (payload: AssetUpdatePayload) => typedError<boolean, string>(__TAURI_INVOKE("update_asset", { payload })),
 	getFilteredAssetIds: (request: FilterRequest) => typedError<string[], string>(__TAURI_INVOKE("get_filtered_asset_ids", { request })),
+	checkExternalMetadataChanges: () => typedError<ExternalMetadataChanges, string>(__TAURI_INVOKE("check_external_metadata_changes")),
+	reloadMetadataFromDisk: () => typedError<ReloadMetadataResult, string>(__TAURI_INVOKE("reload_metadata_from_disk")),
 	getLoadStatus: () => __TAURI_INVOKE<LoadResult>("get_load_status"),
 	importFromOtherDataStore: (path: string) => typedError<string, string>(__TAURI_INVOKE("import_from_other_data_store", { path })),
 	exportAsKonoassetZip: (path: string) => typedError<string, string>(__TAURI_INVOKE("export_as_konoasset_zip", { path })),
@@ -34,6 +36,8 @@ export const commands = {
 	resolvePximgFilename: (url: string) => typedError<string, string>(__TAURI_INVOKE("resolve_pximg_filename", { url })),
 	getBoothUrl: (id: number) => typedError<string, string>(__TAURI_INVOKE("get_booth_url", { id })),
 	checkForUpdate: () => typedError<boolean, string>(__TAURI_INVOKE("check_for_update")),
+	getPlusUpdaterStatus: () => typedError<PlusUpdaterStatus, string>(__TAURI_INVOKE("get_plus_updater_status")),
+	checkForUpdateManual: () => typedError<ManualUpdateCheckResult, string>(__TAURI_INVOKE("check_for_update_manual")),
 	downloadUpdate: () => typedError<string, string>(__TAURI_INVOKE("download_update")),
 	installUpdate: () => typedError<null, string>(__TAURI_INVOKE("install_update")),
 	doNotNotifyUpdate: () => typedError<boolean, string>(__TAURI_INVOKE("do_not_notify_update")),
@@ -67,6 +71,12 @@ export const commands = {
 	requestStartupDeepLinkExecution: () => typedError<null, string>(__TAURI_INVOKE("request_startup_deep_link_execution")),
 	getAppState: () => typedError<AppState_Serialize, string>(__TAURI_INVOKE("get_app_state")),
 	saveAppState: (state: AppState_Deserialize) => typedError<null, string>(__TAURI_INVOKE("save_app_state", { state })),
+	getLocalBridgeStatus: () => __TAURI_INVOKE<LocalBridgeStatus>("get_local_bridge_status"),
+	startLocalBridge: () => __TAURI_INVOKE<LocalBridgeStatus>("start_local_bridge"),
+	checkLocalBridgePort: (port: number) => typedError<BridgePortCheckResult, string>(__TAURI_INVOKE("check_local_bridge_port", { port })),
+	setLocalBridgePort: (port: number) => typedError<SetBridgePortResult, string>(__TAURI_INVOKE("set_local_bridge_port", { port })),
+	getLocalBridgeToken: () => __TAURI_INVOKE<string | null>("get_local_bridge_token"),
+	approveLocalFullToken: () => typedError<string | null, string>(__TAURI_INVOKE("approve_local_full_token")),
 };
 
 /** Events */
@@ -193,6 +203,14 @@ export type DryOrActual = "dryRun" | "actualRun";
 
 export type EntryType = "directory" | "file";
 
+export type ExternalMetadataChanges = {
+	hasChanges: boolean,
+	addedCount: number,
+	updatedCount: number,
+	removedCount: number,
+	totalChangedCount: number,
+};
+
 export type FileInfo = {
 	fileName: string,
 	absolutePath: string,
@@ -236,6 +254,35 @@ export type LoadResult = {
 	message: string | null,
 };
 
+export type BridgePortCheckResult = {
+	port: number,
+	state: BridgePortState,
+	isAvailable: boolean,
+	conflictWarning: string | null,
+	suggestedPort: number | null,
+	bridgeVersion: string | null,
+};
+
+export type BridgePortState = "free" | "occupiedByBridge" | "occupiedByOther" | "invalidRange" | "reservedTestPort";
+
+export type LocalBridgeStatus = {
+	running: boolean,
+	exeFound: boolean,
+	port: number,
+	binaryPath: string | null,
+	error: string | null,
+};
+
+export type SetBridgePortResult = {
+	ok: boolean,
+	port: number,
+	previousPort: number,
+	errorCode: string | null,
+	conflictWarning: string | null,
+	suggestedPort: number | null,
+	restarted: boolean,
+};
+
 export type LocalizationData = LocalizationData_Serialize | LocalizationData_Deserialize;
 
 export type LocalizationData_Deserialize = {
@@ -274,10 +321,21 @@ export type LogEntry_Serialize = {
 
 export type LogLevel = "Error" | "Warn" | "Info" | "Debug" | "Trace";
 
+export type ManualUpdateCheckResult = { status: "upToDate"; currentVersion: string } | { status: "updateAvailable"; currentVersion: string; latestVersion: string } | { status: "notConfigured"; currentVersion: string; reason: string } | { status: "disabled"; currentVersion: string } | { status: "alreadyChecking"; currentVersion: string } | { status: "error"; currentVersion: string; message: string };
+
 export type OtherAsset = {
 	id: string,
 	description: AssetDescription,
 	category: string,
+};
+
+export type PlusUpdaterStatus = {
+	currentVersion: string,
+	configured: boolean,
+	autoUpdate: boolean,
+	updateChannel: UpdateChannel,
+	updateAvailable: boolean,
+	availableVersion: string | null,
 };
 
 export type PreAvatar = {
@@ -334,6 +392,13 @@ export type PrioritizedEntry = {
 export type ProgressEvent = {
 	percentage: number | null,
 	filename: string,
+};
+
+export type ReloadMetadataResult = {
+	totalAssets: number,
+	addedCount: number,
+	updatedCount: number,
+	removedCount: number,
 };
 
 export type ResetApplicationRequest = {
