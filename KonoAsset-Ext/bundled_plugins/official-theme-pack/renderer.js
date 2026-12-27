@@ -159,7 +159,7 @@
 
   function formatBytes(n) {
     const num = Number(n || 0);
-    if (num >= 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+    if (num >= 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} MiB`;
     if (num >= 1024) return `${Math.round(num / 1024)} KB`;
     return `${num} B`;
   }
@@ -353,7 +353,7 @@
         bgTitle.textContent = "2. 背景メディア（静止画・GIF・動画）";
         const bgHint = document.createElement("span");
         bgHint.className = "otp-muted";
-        bgHint.textContent = "PNG / JPG / WebP / GIF（最大25MB）・MP4 / WebM（最大60MB・ミュート自動ループ）";
+        bgHint.textContent = "PNG / JPG / WebP / GIF（最大25 MiB）・MP4 / WebM（最大60 MiB・ミュート自動ループ）";
         bgHead.append(bgTitle, bgHint);
         bgCard.appendChild(bgHead);
 
@@ -654,7 +654,7 @@
         fontTitle.textContent = "4. フォント・手持ちカスタムフォント";
         const fontHint = document.createElement("span");
         fontHint.className = "otp-muted";
-        fontHint.textContent = ".ttf / .otf / .woff / .woff2（最大25MB）に対応";
+        fontHint.textContent = ".ttf / .otf / .woff / .woff2（最大25 MiB）に対応";
         fontHead.append(fontTitle, fontHint);
         fontCard.appendChild(fontHead);
 

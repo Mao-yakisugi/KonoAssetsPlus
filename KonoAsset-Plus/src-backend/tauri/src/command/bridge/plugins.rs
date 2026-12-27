@@ -231,3 +231,11 @@ pub async fn stop_plugin(
     )
     .await
 }
+
+pub(super) fn media_path(plugin: &str, slot: &str) -> Result<String, String> {
+    let id = validate_plugin_id(plugin)?;
+    if !plugin_id::valid_key(slot, 32) || !plugin_id::safe_name(slot) {
+        return Err("invalid media slot".into());
+    }
+    Ok(format!("/api/plugins/{id}/media/{slot}"))
+}

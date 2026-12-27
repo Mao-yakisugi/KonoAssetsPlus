@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { commands } from '@/lib/bindings'
-import { fetchBridgeCommand, toBridgeResponse, openVerifiedBridge } from './fetchBridgeCommand'
+import { fetchBridgeCommand, fetchPluginMedia, toBridgeResponse, openVerifiedBridge } from './fetchBridgeCommand'
 
 vi.mock('@/lib/bindings', () => ({
   commands: {
@@ -8,6 +8,7 @@ vi.mock('@/lib/bindings', () => ({
     previewMigrationBundle: vi.fn(),
     stopPlugin: vi.fn(),
     localBridgeFetch: vi.fn(),
+    readPluginMediaChunk: vi.fn(),
   },
 }))
 
@@ -69,4 +70,19 @@ it('稼働中で確認済みの接続先が一致した場合だけブラウザ�
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it('メディアを順次読み込み、途中で更新された場合は結合しない', async () => {
+  const read = vi.mocked(commands.readPluginMediaChunk)
+  const part = (bodyBase64: string, revision = '1') => ({
+    status: 'ok' as const,
+    data: { contentType: 'image/png', total: 3, revision, bodyBase64 },
+  })
+  read.mockResolvedValueOnce(part('AAE=')).mockResolvedValueOnce(part('/w=='))
+  const response = await fetchPluginMedia('demo', 'banner')
+  expect(response.headers.get('content-type')).toBe('image/png')
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 1, 255]))
+  expect(read.mock.calls).toEqual([['demo', 'banner', 0], ['demo', 'banner', 2]])
+  read.mockResolvedValueOnce(part('AAE=')).mockResolvedValueOnce(part('/w==', '2'))
+  await expect((await fetchPluginMedia('demo', 'banner')).blob()).rejects.toThrow('changed')
 })

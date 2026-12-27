@@ -25,9 +25,7 @@ export function toBridgeResponse(res: Awaited<ReturnType<typeof fetchBridgeComma
   const { status, contentType, bodyBase64 } = res.data
   const headers = new Headers()
   if (contentType) headers.set('content-type', contentType)
-  const binary = atob(bodyBase64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  const bytes = decodeBridgeBody(bodyBase64)
   return new Response(bytes.length ? bytes : null, { status, headers })
 }
 
@@ -38,4 +36,37 @@ export function openVerifiedBridge(
   if (!status.running || origin !== 'http://127.0.0.1:' + status.port) return false
   window.open(origin, '_blank', 'noopener,noreferrer')
   return true
+}
+
+function decodeBridgeBody(bodyBase64: string) {
+  const binary = atob(bodyBase64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+// 最初の範囲でサイズ・種類・更新時刻を固定して、読み手の要求に合わせて次の範囲を取得する。
+export async function fetchPluginMedia(pluginId: string, slot: string): Promise<Response> {
+  const read = async (offset: number) => {
+    const result = await commands.readPluginMediaChunk(pluginId, slot, offset)
+    if (result.status === 'error') throw new Error(result.error)
+    return result.data
+  }
+  const first = await read(0)
+  const { total, revision, contentType } = first
+  let offset = 0
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const part = offset === 0 ? first : await read(offset)
+      if (part.total !== total || part.revision !== revision || part.contentType !== contentType) {
+        throw new Error('Plugin media changed during transfer')
+      }
+      const bytes = decodeBridgeBody(part.bodyBase64)
+      if (!bytes.length || offset + bytes.length > total) throw new Error('Invalid media chunk')
+      offset += bytes.length
+      controller.enqueue(bytes)
+      if (offset === total) controller.close()
+    },
+  })
+  return new Response(stream, { headers: { 'content-type': contentType, 'content-length': String(total) } })
 }

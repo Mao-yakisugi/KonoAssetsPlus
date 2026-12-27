@@ -2,6 +2,7 @@
 mod http;
 mod iframe;
 mod mcp;
+mod media;
 mod migration;
 mod open;
 mod plugins;
@@ -18,6 +19,7 @@ pub struct LocalBridgeFetchResponse {
 }
 pub use iframe::*;
 pub use mcp::*;
+pub use media::*;
 pub use migration::*;
 pub use open::*;
 pub use plugins::*;

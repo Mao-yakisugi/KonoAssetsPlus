@@ -13,7 +13,7 @@ import {
 } from '@/lib/bindings'
 import { usePlusI18n } from '@/lib/plus-i18n'
 import { isExtDisabled, useAssetBoxStore } from '@/stores/AssetBoxStore'
-import { fetchBridgeCommand, toBridgeResponse, openVerifiedBridge } from './fetchBridgeCommand'
+import { fetchBridgeCommand, fetchPluginMedia, toBridgeResponse, openVerifiedBridge } from './fetchBridgeCommand'
 import {
   AlertCircle,
   ExternalLink,
@@ -199,6 +199,10 @@ export const StatusBarBridgeControl: FC = () => {
         authorizedFetch: async (url: string, init: RequestInit = {}): Promise<Response> => {
           const path = normalizeBridgePath(url)
           const method = (init.method ?? 'GET').toUpperCase()
+          if (method === 'GET' && init.body == null) {
+            const media = /^\/api\/plugins\/([a-z0-9_-]+)\/media\/([a-z0-9_-]+)$/.exec(path)
+            if (media) return fetchPluginMedia(media[1], media[2])
+          }
           const headersObj: Record<string, string> = {}
           if (init.headers) {
             new Headers(init.headers).forEach((value, key) => {

@@ -76,6 +76,7 @@ export const commands = {
 	checkLocalBridgePort: (port: number) => typedError<BridgePortCheckResult, string>(__TAURI_INVOKE("check_local_bridge_port", { port })),
 	setLocalBridgePort: (port: number) => typedError<SetBridgePortResult, string>(__TAURI_INVOKE("set_local_bridge_port", { port })),
 	localBridgeFetch: (path: string, method: string | null, headers: { [key in string]: string } | null, body: string | null) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("local_bridge_fetch", { path, method, headers, body })),
+	readPluginMediaChunk: (pluginId: string, slot: string, offset: number) => typedError<PluginMediaChunk, string>(__TAURI_INVOKE("read_plugin_media_chunk", { pluginId, slot, offset })),
 	getMcpStatus: () => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("get_mcp_status")),
 	previewMigrationBundle: (body: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("preview_migration_bundle", { body })),
 	stopPlugin: (pluginId: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("stop_plugin", { pluginId })),
@@ -361,6 +362,13 @@ export type OtherAsset = {
 	id: string,
 	description: AssetDescription,
 	category: string,
+};
+
+export type PluginMediaChunk = {
+	contentType: string,
+	total: number,
+	revision: string,
+	bodyBase64: string,
 };
 
 export type PlusUpdaterStatus = {

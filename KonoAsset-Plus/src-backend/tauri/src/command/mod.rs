@@ -93,6 +93,7 @@ pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
         bridge::check_local_bridge_port,
         bridge::set_local_bridge_port,
         bridge::local_bridge_fetch,
+        bridge::read_plugin_media_chunk,
         bridge::get_mcp_status,
         bridge::preview_migration_bundle,
         bridge::stop_plugin,

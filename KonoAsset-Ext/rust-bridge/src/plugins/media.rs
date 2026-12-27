@@ -245,7 +245,8 @@ pub(super) fn serve(
         path
     };
     let mut file = fs::File::open(&path)?;
-    let total = file.metadata()?.len();
+    let metadata = file.metadata()?;
+    let total = metadata.len();
     let limit = if headers.is_some() {
         kind(&ext(&path)).context("Unknown media type")?.1
     } else {
@@ -260,10 +261,7 @@ pub(super) fn serve(
         .header("cache-control", "no-store")
         .header("x-content-type-options", "nosniff")
         .header("content-security-policy", "sandbox")
-        .header(
-            "content-type",
-            mime(&suffix).context("Unknown asset type")?,
-        );
+        .header("content-type", mime(&suffix).context("Unknown asset type")?);
     if suffix == "svg" {
         res = res.header("content-disposition", "attachment");
     }
@@ -281,7 +279,12 @@ pub(super) fn serve(
                     .header("content-length", "0")
                     .body(Body::empty())?);
             };
+            let revision = metadata
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
             res = res
+                .header("x-kap-media-revision", revision.to_string())
                 .status(206)
                 .header("content-range", format!("bytes {start}-{end}/{total}"));
             file.seek(SeekFrom::Start(start))?;

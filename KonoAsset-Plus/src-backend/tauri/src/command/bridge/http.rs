@@ -14,13 +14,11 @@ pub(super) fn resolve_verified_bridge_port(verified_port: Option<u16>) -> Result
     }
 }
 
-#[cfg(any(test, all(windows, not(feature = "e2e"))))]
 pub(super) fn encode_base64(input: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(input)
 }
 
-#[cfg(any(test, all(windows, not(feature = "e2e"))))]
 fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut pos = 0;
@@ -51,7 +49,6 @@ fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-#[cfg(any(test, all(windows, not(feature = "e2e"))))]
 pub(super) fn parse_http_response(raw: &[u8]) -> Result<LocalBridgeFetchResponse, String> {
     let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err("malformed HTTP response".to_string());
@@ -87,14 +84,14 @@ pub(super) fn parse_http_response(raw: &[u8]) -> Result<LocalBridgeFetchResponse
 
     let body_slice = &raw[header_end + 4..];
     let body_bytes = if is_chunked {
-        decode_chunked_body(body_slice)?
+        std::borrow::Cow::Owned(decode_chunked_body(body_slice)?)
     } else if let Some(len) = content_length {
         if len > body_slice.len() {
             return Err("truncated HTTP response body".to_string());
         }
-        body_slice[..len].to_vec()
+        std::borrow::Cow::Borrowed(&body_slice[..len])
     } else {
-        body_slice.to_vec()
+        std::borrow::Cow::Borrowed(body_slice)
     };
 
     Ok(LocalBridgeFetchResponse {
@@ -119,12 +116,32 @@ pub(super) async fn execute_verified_bridge_fetch(
     extra_headers: Vec<(String, String)>,
     body: Option<String>,
 ) -> Result<LocalBridgeFetchResponse, String> {
+    verified_request(
+        app,
+        path,
+        method,
+        extra_headers,
+        body,
+        16 * 1024 * 1024,
+        parse_http_response,
+    )
+    .await
+}
+
+pub(super) async fn verified_request<T: Send + 'static>(
+    app: AppHandle,
+    path: String,
+    method: &'static str,
+    extra_headers: Vec<(String, String)>,
+    body: Option<String>,
+    limit: usize,
+    parse: impl FnOnce(&[u8]) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     #[cfg(all(windows, not(feature = "e2e")))]
     {
-        const MAX_BRIDGE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
         let resources = app.path().resource_dir().ok();
         let local_data = crate::app_paths::local_data_dir(&app).ok();
-        tokio::task::spawn_blocking(move || -> Result<LocalBridgeFetchResponse, String> {
+        tokio::task::spawn_blocking(move || -> Result<T, String> {
             use std::io::{Read, Write};
             use std::net::{SocketAddr, TcpStream};
             use std::time::Duration;
@@ -171,7 +188,7 @@ pub(super) async fn execute_verified_bridge_fetch(
                 match stream.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        if raw.len() + n > MAX_BRIDGE_RESPONSE_BYTES {
+                        if raw.len() + n > limit {
                             return Err("local bridge response exceeded size limit".to_string());
                         }
                         raw.extend_from_slice(&buf[..n]);
@@ -179,7 +196,7 @@ pub(super) async fn execute_verified_bridge_fetch(
                     Err(e) => return Err(format!("read error: {e}")),
                 }
             }
-            parse_http_response(&raw)
+            parse(&raw)
         })
         .await
         .map_err(|e| format!("bridge fetch task join error: {e}"))?
@@ -187,7 +204,7 @@ pub(super) async fn execute_verified_bridge_fetch(
 
     #[cfg(not(all(windows, not(feature = "e2e"))))]
     {
-        let _ = (app, path, method, extra_headers, body);
+        let _ = (app, path, method, extra_headers, body, limit, parse);
         Err("Local bridge is only supported on Windows".to_string())
     }
 }

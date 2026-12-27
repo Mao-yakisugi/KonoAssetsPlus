@@ -102,6 +102,21 @@ test("配布用ブリッジで認証、フォルダー取り込み、サムネ�
     const saved = await fetch(url, { headers });
     assert.equal(saved.status, 200);
     assert.deepEqual(Buffer.from(await saved.arrayBuffer()), png);
+    // 従来の 16 MiB 境界を超えた位置も、実際の配布バイナリから 1 MiB 単位で取り出す。
+    const chunk = 1024 * 1024;
+    const large = Buffer.concat([png, Buffer.alloc(16 * chunk, 0x35)]);
+    await api.theme.uploadMedia("banner", "large.png", large);
+    let revision;
+    for (let start = 0; start < large.length; start += chunk) {
+      const end = Math.min(start + chunk, large.length);
+      const part = await fetch(url, { headers: { ...headers, Range: "bytes=" + start + "-" + (start + chunk - 1) } });
+      assert.equal(part.status, 206);
+      assert.equal(part.headers.get("content-range"), "bytes " + start + "-" + (end - 1) + "/" + large.length);
+      revision ??= part.headers.get("x-kap-media-revision");
+      assert.ok(revision);
+      assert.equal(part.headers.get("x-kap-media-revision"), revision);
+      assert.ok(Buffer.from(await part.arrayBuffer()).equals(large.subarray(start, end)));
+    }
   });
   await t.test("通常環境でフォルダー指定を拒否する", async () => {
     const response = await post("/api/plugins/install/folder", { folderPath: data });
