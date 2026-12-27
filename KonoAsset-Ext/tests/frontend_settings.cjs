@@ -660,7 +660,18 @@ test("popup.js の renderStatusCard は翻訳文字列をテキストとして�
 });
 
 test("拡張機能の表示には HTML 文字列の挿入を使用しない", () => {
-  for (const name of ["popup", "dashboard-health", "dashboard-storage", "content_booth", "content_vtyle"]) {
+  for (const name of [
+    "popup",
+    "dashboard-health",
+    "dashboard-storage",
+    "dashboard-ui",
+    "dashboard-organize",
+    "dashboard-unity-booth",
+    "dashboard-autocat-modal",
+    "dashboard-downloads-outfits",
+    "content_booth",
+    "content_vtyle",
+  ]) {
     const text = fs.readFileSync(path.join(__dirname, "../extension", name + ".js"), "utf8");
     assert.doesNotMatch(text, /\b(?:innerHTML|insertAdjacentHTML)\b/, name);
   }
@@ -668,9 +679,14 @@ test("拡張機能の表示には HTML 文字列の挿入を使用しない", ()
 
 test("H-01: リポジトリ内の実コードに本家ディープリンク konoasset:// が混入していないこと", () => {
   const repoRoot = path.resolve(__dirname, "../..");
-  const dashSource = fs.readFileSync(path.join(repoRoot, "KonoAsset-Ext/extension/dashboard.js"), "utf8");
-  assert.equal(dashSource.includes("konoassets-plus://add-asset?path="), true, "dashboard.js が konoassets-plus:// を使用していません");
-  assert.equal(dashSource.includes("konoasset://"), false, "dashboard.js に本家スキーム konoasset:// が残存しています");
+  const dashSource = [
+    "KonoAsset-Ext/extension/dashboard.js",
+    "KonoAsset-Ext/extension/dashboard-unity-booth.js",
+  ]
+    .map((rel) => fs.readFileSync(path.join(repoRoot, rel), "utf8"))
+    .join("\n");
+  assert.equal(dashSource.includes("konoassets-plus://add-asset?path="), true, "dashboard スクリプトが konoassets-plus:// を使用していません");
+  assert.equal(dashSource.includes("konoasset://"), false, "dashboard スクリプトに本家スキーム konoasset:// が残存しています");
 
   const scanRoots = [
     path.join(repoRoot, "KonoAsset-Ext/extension"),

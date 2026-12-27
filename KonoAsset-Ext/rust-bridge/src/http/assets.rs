@@ -10,6 +10,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use super::error;
 
 const HTML: &str = "text/html; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "application/javascript; charset=utf-8";
 const PNG: &str = "image/png";
 const MAX_THUMBNAIL_BYTES: u64 = 20 * 1024 * 1024;
@@ -26,9 +27,15 @@ fn bundled(name: &str) -> io::Result<Bytes> {
     }
     files!(
         "dashboard.html",
+        "dashboard.css",
         "dashboard.js",
         "dashboard-health.js",
         "dashboard-storage.js",
+        "dashboard-ui.js",
+        "dashboard-organize.js",
+        "dashboard-unity-booth.js",
+        "dashboard-autocat-modal.js",
+        "dashboard-downloads-outfits.js",
         "i18n.js",
         "plugin-frame.js",
         "icons/icon-32.png",
@@ -135,9 +142,16 @@ pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::R
     }
     let name = match path {
         "/" | "/dashboard.html" => "dashboard.html",
-        "/dashboard.js" | "/dashboard-health.js" | "/dashboard-storage.js" | "/i18n.js" => {
-            &path[1..]
-        }
+        "/dashboard.css"
+        | "/dashboard.js"
+        | "/dashboard-health.js"
+        | "/dashboard-storage.js"
+        | "/dashboard-ui.js"
+        | "/dashboard-organize.js"
+        | "/dashboard-unity-booth.js"
+        | "/dashboard-autocat-modal.js"
+        | "/dashboard-downloads-outfits.js"
+        | "/i18n.js" => &path[1..],
         "/icons/icon-32.png" => "icons/icon-32.png",
         "/plugin-frame" => "plugin-frame.js",
         _ => {
@@ -169,6 +183,9 @@ pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::R
             bytes,
         )
             .into_response());
+    }
+    if name == "dashboard.css" {
+        return Ok(([(header::CONTENT_TYPE, CSS)], bytes).into_response());
     }
     if name != "dashboard.html" {
         return Ok(([(header::CONTENT_TYPE, JS)], bytes).into_response());
@@ -408,7 +425,7 @@ mod tests {
             .unwrap();
         assert!(csp.contains("default-src 'self'"));
         assert!(csp.contains("script-src 'self'"));
-        assert!(csp.contains("style-src 'self' 'sha256-"));
+        assert!(csp.contains("style-src 'self';"));
         assert!(csp.contains("style-src-attr 'unsafe-inline'"));
         assert!(!csp.contains("style-src 'self' 'unsafe-inline'"));
         assert!(csp.contains("img-src 'self' data: blob: https:"));
