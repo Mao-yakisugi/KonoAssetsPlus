@@ -12,12 +12,6 @@ echo [KonoAsset-Ext] Starting local bridge at http://127.0.0.1:%BRIDGE_PORT%/ ..
 set "BRIDGE_EXE="
 if exist "%~dp0KonoAsset-Bridge.exe" (
     set "BRIDGE_EXE=%~dp0KonoAsset-Bridge.exe"
-) else if exist "%~dp0rust-bridge\target\x86_64-pc-windows-msvc\release\KonoAsset-Bridge.exe" (
-    set "BRIDGE_EXE=%~dp0rust-bridge\target\x86_64-pc-windows-msvc\release\KonoAsset-Bridge.exe"
-) else if exist "%~dp0rust-bridge\target\release\KonoAsset-Bridge.exe" (
-    set "BRIDGE_EXE=%~dp0rust-bridge\target\release\KonoAsset-Bridge.exe"
-) else if exist "%~dp0rust-bridge\KonoAsset-Bridge.exe" (
-    set "BRIDGE_EXE=%~dp0rust-bridge\KonoAsset-Bridge.exe"
 )
 
 if defined BRIDGE_EXE goto USE_RUST
@@ -25,7 +19,7 @@ goto NO_BRIDGE
 
 :NO_BRIDGE
 echo [ERROR] KonoAsset-Bridge.exe not found.
-echo Please place KonoAsset-Bridge.exe in KonoAsset-Ext\ and try again.
+echo Please build and sync it with: powershell -File KonoAsset-Ext\rust-bridge\sync_bridge.ps1
 set "EXIT_CODE=1"
 goto END
 

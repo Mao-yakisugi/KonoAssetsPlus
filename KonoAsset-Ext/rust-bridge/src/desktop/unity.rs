@@ -1,22 +1,28 @@
 use super::{
-    Context, Path, PathBuf, Result, Value, check_path, config, ensure, json, open, simulated, text,
+    Context, Path, PathBuf, Result, Value, check_path, config, ensure, json, open_unity_asset,
+    simulated, text,
 };
 use crate::{
+    App,
     assets::{self, values},
-    boxes, storage,
+    boxes,
+    library_io::LibraryIo,
+    storage,
 };
 use anyhow::{Context as _, bail};
 use std::{fs, io, path::Component};
 
 pub(super) fn route(
-    ctx: &mut Context,
+    app: &App,
+    job: &LibraryIo,
     path: &str,
     body: Option<&Value>,
 ) -> Result<Option<(u16, Value)>> {
+    let ctx = job.view();
     let data = match (path, body) {
-        ("/api/unity/projects", body) => projects(ctx, body)?,
+        ("/api/unity/projects", body) => projects(app, job, body)?,
         ("/api/unity/history", None) => history(ctx)?,
-        ("/api/unity/send", Some(b)) => send(ctx, b)?,
+        ("/api/unity/send", Some(b)) => send(app, job, b)?,
         (_, None)
             if let Some(id) = path
                 .strip_prefix("/api/unity/assets/")
@@ -35,7 +41,7 @@ pub(super) fn route(
             else {
                 return Ok(Some((404, json!({"error":"Outfit not found"}))));
             };
-            send_outfit(ctx, &outfit, b)?
+            send_outfit(app, job, &outfit, b)?
         }
         _ => return Ok(None),
     };
@@ -83,7 +89,7 @@ fn check_project(ctx: &Context, path: &Path) -> Result<()> {
         matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_))),
         "Unityプロジェクトはローカルドライブを指定してください"
     );
-    if ctx.config["port"] == 18322 {
+    if config::is_test_port(&ctx.config) {
         let plugin = config::plugin(&ctx.config);
         let base = if path.starts_with(&plugin) {
             &plugin
@@ -102,22 +108,138 @@ fn check_project(ctx: &Context, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn projects(ctx: &mut Context, body: Option<&Value>) -> Result<Value> {
-    if let Some(b) = body {
-        let mut projects = Vec::new();
-        if let Some(raw) = b.get("projects") {
-            for project in raw.as_array().context("projects must be a list")? {
-                let path = text(&project["path"]).trim();
-                if !path.is_empty() {
-                    check_project(ctx, &assets::local(path))?;
-                    projects.push(json!({"name":text(&project["name"]).trim(),"path":path}));
-                }
-            }
-        }
-        ctx.update_config(json!({"unity_projects":projects}))?;
+fn normalize_project_compare_key(path: &Path) -> Option<String> {
+    let s = path.to_string_lossy();
+    if cfg!(windows) && s.starts_with(r"\\?\UNC\") {
+        return None;
     }
+    let clean = if cfg!(windows) {
+        s.strip_prefix(r"\\?\").unwrap_or(&s).replace('/', "\\")
+    } else {
+        s.into_owned()
+    };
+    let trimmed = if clean.len() > 3 || (!cfg!(windows) && clean.len() > 1) {
+        clean.trim_end_matches(['\\', '/']).to_owned()
+    } else {
+        clean
+    };
+    Some(if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed
+    })
+}
+
+fn is_valid_unity_project_dir(path: &Path) -> bool {
+    let Ok(canonical_root) = crate::resolve(path) else {
+        return false;
+    };
+    ["Assets", "ProjectSettings"].iter().all(|part| {
+        let dir = canonical_root.join(part);
+        check_path(&canonical_root, &dir).is_ok()
+            && dir.is_dir()
+            && crate::resolve(&dir).is_ok_and(|resolved| resolved.starts_with(&canonical_root))
+    })
+}
+
+/// FIND-02: 送信先プロジェクトは `unity_projects` に登録済みかつ有効な Unity プロジェクトに限定する。
+fn validate_registered_unity_project(ctx: &Context, raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    ensure!(!trimmed.is_empty(), "projectPath が指定されていません");
+    ensure!(
+        !trimmed.chars().any(char::is_control),
+        "projectPath に不正な文字が含まれています"
+    );
+    ensure!(
+        !trimmed.starts_with(r"\\") && !trimmed.starts_with("//"),
+        "Unityプロジェクトはローカルドライブを指定してください"
+    );
+    let candidate = assets::local(trimmed);
+    check_project(ctx, &candidate)?;
+    ensure!(
+        candidate.is_dir(),
+        missing(format!("Unity project directory not found: {raw}"))
+    );
+    let canonical = crate::resolve(&candidate)?;
+    check_project(ctx, &canonical)?;
+    let target_key = normalize_project_compare_key(&canonical)
+        .context("Unityプロジェクトパスを正規化できません")?;
+    let registered = values(&ctx.config["unity_projects"]).iter().any(|p| {
+        let entry_raw = text(&p["path"]).trim();
+        if entry_raw.is_empty() || entry_raw.starts_with(r"\\") || entry_raw.starts_with("//") {
+            return false;
+        }
+        let entry_path = assets::local(entry_raw);
+        if check_project(ctx, &entry_path).is_err() || !entry_path.is_dir() {
+            return false;
+        }
+        let Ok(entry_canonical) = crate::resolve(&entry_path) else {
+            return false;
+        };
+        normalize_project_compare_key(&entry_canonical).as_deref() == Some(target_key.as_str())
+    });
+    ensure!(
+        registered,
+        "未登録のUnityプロジェクトには送信できません。先にプロジェクトを登録してください"
+    );
+    ensure!(
+        is_valid_unity_project_dir(&canonical),
+        "有効なUnityプロジェクトではありません（Assets と ProjectSettings フォルダが必要です）"
+    );
+    Ok(canonical)
+}
+
+fn validate_projects(ctx: &Context, body: &Value) -> Result<Vec<Value>> {
+    let entries = body["projects"]
+        .as_array()
+        .context("projects must be a list")?;
+    ensure!(entries.len() <= 64, "Unityプロジェクトは最大64件です");
+    let mut projects = Vec::new();
+    for item in entries {
+        ensure!(item.is_object(), "Invalid Unity project");
+        // 設定画面の未入力行は保存しない。
+        if item.as_object().is_some_and(|o| o.is_empty()) {
+            continue;
+        }
+        let path = item["path"]
+            .as_str()
+            .context("Invalid Unity project path")?;
+        let label = item
+            .get("name")
+            .map_or(Some(""), Value::as_str)
+            .context("Invalid Unity project name")?;
+        for (value, limit) in [(path, 1024), (label, 128)] {
+            ensure!(
+                value.chars().count() <= limit && !value.chars().any(char::is_control),
+                "Unityプロジェクトの入力が長すぎるか制御文字を含んでいます"
+            );
+        }
+        let path = path.trim();
+        ensure!(!path.is_empty(), "Unityプロジェクトのパスが必要です");
+        let dir = assets::local(path);
+        check_project(ctx, &dir)?;
+        ensure!(
+            is_valid_unity_project_dir(&dir),
+            "Assets と ProjectSettings フォルダが必要です"
+        );
+        projects.push(json!({"name":label.trim(),"path":path}));
+    }
+    Ok(projects)
+}
+
+fn projects(app: &App, job: &LibraryIo, body: Option<&Value>) -> Result<Value> {
+    let ctx = job.view();
+    let saved;
+    let entries = if let Some(b) = body {
+        saved = validate_projects(ctx, b)?;
+        job.current(app)?
+            .update_config(json!({"unity_projects":saved}))?;
+        &saved[..]
+    } else {
+        values(&ctx.config["unity_projects"])
+    };
     let mut items = Vec::new();
-    for p in values(&ctx.config["unity_projects"]) {
+    for p in entries {
         let raw = text(&p["path"]).trim();
         let path = assets::local(raw);
         let exists = check_project(ctx, &path).is_ok() && path.is_dir();
@@ -282,7 +404,8 @@ fn history(ctx: &Context) -> Result<Value> {
 }
 
 struct Handoff<'a> {
-    ctx: &'a Context,
+    app: &'a App,
+    job: &'a LibraryIo,
     project_name: &'a str,
     project: &'a Path,
     mode: &'a str,
@@ -290,18 +413,19 @@ struct Handoff<'a> {
 
 impl Handoff<'_> {
     fn check_destination(&self, path: &Path) -> Result<()> {
-        check_project(self.ctx, path)?;
+        check_project(self.job.view(), path)?;
         // 送信先自体が本体の保存先に含まれる場合も通常の書き込み保護を適用する。
-        if crate::resolve(path)?.starts_with(&self.ctx.library_root) {
-            self.ctx.check_import()
+        if crate::resolve(path)?.starts_with(&self.job.view().library_root) {
+            self.job.view().check_import()
         } else {
-            self.ctx.check_identity()
+            self.job.view().check_identity()
         }
     }
 
     fn log(&self, id: &str, asset_name: &str, src: &Path, dest: &Path) -> Result<Value> {
-        self.ctx.check_identity()?;
-        Ok(self.ctx.conn()?.query_row(
+        let live = self.job.current(self.app)?;
+        live.check_identity()?;
+        Ok(live.conn()?.query_row(
             "INSERT INTO unity_handoff_logs (asset_id,asset_name,project_name,project_path,file_name,mode,dest_path,sent_at)
             VALUES (?,?,?,?,?,?,?,?) RETURNING *",
             rusqlite::params![id,asset_name,self.project_name,self.project.to_string_lossy(),name(src),self.mode,dest.to_string_lossy(),crate::now()],
@@ -310,11 +434,13 @@ impl Handoff<'_> {
 
     // 書き込み途中のファイルを公開せず、同名ファイルはメモも含めて上書きしない。
     fn save(&self, dir: &Path, filename: &str, mut input: impl io::Read) -> Result<PathBuf> {
-        let ctx = self.ctx;
+        let ctx = self.job.view();
         self.check_destination(dir)?;
         fs::create_dir_all(dir)?;
         check_project(ctx, dir)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        #[cfg(test)]
+        crate::library_io::pause_for_test("copy");
         io::copy(&mut input, &mut temp)?;
         temp.as_file().sync_all()?;
         let stem = Path::new(filename)
@@ -323,6 +449,8 @@ impl Handoff<'_> {
             .to_string_lossy();
         let suffix = extension(Path::new(filename));
         self.check_destination(temp.path())?;
+        self.job.current(self.app)?.check_identity()?;
+        validate_registered_unity_project(ctx, &self.project.to_string_lossy())?;
         for i in 0..100_000 {
             let dest = if i == 0 {
                 dir.join(filename)
@@ -342,19 +470,20 @@ impl Handoff<'_> {
     }
 
     fn copy(&self, src: &Path, dir: &Path, id: &str, label: &str) -> Result<(PathBuf, Value)> {
-        check_path(&self.ctx.library_root, src)?;
+        check_path(&self.job.view().library_root, src)?;
         let dest = self.save(dir, name(src), fs::File::open(src)?)?;
         let log = self.log(id, label, src, &dest)?;
         Ok((dest, log))
     }
 }
 
-fn send(ctx: &Context, b: &Value) -> Result<Value> {
+fn send(app: &App, job: &LibraryIo, b: &Value) -> Result<Value> {
+    let ctx = job.view();
     let mode = match text(&b["mode"]) {
         "" | "copy_to_inbox" => "copy_to_inbox",
         "open_in_unity" => {
             ensure!(
-                ctx.config["port"] != 18322,
+                !config::is_test_port(&ctx.config),
                 "テスト環境ではUnityを起動できません"
             );
             "open_in_unity"
@@ -388,7 +517,8 @@ fn send(ctx: &Context, b: &Value) -> Result<Value> {
             if ext.is_empty() { "(none)" } else { &ext }
         );
         let launch = Handoff {
-            ctx,
+            app,
+            job,
             mode,
             project: Path::new(raw),
             project_name: if project_name.is_empty() {
@@ -397,10 +527,10 @@ fn send(ctx: &Context, b: &Value) -> Result<Value> {
                 project_name
             },
         };
-        ctx.check_identity()?;
+        job.current(app)?.check_identity()?;
         check_path(&ctx.library_root, &src)?;
         if !simulated(&ctx.config) {
-            open(src.as_os_str())?;
+            open_unity_asset(&src)?;
         }
         let win = windows_path(&src);
         let log = launch.log(id, label, &src, Path::new(&win))?;
@@ -410,14 +540,10 @@ fn send(ctx: &Context, b: &Value) -> Result<Value> {
         !raw.trim().is_empty(),
         "projectPath is required for copy_to_inbox mode"
     );
-    let project = assets::local(raw);
-    check_project(ctx, &project)?;
-    ensure!(
-        project.is_dir(),
-        missing(format!("Unity project directory not found: {raw}"))
-    );
+    let project = validate_registered_unity_project(ctx, raw)?;
     let export = Handoff {
-        ctx,
+        app,
+        job,
         mode,
         project: &project,
         project_name: if project_name.is_empty() {
@@ -445,18 +571,14 @@ fn send(ctx: &Context, b: &Value) -> Result<Value> {
     )
 }
 
-fn send_outfit(ctx: &Context, outfit: &Value, b: &Value) -> Result<Value> {
+fn send_outfit(app: &App, job: &LibraryIo, outfit: &Value, b: &Value) -> Result<Value> {
+    let ctx = job.view();
     let raw = text(&b["projectPath"]).trim();
-    ensure!(!raw.is_empty(), "projectPath が指定されていません");
-    let project = assets::local(raw);
-    check_project(ctx, &project)?;
-    ensure!(
-        project.is_dir(),
-        missing(format!("Unity project path not found: {raw}"))
-    );
+    let project = validate_registered_unity_project(ctx, raw)?;
     let project_name = text(&b["projectName"]);
     let export = Handoff {
-        ctx,
+        app,
+        job,
         mode: "outfit_batch_copy",
         project: &project,
         project_name: if project_name.is_empty() {
@@ -511,5 +633,68 @@ mod tests {
         assert_eq!(folder(" coM9 ", ""), "_coM9");
         assert_eq!(folder("A<B/C", ""), "A_B_C");
         assert_eq!(folder(&"水".repeat(61), "").chars().count(), 60);
+    }
+
+    #[test]
+    fn find02_rejects_unregistered_or_invalid_unity_projects() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let reg_valid = root.join("RegisteredValid");
+        fs::create_dir_all(reg_valid.join("Assets"))?;
+        fs::create_dir_all(reg_valid.join("ProjectSettings"))?;
+        let reg_incomplete = root.join("RegisteredIncomplete");
+        fs::create_dir_all(reg_incomplete.join("Assets"))?;
+        let unregistered = root.join("UnregisteredValid");
+        fs::create_dir_all(unregistered.join("Assets"))?;
+        fs::create_dir_all(unregistered.join("ProjectSettings"))?;
+
+        let ctx = Context {
+            config: json!({
+                "port": 18322,
+                "plugin_data_dir": root,
+                "unity_projects": [
+                    { "name": "Valid", "path": reg_valid },
+                    { "name": "Incomplete", "path": reg_incomplete }
+                ]
+            }),
+            library_id: None,
+            managed: false,
+            path: root.join("config.json"),
+            db: None,
+            library_root: root.to_path_buf(),
+            desktop: crate::desktop::Desktop::default(),
+            watch_cache: Default::default(),
+            settings_changed: tokio::sync::watch::channel(()).0,
+            read_snapshot: Default::default(),
+        };
+
+        let valid = json!({"path":reg_valid, "name":"Unity"});
+        assert_eq!(
+            validate_projects(&ctx, &json!({"projects":[valid]}))?.len(),
+            1
+        );
+        for entry in [
+            json!({"path":reg_incomplete}),
+            json!({"path":reg_valid,"name":"a\nb"}),
+            json!({"path":reg_valid,"name":"a".repeat(129)}),
+            json!({"path":format!("{}\r",reg_valid.display())}),
+            json!({"path":"a".repeat(1025)}),
+        ] {
+            assert!(validate_projects(&ctx, &json!({"projects":[entry]})).is_err());
+        }
+        assert!(validate_projects(&ctx, &json!({"projects":vec![valid;65]})).is_err());
+        // Registered & valid Unity project is allowed.
+        assert!(validate_registered_unity_project(&ctx, &reg_valid.to_string_lossy()).is_ok());
+        // Unregistered directory is rejected even if Assets/ProjectSettings exist.
+        assert!(validate_registered_unity_project(&ctx, &unregistered.to_string_lossy()).is_err());
+        // Registered directory missing ProjectSettings is rejected.
+        assert!(
+            validate_registered_unity_project(&ctx, &reg_incomplete.to_string_lossy()).is_err()
+        );
+        // UNC / relative / control-char paths are rejected.
+        for bad in [r"\\server\share\proj", "relative/path", "C:\\proj\u{0000}"] {
+            assert!(validate_registered_unity_project(&ctx, bad).is_err());
+        }
+        Ok(())
     }
 }

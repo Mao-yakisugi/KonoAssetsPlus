@@ -10,7 +10,33 @@ use subtle::ConstantTimeEq;
 
 const REDACTED_TOKEN_PLACEHOLDER: &str = "<REVEAL_OR_ROTATE_TOKEN>";
 const LOCAL_FULL_APPROVAL_FILE: &str = ".local_full_approval.json";
-const APPROVAL_SECRET_ENV: &str = "KAP_APPROVAL_SECRET";
+const LOCAL_FULL_APPROVAL_MAX_LIFETIME_SECS: i64 = 65;
+const LOCAL_FULL_APPROVAL_MAX_FUTURE_SKEW_SECS: i64 = 5;
+
+static PARENT_APPROVAL_SECRET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn set_parent_approval_secret(secret: String) -> bool {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
+        return false;
+    }
+    let mut slot = PARENT_APPROVAL_SECRET
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(trimmed.to_owned());
+    true
+}
+
+fn get_parent_approval_secret() -> String {
+    PARENT_APPROVAL_SECRET
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
 
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     const BLOCK_SIZE: usize = 64;
@@ -145,7 +171,6 @@ fn openapi(base: &str) -> Value {
     spec
 }
 
-
 fn mask_token(token: &str, prefix_len: usize) -> String {
     if token.is_empty() {
         return String::new();
@@ -160,7 +185,7 @@ fn mask_token(token: &str, prefix_len: usize) -> String {
 }
 
 fn verify_and_consume_local_full_approval(plugin_dir: &Path, supplied: &str) -> Result<()> {
-    let secret = std::env::var(APPROVAL_SECRET_ENV).unwrap_or_default();
+    let secret = get_parent_approval_secret();
     verify_and_consume_local_full_approval_with_secret_and_remover(
         plugin_dir,
         supplied,
@@ -173,6 +198,25 @@ fn verify_and_consume_local_full_approval_with_secret_and_remover<F>(
     plugin_dir: &Path,
     supplied: &str,
     secret: &str,
+    remove_fn: F,
+) -> Result<()>
+where
+    F: FnOnce(&Path) -> std::io::Result<()>,
+{
+    verify_and_consume_local_full_approval_at_now(
+        plugin_dir,
+        supplied,
+        secret,
+        chrono::Utc::now().timestamp(),
+        remove_fn,
+    )
+}
+
+fn verify_and_consume_local_full_approval_at_now<F>(
+    plugin_dir: &Path,
+    supplied: &str,
+    secret: &str,
+    now: i64,
     remove_fn: F,
 ) -> Result<()>
 where
@@ -199,12 +243,10 @@ where
     )?;
     let read_res = fs::read(&consumed);
     // 消費済みファイルの削除に失敗した場合も fail-closed で承認を拒否する。
-    remove_fn(&consumed).context(
-        "ネイティブ承認チケットの安全な破棄に失敗したため承認を拒否しました",
-    )?;
+    remove_fn(&consumed)
+        .context("ネイティブ承認チケットの安全な破棄に失敗したため承認を拒否しました")?;
     let raw = read_res.context("ネイティブ承認チケットの読み取りに失敗しました")?;
-    let ticket: Value =
-        serde_json::from_slice(&raw).context("承認チケットの形式が不正です")?;
+    let ticket: Value = serde_json::from_slice(&raw).context("承認チケットの形式が不正です")?;
     let expected = ticket["token"].as_str().unwrap_or_default().trim();
     let issued_at = ticket["issuedAt"]
         .as_i64()
@@ -213,8 +255,8 @@ where
         .as_i64()
         .context("承認チケットの expiresAt が不正です")?;
     let mac_hex = ticket["mac"].as_str().unwrap_or_default().trim();
-    let provided_mac = decode_hex_32(mac_hex)
-        .context("ネイティブ承認チケットの署名が欠落または不正です")?;
+    let provided_mac =
+        decode_hex_32(mac_hex).context("ネイティブ承認チケットの署名が欠落または不正です")?;
     let expected_mac = hmac_sha256(
         secret.as_bytes(),
         approval_canonical_message(expected, issued_at, expires_at).as_bytes(),
@@ -223,9 +265,20 @@ where
         bool::from(provided_mac.ct_eq(&expected_mac)),
         "ネイティブ承認チケットの署名検証に失敗しました"
     );
-    let now = chrono::Utc::now().timestamp();
     ensure!(
-        issued_at <= expires_at && expires_at >= now,
+        issued_at <= expires_at,
+        "ネイティブ承認チケットの時刻範囲が不正です"
+    );
+    ensure!(
+        expires_at.saturating_sub(issued_at) <= LOCAL_FULL_APPROVAL_MAX_LIFETIME_SECS,
+        "ネイティブ承認チケットの有効期間が上限を超えています"
+    );
+    ensure!(
+        issued_at <= now.saturating_add(LOCAL_FULL_APPROVAL_MAX_FUTURE_SKEW_SECS),
+        "ネイティブ承認チケットの発行時刻が不正（未来時刻）です"
+    );
+    ensure!(
+        expires_at >= now,
         "ネイティブ承認チケットの有効期限が切れました。再度お試しください"
     );
     let matches = !expected.is_empty()
@@ -264,8 +317,101 @@ fn snippets(endpoint: &str, base: &str, token: &str, local: &str) -> Result<Valu
     Ok(result)
 }
 
+struct Tokens<'a> {
+    standard: &'a str,
+    local_enabled: bool,
+    local: &'a str,
+}
+
+impl<'a> Tokens<'a> {
+    fn from_config(cfg: &'a Value) -> Self {
+        let local_enabled = cfg["mcp_local_full_token_enabled"] == true;
+        Self {
+            standard: cfg["mcp_token"].as_str().unwrap_or_default(),
+            local_enabled,
+            local: if local_enabled {
+                cfg["mcp_local_full_token"].as_str().unwrap_or_default()
+            } else {
+                ""
+            },
+        }
+    }
+
+    fn masked_snippets(&self, endpoint: &str, base: &str) -> Result<Value> {
+        snippets(
+            endpoint,
+            base,
+            placeholder(!self.standard.is_empty()),
+            placeholder(!self.local.is_empty()),
+        )
+    }
+}
+
+fn placeholder(configured: bool) -> &'static str {
+    if configured {
+        REDACTED_TOKEN_PLACEHOLDER
+    } else {
+        ""
+    }
+}
+
+fn admin_urls(port: u16) -> (String, String) {
+    (
+        format!("http://127.0.0.1:{port}/api/v1"),
+        format!("http://127.0.0.1:{port}/mcp"),
+    )
+}
+
+fn admin_path(parts: &Parts) -> Option<&str> {
+    let raw = parts.uri.path().strip_prefix("/api/mcp/")?;
+    Some(raw.strip_suffix('/').unwrap_or(raw))
+}
+
+pub(crate) enum ReadonlyMcpSnapshot {
+    OpenApi,
+    Audit,
+    AuditClear,
+    TokenReveal {
+        token: String,
+    },
+    LocalTokenReveal {
+        local_enabled: bool,
+        local: String,
+        token_configured: bool,
+    },
+}
+
+pub(crate) fn snapshot_readonly<'a>(
+    ctx: &Context,
+    parts: &'a Parts,
+    has_body: bool,
+) -> (&'a str, Option<ReadonlyMcpSnapshot>) {
+    let path = admin_path(parts).unwrap_or_default();
+    let snap = match (path, has_body) {
+        ("openapi", false) => Some(ReadonlyMcpSnapshot::OpenApi),
+        ("audit", false) => Some(ReadonlyMcpSnapshot::Audit),
+        ("audit/clear", true) => Some(ReadonlyMcpSnapshot::AuditClear),
+        ("token/reveal", true) => Some(ReadonlyMcpSnapshot::TokenReveal {
+            token: ctx.config["mcp_token"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        }),
+        ("local-token/reveal", true) => {
+            let tokens = Tokens::from_config(&ctx.config);
+            Some(ReadonlyMcpSnapshot::LocalTokenReveal {
+                local_enabled: tokens.local_enabled,
+                local: tokens.local.to_owned(),
+                token_configured: !tokens.standard.is_empty(),
+            })
+        }
+        _ => None,
+    };
+    (path, snap)
+}
+
 impl Audit {
-    pub(super) fn recent(&self, n: usize) -> Vec<Value> {
+    pub(crate) fn recent(&self, n: usize) -> Vec<Value> {
         self.logs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -275,6 +421,74 @@ impl Audit {
             .collect()
     }
 
+    pub(crate) fn handle_readonly(
+        &self,
+        snap: ReadonlyMcpSnapshot,
+        port: u16,
+        parts: &Parts,
+    ) -> Response {
+        match self.readonly_value(snap, port, parts) {
+            Ok(v) => respond(StatusCode::OK, v),
+            Err(e) => error(StatusCode::BAD_REQUEST, e),
+        }
+    }
+
+    fn record_admin(&self, action: &str, detail: &str) {
+        self.record("system", action, StatusCode::OK, "internal", detail, false);
+    }
+
+    fn readonly_value(&self, snap: ReadonlyMcpSnapshot, port: u16, parts: &Parts) -> Result<Value> {
+        let (base, endpoint) = admin_urls(port);
+        match snap {
+            ReadonlyMcpSnapshot::OpenApi => Ok(openapi(&base)),
+            ReadonlyMcpSnapshot::Audit => {
+                let n = form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
+                    .find(|(key, _)| key == "limit")
+                    .and_then(|(_, v)| v.parse::<i64>().ok())
+                    .unwrap_or(50);
+                let logs = self.recent(if n == 0 { 50 } else { n.clamp(1, 100) as usize });
+                let r18_count = logs.iter().filter(|l| l["r18Blocked"] == true).count();
+                Ok(json!({"ok":true,"total":logs.len(),"r18BlockedCount":r18_count,"logs":logs}))
+            }
+            ReadonlyMcpSnapshot::AuditClear => {
+                let count = self.clear_with_trail();
+                Ok(json!({"ok":true,"cleared":count,"trailRecorded":true}))
+            }
+            ReadonlyMcpSnapshot::TokenReveal { token } => {
+                ensure!(!token.is_empty(), "MCP token is not configured");
+                let revealed_snippets = snippets(&endpoint, &base, &token, "")?;
+                self.record_admin("token_revealed", "standard");
+                Ok(json!({
+                    "ok": true,
+                    "token": token,
+                    "endpoint": endpoint,
+                    "restApiBase": base,
+                    "clientSnippets": revealed_snippets
+                }))
+            }
+            ReadonlyMcpSnapshot::LocalTokenReveal {
+                local_enabled,
+                local,
+                token_configured,
+            } => {
+                ensure!(
+                    local_enabled && !local.is_empty(),
+                    "Local-LLM Full Access Token is not enabled"
+                );
+                let masked_token = placeholder(token_configured);
+                let revealed_snippets = snippets(&endpoint, &base, masked_token, &local)?;
+                self.record_admin("local_token_revealed", "local_full");
+                Ok(json!({
+                    "ok": true,
+                    "localFullTokenEnabled": true,
+                    "localFullToken": local,
+                    "clientSnippets": revealed_snippets
+                }))
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn manage(
         &self,
         ctx: &mut Context,
@@ -283,7 +497,22 @@ impl Audit {
         parts: &Parts,
         body: Option<&Value>,
     ) -> Response {
-        match self.management(ctx, native, port, parts, body) {
+        Self::management_response(self.management(ctx, native, port, parts, body))
+    }
+
+    pub(crate) fn manage_locked(
+        &self,
+        ctx: &mut Context,
+        native: &Manager,
+        port: u16,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Response {
+        Self::management_response(self.management_locked(ctx, native, port, path, body))
+    }
+
+    fn management_response(result: Result<Option<Value>>) -> Response {
+        match result {
             Ok(Some(v)) if v["ok"] == false && v["errorCode"].is_string() => {
                 respond(StatusCode::BAD_REQUEST, v)
             }
@@ -293,6 +522,7 @@ impl Audit {
         }
     }
 
+    #[cfg(test)]
     fn management(
         &self,
         ctx: &mut Context,
@@ -301,324 +531,219 @@ impl Audit {
         parts: &Parts,
         body: Option<&Value>,
     ) -> Result<Option<Value>> {
-        let base = format!("http://127.0.0.1:{port}/api/v1");
-        let endpoint = format!("http://127.0.0.1:{port}/mcp");
-        let Some(raw_subpath) = parts.uri.path().strip_prefix("/api/mcp/") else {
-            return Ok(None);
-        };
-        let path = raw_subpath.strip_suffix('/').unwrap_or(raw_subpath);
-        let mut candidate = ctx.config.clone();
-        match (path, body) {
-            ("openapi", None) => return Ok(Some(openapi(&base))),
-            ("audit", None) => {
-                let n = form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
-                    .find(|(key, _)| key == "limit")
-                    .and_then(|(_, v)| v.parse::<i64>().ok())
-                    .unwrap_or(50);
-                let logs = self.recent(if n == 0 { 50 } else { n.clamp(1, 100) as usize });
-                let r18_count = logs.iter().filter(|l| l["r18Blocked"] == true).count();
-                return Ok(Some(
-                    json!({"ok":true,"total":logs.len(),"r18BlockedCount":r18_count,"logs":logs}),
-                ));
-            }
-            ("audit/clear", Some(_)) => {
-                let count = self.clear_with_trail();
-                return Ok(Some(json!({"ok":true,"cleared":count,"trailRecorded":true})));
-            }
-            ("kill-switch", Some(_)) => {
-                native.stop_all();
-                for key in [
-                    "mcp_enabled",
-                    "rest_api_enabled",
-                    "mcp_allow_write",
-                    "mcp_r18_allow_persistent",
-                    "mcp_local_full_token_enabled",
-                    "allow_native_plugins",
-                ] {
-                    candidate[key] = false.into();
-                }
-                candidate["require_auth_token"] = true.into();
-                candidate["allowed_origins"] = json!([]);
-                candidate["allowed_extension_ids"] = json!([]);
-                candidate["mcp_trusted_native_readonly_tools"] = json!([]);
-                // Kill Switch では rotateTokens=false が渡されても常に全トークンを強制ローテーション・失効させる。
-                candidate["mcp_token"] = generate(false)?;
-                if candidate["mcp_local_full_token"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty())
-                {
-                    candidate["mcp_local_full_token"] = generate(true)?;
-                }
-                let mut api_bytes = [0_u8; 24];
-                getrandom::fill(&mut api_bytes)
-                    .map_err(|e| anyhow::anyhow!("API token generation failed: {e}"))?;
-                candidate["api_token"] = json!(URL_SAFE_NO_PAD.encode(api_bytes));
+        let (path, snap) = snapshot_readonly(ctx, parts, body.is_some());
+        match snap {
+            Some(snap) => self.readonly_value(snap, port, parts).map(Some),
+            None => self.management_locked(ctx, native, port, path, body),
+        }
+    }
+
+    fn management_locked(
+        &self,
+        ctx: &mut Context,
+        native: &Manager,
+        port: u16,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Option<Value>> {
+        let result = match (path, body) {
+            ("kill-switch", Some(_)) => self.kill_switch(ctx)?,
+            ("r18", Some(b)) => Self::safe_mode(ctx, b)?,
+            ("local-token", Some(b)) => self.update_local_token(ctx, port, b)?,
+            ("token/rotate", Some(_)) => self.rotate_token(ctx, port)?,
+            ("config", Some(b)) => {
+                let mut candidate = ctx.config.clone();
+                configure(&mut candidate, b)?;
                 ctx.save_settings(candidate)?;
-                self.record(
-                    "system",
-                    "kill_switch",
-                    StatusCode::OK,
-                    "internal",
-                    "rotate_tokens=true",
-                    false,
-                );
-                return Ok(Some(
-                    json!({"ok":true,"enabled":false,"restApiEnabled":false,"allowWrite":false,
-                    "mcpR18Mode":"off","localFullTokenEnabled":false,"requireAuthToken":true,
-                    "allowedOrigins":[],"allowedExtensionIds":[],"trustedNativeReadonlyTools":[],
-                    "rotatedTokens":true,"rotatedApiToken":true}),
-                ));
+                let mut result = self.config_response(ctx, port)?;
+                result["ok"] = true.into();
+                result
             }
-            ("r18", Some(b)) => {
-                if !(b["mode"].is_null()
-                    || b["mode"]
-                        .as_str()
-                        .is_some_and(|v| v.trim().eq_ignore_ascii_case("off")))
-                {
-                    return Ok(Some(json!({
-                        "ok": false,
-                        "errorCode": "mcp_r18_locked_safe_mode",
-                        "error": "安全モードでは制限を解除できません"
-                    })));
-                }
-                candidate["mcp_r18_allow_persistent"] = false.into();
-                ctx.save_settings(candidate)?;
-                return Ok(Some(
-                    json!({"ok":true,"mode":"off","sessionActive":false,"persistent":false}),
-                ));
+            ("status", None) => {
+                let mut result = self.config_response(ctx, port)?;
+                self.add_status(&mut result, ctx, native, port)?;
+                result
             }
-            ("config", Some(b)) => configure(&mut candidate, b)?,
-            ("local-token", Some(b)) => {
-                let was_enabled = candidate["mcp_local_full_token_enabled"] == true;
-                let mut toggled_to: Option<bool> = None;
-                if let Some(flag) = boolean(b, "enabled")? {
-                    if flag && !was_enabled {
-                        ensure!(
-                            b["acknowledgedWarning"] == true,
-                            "acknowledgedWarning must be true to enable Local-LLM Full Access Token"
-                        );
-                        let plugin_dir = crate::config::plugin(&candidate);
-                        verify_and_consume_local_full_approval(
-                            &plugin_dir,
-                            b["approvalToken"].as_str().unwrap_or_default(),
-                        )?;
-                    }
-                    if flag != was_enabled {
-                        toggled_to = Some(flag);
-                    }
-                    candidate["mcp_local_full_token_enabled"] = flag.into();
-                }
-                let mut rotated_local = false;
-                if b["rotate"] == true
-                    || (candidate["mcp_local_full_token_enabled"] == true
-                        && candidate["mcp_local_full_token"]
-                            .as_str()
-                            .is_none_or(str::is_empty))
-                {
-                    candidate["mcp_local_full_token"] = generate(true)?;
-                    rotated_local = true;
-                }
-                ctx.save_settings(candidate)?;
-                if let Some(enabled_now) = toggled_to {
-                    self.record(
-                        "system",
-                        if enabled_now {
-                            "local_token_enabled"
-                        } else {
-                            "local_token_disabled"
-                        },
-                        StatusCode::OK,
-                        "internal",
-                        "local_full",
-                        false,
-                    );
-                }
-                if rotated_local {
-                    self.record(
-                        "system",
-                        "local_token_rotated",
-                        StatusCode::OK,
-                        "internal",
-                        "local_full",
-                        false,
-                    );
-                }
-                let cfg = &ctx.config;
-                let local_enabled = cfg["mcp_local_full_token_enabled"] == true;
-                let local = if local_enabled {
-                    cfg["mcp_local_full_token"].as_str().unwrap_or_default()
-                } else {
-                    ""
-                };
-                let token_configured = !cfg["mcp_token"].as_str().unwrap_or_default().is_empty();
-                let local_configured = local_enabled && !local.is_empty();
-                let masked_snippets = snippets(
-                    &endpoint,
-                    &base,
-                    if token_configured {
-                        REDACTED_TOKEN_PLACEHOLDER
-                    } else {
-                        ""
-                    },
-                    if local_configured {
-                        REDACTED_TOKEN_PLACEHOLDER
-                    } else {
-                        ""
-                    },
-                )?;
-                return Ok(Some(json!({
-                    "ok": true,
-                    "localFullTokenEnabled": local_enabled,
-                    "localFullTokenConfigured": local_configured,
-                    "localFullTokenPreview": mask_token(local, 10),
-                    "clientSnippets": masked_snippets
-                })));
-            }
-            ("token/rotate", Some(_)) => {
-                candidate["mcp_token"] = generate(false)?;
-                ctx.save_settings(candidate)?;
-                self.record(
-                    "system",
-                    "token_rotated",
-                    StatusCode::OK,
-                    "internal",
-                    "standard",
-                    false,
-                );
-                let token = ctx.config["mcp_token"].as_str().unwrap_or_default();
-                let token_configured = !token.is_empty();
-                let masked_snippets = snippets(
-                    &endpoint,
-                    &base,
-                    if token_configured {
-                        REDACTED_TOKEN_PLACEHOLDER
-                    } else {
-                        ""
-                    },
-                    "",
-                )?;
-                return Ok(Some(json!({
-                    "ok": true,
-                    "tokenConfigured": token_configured,
-                    "tokenPreview": mask_token(token, 6),
-                    "endpoint": endpoint,
-                    "restApiBase": base,
-                    "clientSnippets": masked_snippets
-                })));
-            }
-            ("token/reveal", Some(_)) => {
-                let token = ctx.config["mcp_token"].as_str().unwrap_or_default();
-                ensure!(!token.is_empty(), "MCP token is not configured");
-                let revealed_snippets = snippets(&endpoint, &base, token, "")?;
-                self.record(
-                    "system",
-                    "token_revealed",
-                    StatusCode::OK,
-                    "internal",
-                    "standard",
-                    false,
-                );
-                return Ok(Some(json!({
-                    "ok": true,
-                    "token": token,
-                    "endpoint": endpoint,
-                    "restApiBase": base,
-                    "clientSnippets": revealed_snippets
-                })));
-            }
-            ("local-token/reveal", Some(_)) => {
-                let local_enabled = ctx.config["mcp_local_full_token_enabled"] == true;
-                let local = if local_enabled {
-                    ctx.config["mcp_local_full_token"].as_str().unwrap_or_default()
-                } else {
-                    ""
-                };
-                ensure!(
-                    local_enabled && !local.is_empty(),
-                    "Local-LLM Full Access Token is not enabled"
-                );
-                let token_configured = !ctx.config["mcp_token"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .is_empty();
-                let masked_token = if token_configured {
-                    REDACTED_TOKEN_PLACEHOLDER
-                } else {
-                    ""
-                };
-                let revealed_snippets = snippets(&endpoint, &base, masked_token, local)?;
-                self.record(
-                    "system",
-                    "local_token_revealed",
-                    StatusCode::OK,
-                    "internal",
-                    "local_full",
-                    false,
-                );
-                return Ok(Some(json!({
-                    "ok": true,
-                    "localFullTokenEnabled": true,
-                    "localFullToken": local,
-                    "clientSnippets": revealed_snippets
-                })));
-            }
-            ("status", None) => {}
             _ => return Ok(None),
-        }
-        if body.is_some() {
-            ctx.save_settings(candidate)?;
-        }
-        let cfg = &ctx.config;
-        let local_enabled = cfg["mcp_local_full_token_enabled"] == true;
-        let local = if local_enabled {
-            cfg["mcp_local_full_token"].as_str().unwrap_or_default()
-        } else {
-            ""
         };
-        let token = cfg["mcp_token"].as_str().unwrap_or_default();
-        // 通常レスポンス (/api/mcp/status, /api/mcp/config) では平文トークンを返さずマスク/設定済みフラグのみ返す。
+        Ok(Some(result))
+    }
+
+    fn kill_switch(&self, ctx: &mut Context) -> Result<Value> {
+        let mut candidate = ctx.config.clone();
+        for key in [
+            "mcp_enabled",
+            "rest_api_enabled",
+            "mcp_allow_write",
+            "mcp_r18_allow_persistent",
+            "mcp_local_full_token_enabled",
+            "allow_native_plugins",
+        ] {
+            candidate[key] = false.into();
+        }
+        candidate["require_auth_token"] = true.into();
+        candidate["allowed_origins"] = json!([]);
+        candidate["allowed_extension_ids"] = json!([]);
+        candidate["mcp_trusted_native_readonly_tools"] = json!([]);
+        // Kill Switch では rotateTokens=false が渡されても常に全トークンを強制ローテーション・失効させる。
+        candidate["mcp_token"] = generate(false)?;
+        if candidate["mcp_local_full_token"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        {
+            candidate["mcp_local_full_token"] = generate(true)?;
+        }
+        let mut api_bytes = [0_u8; 24];
+        getrandom::fill(&mut api_bytes)
+            .map_err(|e| anyhow::anyhow!("API token generation failed: {e}"))?;
+        candidate["api_token"] = json!(URL_SAFE_NO_PAD.encode(api_bytes));
+        ctx.save_settings(candidate)?;
+        self.record_admin("kill_switch", "rotate_tokens=true");
+        Ok(
+            json!({"ok":true,"enabled":false,"restApiEnabled":false,"allowWrite":false,
+            "mcpR18Mode":"off","localFullTokenEnabled":false,"requireAuthToken":true,
+            "allowedOrigins":[],"allowedExtensionIds":[],"trustedNativeReadonlyTools":[],
+            "rotatedTokens":true,"rotatedApiToken":true}),
+        )
+    }
+
+    fn safe_mode(ctx: &mut Context, b: &Value) -> Result<Value> {
+        let mut candidate = ctx.config.clone();
+        if !(b["mode"].is_null()
+            || b["mode"]
+                .as_str()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("off")))
+        {
+            return Ok(json!({
+                "ok": false,
+                "errorCode": "mcp_r18_locked_safe_mode",
+                "error": "安全モードでは制限を解除できません"
+            }));
+        }
+        candidate["mcp_r18_allow_persistent"] = false.into();
+        ctx.save_settings(candidate)?;
+        Ok(json!({"ok":true,"mode":"off","sessionActive":false,"persistent":false}))
+    }
+
+    fn update_local_token(&self, ctx: &mut Context, port: u16, b: &Value) -> Result<Value> {
+        let mut candidate = ctx.config.clone();
+        let was_enabled = candidate["mcp_local_full_token_enabled"] == true;
+        let mut toggled_to: Option<bool> = None;
+        if let Some(flag) = boolean(b, "enabled")? {
+            if flag && !was_enabled {
+                ensure!(
+                    b["acknowledgedWarning"] == true,
+                    "acknowledgedWarning must be true to enable Local-LLM Full Access Token"
+                );
+                let plugin_dir = crate::config::plugin(&candidate);
+                verify_and_consume_local_full_approval(
+                    &plugin_dir,
+                    b["approvalToken"].as_str().unwrap_or_default(),
+                )?;
+            }
+            if flag != was_enabled {
+                toggled_to = Some(flag);
+            }
+            candidate["mcp_local_full_token_enabled"] = flag.into();
+        }
+        let mut rotated_local = false;
+        if b["rotate"] == true
+            || (candidate["mcp_local_full_token_enabled"] == true
+                && candidate["mcp_local_full_token"]
+                    .as_str()
+                    .is_none_or(str::is_empty))
+        {
+            candidate["mcp_local_full_token"] = generate(true)?;
+            rotated_local = true;
+        }
+        ctx.save_settings(candidate)?;
+        if let Some(enabled_now) = toggled_to {
+            self.record_admin(
+                if enabled_now {
+                    "local_token_enabled"
+                } else {
+                    "local_token_disabled"
+                },
+                "local_full",
+            );
+        }
+        if rotated_local {
+            self.record_admin("local_token_rotated", "local_full");
+        }
+        let (base, endpoint) = admin_urls(port);
+        let tokens = Tokens::from_config(&ctx.config);
+        Ok(json!({
+            "ok": true,
+            "localFullTokenEnabled": tokens.local_enabled,
+            "localFullTokenConfigured": !tokens.local.is_empty(),
+            "localFullTokenPreview": mask_token(tokens.local, 10),
+            "clientSnippets": tokens.masked_snippets(&endpoint, &base)?
+        }))
+    }
+
+    fn rotate_token(&self, ctx: &mut Context, port: u16) -> Result<Value> {
+        let mut candidate = ctx.config.clone();
+        candidate["mcp_token"] = generate(false)?;
+        ctx.save_settings(candidate)?;
+        self.record_admin("token_rotated", "standard");
+        let (base, endpoint) = admin_urls(port);
+        let token = ctx.config["mcp_token"].as_str().unwrap_or_default();
         let token_configured = !token.is_empty();
-        let local_configured = local_enabled && !local.is_empty();
-        let masked_snippets = snippets(
-            &endpoint,
-            &base,
-            if token_configured { REDACTED_TOKEN_PLACEHOLDER } else { "" },
-            if local_configured { REDACTED_TOKEN_PLACEHOLDER } else { "" },
-        )?;
+        Ok(json!({
+            "ok": true,
+            "tokenConfigured": token_configured,
+            "tokenPreview": mask_token(token, 6),
+            "endpoint": endpoint,
+            "restApiBase": base,
+            "clientSnippets": snippets(&endpoint, &base, placeholder(token_configured), "")?
+        }))
+    }
+
+    fn config_response(&self, ctx: &Context, port: u16) -> Result<Value> {
+        let cfg = &ctx.config;
+        let (base, endpoint) = admin_urls(port);
+        let tokens = Tokens::from_config(cfg);
+        let masked_snippets = tokens.masked_snippets(&endpoint, &base)?;
         let mut result = json!({
             "enabled":cfg["mcp_enabled"]==true,"restApiEnabled":cfg["rest_api_enabled"]==true,"allowWrite":cfg["mcp_allow_write"]==true,
             "r18ImportEnabled":cfg["r18_import_enabled"]==true,"mcpR18Mode":"off","mcpR18SessionActive":false,"mcpR18Persistent":false,
-            "localFullTokenEnabled":local_enabled,
-            "localFullTokenConfigured":local_configured,
-            "localFullTokenPreview":mask_token(local, 10),
+            "localFullTokenEnabled":tokens.local_enabled,
+            "localFullTokenConfigured":!tokens.local.is_empty(),
+            "localFullTokenPreview":mask_token(tokens.local, 10),
             "allowedOrigins":cfg["allowed_origins"],
             "sensitiveKeywords":cfg["sensitive_keywords"],"endpoint":endpoint,"restApiBase":base,
-            "tokenConfigured":token_configured,
-            "tokenPreview":mask_token(token, 6)
+            "tokenConfigured":!tokens.standard.is_empty(),
+            "tokenPreview":mask_token(tokens.standard, 6)
         });
         result["clientSnippets"] = masked_snippets;
-        if path == "status" {
-            let logs = self.recent(50);
-            result["openapiUrl"] = json!(format!("http://127.0.0.1:{port}/api/mcp/openapi"));
-            result["allowNativePlugins"] = json!(cfg["allow_native_plugins"] == true);
-            result["tools"] = tools::list(ctx, native)?;
-            result["runningNativeCount"] = json!(
-                native
-                    .status()
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|m| m.values())
-                    .filter(|v| v["running"] == true)
-                    .count()
-            );
-            result["restEndpoints"] = json!(&*ENDPOINTS);
-            let r18_recent = logs.iter().filter(|l| l["r18Blocked"] == true).count();
-            result["auditStats"] = json!({"totalRecent":logs.len(),"r18BlockedRecent":r18_recent});
-            result["auditLogs"] = Value::Array(logs);
-        } else {
-            result["ok"] = true.into();
-        }
-        Ok(Some(result))
+        Ok(result)
+    }
+
+    fn add_status(
+        &self,
+        result: &mut Value,
+        ctx: &Context,
+        native: &Manager,
+        port: u16,
+    ) -> Result<()> {
+        let logs = self.recent(50);
+        result["openapiUrl"] = json!(format!("http://127.0.0.1:{port}/api/mcp/openapi"));
+        result["allowNativePlugins"] = json!(ctx.config["allow_native_plugins"] == true);
+        result["tools"] = tools::list(ctx, native)?;
+        result["runningNativeCount"] = json!(
+            native
+                .status()
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+                .filter(|v| v["running"] == true)
+                .count()
+        );
+        result["restEndpoints"] = json!(&*ENDPOINTS);
+        let r18_recent = logs.iter().filter(|l| l["r18Blocked"] == true).count();
+        result["auditStats"] = json!({"totalRecent":logs.len(),"r18BlockedRecent":r18_recent});
+        result["auditLogs"] = Value::Array(logs);
+        Ok(())
     }
 }
 
@@ -674,6 +799,38 @@ mod tests {
         Ok((guard, Context::open(cfg_path)?))
     }
 
+    #[test]
+    fn audit_limit_and_clear_are_applied_once() -> Result<()> {
+        let _lock = TEST_ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir()?;
+        let (_guard, mut ctx) = make_ctx(&dir)?;
+        let audit = Audit::default();
+        let native = Manager::new(18322);
+        audit.record_admin("first", "");
+        audit.record_admin("second", "");
+        for (limit, total) in [("-1", 1), ("0", 2), ("1", 1), ("bad", 2)] {
+            let parts = axum::http::Request::get(format!("/api/mcp/audit/?limit={limit}"))
+                .body(())?
+                .into_parts()
+                .0;
+            let result = audit
+                .management(&mut ctx, &native, 18322, &parts, None)?
+                .unwrap();
+            assert_eq!(result["total"], total);
+            assert_eq!(result["logs"][0]["action"], "second");
+        }
+        let parts = axum::http::Request::post("/api/mcp/audit/clear")
+            .body(())?
+            .into_parts()
+            .0;
+        let result = audit
+            .management(&mut ctx, &native, 18322, &parts, Some(&json!({})))?
+            .unwrap();
+        assert_eq!(result, json!({"ok":true,"cleared":2,"trailRecorded":true}));
+        assert_eq!(audit.recent(100).len(), 1);
+        Ok(())
+    }
+
     fn kill_switch_parts() -> Parts {
         axum::http::Request::builder()
             .method("POST")
@@ -723,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn kill_switch_respects_explicit_rotate_tokens_false() -> Result<()> {
+    fn kill_switch_always_rotates_all_tokens_even_when_false_requested() -> Result<()> {
         let _lock = TEST_ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir()?;
         let (_guard, mut ctx) = make_ctx(&dir)?;
@@ -805,24 +962,30 @@ mod tests {
         Ok(ticket_path)
     }
 
-    struct ApprovalSecretGuard(Option<std::ffi::OsString>);
+    struct ApprovalSecretGuard(Option<String>);
     impl Drop for ApprovalSecretGuard {
         fn drop(&mut self) {
-            unsafe {
-                match &self.0 {
-                    Some(prev) => std::env::set_var(APPROVAL_SECRET_ENV, prev),
-                    None => std::env::remove_var(APPROVAL_SECRET_ENV),
-                }
-            }
+            let mut slot = PARENT_APPROVAL_SECRET
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *slot = self.0.take();
         }
     }
 
     fn set_test_approval_secret(secret: &str) -> ApprovalSecretGuard {
-        let guard = ApprovalSecretGuard(std::env::var_os(APPROVAL_SECRET_ENV));
-        unsafe {
-            std::env::set_var(APPROVAL_SECRET_ENV, secret);
-        }
-        guard
+        let mut slot = PARENT_APPROVAL_SECRET
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = slot.replace(secret.to_owned());
+        ApprovalSecretGuard(prev)
+    }
+
+    fn clear_test_approval_secret() -> ApprovalSecretGuard {
+        let mut slot = PARENT_APPROVAL_SECRET
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = slot.take();
+        ApprovalSecretGuard(prev)
     }
 
     #[test]
@@ -940,7 +1103,10 @@ mod tests {
                 Some(&json!({"rotate": true})),
             )?
             .unwrap();
-        let new_local = ctx.config["mcp_local_full_token"].as_str().unwrap().to_owned();
+        let new_local = ctx.config["mcp_local_full_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         assert_ne!(new_local, "kap_local_old-full");
         assert!(local_rot.get("localFullToken").is_none());
         assert!(!local_rot.to_string().contains(&new_local));
@@ -963,7 +1129,11 @@ mod tests {
         assert!(rot.get("token").is_none());
         assert!(!rot.to_string().contains(&new_token));
         assert!(!rot.to_string().contains("old-mcp-token"));
-        assert!(rot["clientSnippets"].to_string().contains(REDACTED_TOKEN_PLACEHOLDER));
+        assert!(
+            rot["clientSnippets"]
+                .to_string()
+                .contains(REDACTED_TOKEN_PLACEHOLDER)
+        );
 
         // 平文取得は token/reveal 経由に一本化され、token_revealed 監査ログが記録されること
         let reveal_parts = axum::http::Request::builder()
@@ -987,7 +1157,8 @@ mod tests {
     }
 
     #[test]
-    fn local_full_activation_requires_signed_native_approval_ticket_and_fails_closed() -> Result<()> {
+    fn local_full_activation_requires_signed_native_approval_ticket_and_fails_closed() -> Result<()>
+    {
         let _lock = TEST_ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir()?;
         let (_guard, mut ctx) = make_ctx(&dir)?;
@@ -1055,7 +1226,12 @@ mod tests {
             &plugin_dir,
             "undeletable-ticket",
             "parent-launch-secret-test-0123456789",
-            |_| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked")),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "locked",
+                ))
+            },
         );
         assert!(fail_del.is_err());
         assert!(!fail_del_path.exists());
@@ -1102,6 +1278,116 @@ mod tests {
                 )
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn approval_ticket_enforces_lifetime_cap_and_future_skew_boundaries() -> Result<()> {
+        let _lock = TEST_ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir()?;
+        let plugin_dir = dir.path();
+        let secret = "boundary-test-secret-0123456789";
+        let now: i64 = 1_750_000_000;
+
+        // 寿命上限ちょうど 65 秒は許可
+        write_signed_ticket(plugin_dir, "tok-life-65", now, now + 65, secret)?;
+        assert!(
+            verify_and_consume_local_full_approval_at_now(
+                plugin_dir,
+                "tok-life-65",
+                secret,
+                now,
+                |p| fs::remove_file(p),
+            )
+            .is_ok()
+        );
+
+        // 寿命上限超過 66 秒は拒否
+        write_signed_ticket(plugin_dir, "tok-life-66", now, now + 66, secret)?;
+        assert!(
+            verify_and_consume_local_full_approval_at_now(
+                plugin_dir,
+                "tok-life-66",
+                secret,
+                now,
+                |p| fs::remove_file(p),
+            )
+            .is_err()
+        );
+
+        // 未来時刻ちょうど now + 5 秒は許可（寿命 60 秒 <= 65 秒）
+        write_signed_ticket(plugin_dir, "tok-future-5", now + 5, now + 65, secret)?;
+        assert!(
+            verify_and_consume_local_full_approval_at_now(
+                plugin_dir,
+                "tok-future-5",
+                secret,
+                now,
+                |p| fs::remove_file(p),
+            )
+            .is_ok()
+        );
+
+        // 未来時刻超過 now + 6 秒は拒否
+        write_signed_ticket(plugin_dir, "tok-future-6", now + 6, now + 66, secret)?;
+        assert!(
+            verify_and_consume_local_full_approval_at_now(
+                plugin_dir,
+                "tok-future-6",
+                secret,
+                now,
+                |p| fs::remove_file(p),
+            )
+            .is_err()
+        );
+
+        // 期限切れ (expires_at == now - 1) および逆転 (issued_at > expires_at) は拒否
+        write_signed_ticket(plugin_dir, "tok-expired", now - 60, now - 1, secret)?;
+        assert!(
+            verify_and_consume_local_full_approval_at_now(
+                plugin_dir,
+                "tok-expired",
+                secret,
+                now,
+                |p| fs::remove_file(p),
+            )
+            .is_err()
+        );
+        write_signed_ticket(plugin_dir, "tok-reversed", now + 2, now + 1, secret)?;
+        assert!(
+            verify_and_consume_local_full_approval_at_now(
+                plugin_dir,
+                "tok-reversed",
+                secret,
+                now,
+                |p| fs::remove_file(p),
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn approval_verification_ignores_env_var_fallback() -> Result<()> {
+        let _lock = TEST_ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir()?;
+        let plugin_dir = dir.path();
+        let _cleared = clear_test_approval_secret();
+        let prev_env = std::env::var_os("KAP_APPROVAL_SECRET");
+        let secret = "env-only-secret-must-be-ignored";
+        unsafe {
+            std::env::set_var("KAP_APPROVAL_SECRET", secret);
+        }
+        let now = chrono::Utc::now().timestamp();
+        write_signed_ticket(plugin_dir, "tok-env-only", now, now + 60, secret)?;
+        let res = verify_and_consume_local_full_approval(plugin_dir, "tok-env-only");
+        unsafe {
+            match prev_env {
+                Some(v) => std::env::set_var("KAP_APPROVAL_SECRET", v),
+                None => std::env::remove_var("KAP_APPROVAL_SECRET"),
+            }
+        }
+        assert!(res.is_err(), "env var fallback must not be accepted");
         Ok(())
     }
 

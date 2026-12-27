@@ -11,7 +11,7 @@
   "popup.bridge": "本機橋接",
   "popup.connected": "已連線",
   "popup.disconnected": "本機橋接未啟動",
-  "popup.startHint": "請先啟動 Start_Bridge.bat 或 python3 -m backend.server",
+  "popup.startHint": "請先啟動 Start_Windows.bat 或 KonoAsset-Bridge.exe",
   "popup.konoasset": "KonoAsset 主程式",
   "popup.runningLocked": "執行中（寫入鎖定）",
   "popup.stoppedWritable": "未執行（可寫入）",

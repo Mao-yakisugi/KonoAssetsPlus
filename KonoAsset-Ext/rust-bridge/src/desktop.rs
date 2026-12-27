@@ -28,7 +28,7 @@ fn text(value: &Value) -> &str {
 }
 
 fn isolated(cfg: &Value) -> bool {
-    cfg["port"] == 18322
+    crate::config::is_test_port(cfg)
         || cfg!(test)
         || (cfg!(debug_assertions) && env::var_os("KAP_TEST_WEB_FIXTURES").is_some())
 }
@@ -37,9 +37,9 @@ pub(crate) fn simulated(cfg: &Value) -> bool {
     isolated(cfg) || env::var("KONOASSET_DISABLE_OS_OPEN").as_deref() == Ok("1")
 }
 
-// 引数には検証済みの絶対パスまたはガイドの固定URLだけを渡す。
+// 引数には検証済みの絶対パスまたはローカル固定URLだけを渡す（非公開）。
 #[cfg(windows)]
-pub(crate) fn open(target: &OsStr) -> Result<()> {
+fn open_os(target: &OsStr) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
@@ -71,7 +71,7 @@ pub(crate) fn open(target: &OsStr) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn open(target: &OsStr) -> Result<()> {
+fn open_os(target: &OsStr) -> Result<()> {
     #[cfg(target_os = "macos")]
     let opener = "/usr/bin/open";
     #[cfg(not(target_os = "macos"))]
@@ -81,6 +81,90 @@ pub(crate) fn open(target: &OsStr) -> Result<()> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+fn inspect_local_target(path: &Path) -> Result<std::fs::Metadata> {
+    ensure!(path.is_absolute(), "絶対パスのみ開けます");
+    ensure!(
+        !path.to_string_lossy().contains(['\0', '\r', '\n']),
+        "パスに制御文字が含まれています"
+    );
+    let meta = path.symlink_metadata()?;
+    ensure!(!meta.is_symlink(), "シンボリックリンクは開けません");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        ensure!(
+            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "リパースポイントは開けません"
+        );
+    }
+    Ok(meta)
+}
+
+fn validate_directory_target(path: &Path) -> Result<()> {
+    let meta = inspect_local_target(path)?;
+    ensure!(meta.is_dir(), "ディレクトリのみ開けます");
+    Ok(())
+}
+
+fn validate_local_html_target(path: &Path) -> Result<()> {
+    let meta = inspect_local_target(path)?;
+    ensure!(meta.is_file(), "HTML ファイルのみ開けます");
+    let is_html = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html"));
+    ensure!(is_html, "拡張子 .html のローカルファイルのみ開けます");
+    Ok(())
+}
+
+pub(crate) fn open_directory(path: &Path) -> Result<()> {
+    validate_directory_target(path)?;
+    open_os(path.as_os_str())
+}
+
+#[allow(dead_code)]
+pub(crate) fn open_local_html(path: &Path) -> Result<()> {
+    validate_local_html_target(path)?;
+    open_os(path.as_os_str())
+}
+
+fn validate_unity_asset_target(path: &Path) -> Result<()> {
+    let meta = inspect_local_target(path)?;
+    ensure!(meta.is_file(), "Unity アセットファイルのみ開けます");
+    let is_unity_ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("unitypackage")
+                || ext.eq_ignore_ascii_case("prefab")
+                || ext.eq_ignore_ascii_case("unity")
+        });
+    ensure!(
+        is_unity_ext,
+        "拡張子 .unitypackage / .prefab / .unity のファイルのみ開けます"
+    );
+    Ok(())
+}
+
+pub(crate) fn open_unity_asset(path: &Path) -> Result<()> {
+    validate_unity_asset_target(path)?;
+    open_os(path.as_os_str())
+}
+
+pub(crate) fn open_local_http_url(port: u16, path_and_query: &str) -> Result<()> {
+    ensure!(port >= 1024, "ローカルブリッジのポートが不正です");
+    ensure!(
+        path_and_query.starts_with('/')
+            && !path_and_query.starts_with("//")
+            && !path_and_query.contains(['\\', '@', '\0', '\r', '\n'])
+            && !path_and_query.chars().any(char::is_whitespace),
+        "ローカル URL のパスが不正です"
+    );
+    let url = format!("http://127.0.0.1:{port}{path_and_query}");
+    open_os(OsStr::new(&url))
 }
 
 pub(crate) fn guide(extension: &Path) -> Option<PathBuf> {
@@ -142,23 +226,30 @@ impl Desktop {
 }
 
 pub(crate) fn route(
-    ctx: &mut Context,
+    app: &crate::App,
+    mut io: crate::library_io::LibraryIo,
     path: &str,
-    _query: &str,
     body: Option<&Value>,
     extension: &Path,
     port: u16,
 ) -> Result<Option<(u16, Value)>> {
+    if path.starts_with("/api/unity/") || path.ends_with("/send-unity") {
+        if path != "/api/unity/projects" {
+            io.open_reader()?;
+        }
+        return unity::route(app, &io, path, body);
+    }
     let guide_url = || format!("http://127.0.0.1:{port}/extension-setup-guide.html");
-    let simulated = simulated(&ctx.config);
+    let simulated = simulated(&io.view().config);
     let result = match (path, body) {
         ("/api/extension/setup-info", None) => {
             let manifest = extension.join("manifest.json");
             let exists = check_path(extension, &manifest).is_ok() && manifest.is_file();
+            let status = io.current(app)?.desktop.status();
             json!({"ok":true,"extensionDir":extension,"manifestPath":manifest,"manifestExists":exists,
-                "guideAvailable":guide(extension).is_some(),"guideUrl":guide_url(),"browserExtension":ctx.desktop.status()})
+                "guideAvailable":guide(extension).is_some(),"guideUrl":guide_url(),"browserExtension":status})
         }
-        ("/api/extension/ping", Some(b)) => ctx.desktop.ping(b),
+        ("/api/extension/ping", Some(b)) => io.current(app)?.desktop.ping(b),
         ("/api/extension/open-folder", Some(_)) => {
             let manifest = extension.join("manifest.json");
             if check_path(extension, &manifest).is_err() || !manifest.is_file() {
@@ -169,7 +260,8 @@ pub(crate) fn route(
             }
             ensure!(extension.is_absolute(), "拡張機能のパスが不正です");
             if !simulated {
-                open(extension.as_os_str())?;
+                drop(io.current(app)?);
+                open_directory(extension)?;
             }
             json!({"ok":true,"path":extension,"simulated":simulated})
         }
@@ -186,14 +278,17 @@ pub(crate) fn route(
             };
             let url = format!("{}?lang={lang}", guide_url());
             if !simulated {
-                open(OsStr::new(&url))?;
+                drop(io.current(app)?);
+                open_local_http_url(port, &format!("/extension-setup-guide.html?lang={lang}"))?;
             }
             json!({"ok":true,"url":url,"simulated":simulated})
         }
-        ("/api/shortcuts/status", None) => shortcuts::status(ctx),
-        ("/api/shortcuts/config", Some(b)) => shortcuts::update(ctx, b)?,
-        ("/api/shortcuts/toggle-unity", Some(_)) => ctx.desktop.shortcuts.toggle(simulated),
-        _ => return unity::route(ctx, path, body),
+        ("/api/shortcuts/status", None) => shortcuts::status(&*io.current(app)?),
+        ("/api/shortcuts/config", Some(b)) => shortcuts::update(&mut *io.current(app)?, b)?,
+        ("/api/shortcuts/toggle-unity", Some(_)) => {
+            io.current(app)?.desktop.shortcuts.toggle(simulated)
+        }
+        _ => return Ok(None),
     };
     Ok(Some((200, result)))
 }
@@ -212,7 +307,7 @@ mod tests {
         let guide_file = docs.join("extension-setup-guide.html");
         std::fs::write(&guide_file, "guide")?;
         std::fs::write(ext.join("manifest.json"), "{}")?;
-        let mut ctx = Context {
+        let ctx = Context {
             config: json!({"port":18322}),
             library_id: None,
             managed: false,
@@ -222,10 +317,12 @@ mod tests {
             desktop: Desktop::default(),
             watch_cache: Default::default(),
             settings_changed: tokio::sync::watch::channel(()).0,
+            read_snapshot: Default::default(),
         };
-        let mut call = |path: &str, b: &Value| -> Result<(u16, Value)> {
-            route(&mut ctx, path, "", Some(b), &ext, 18322)?
-                .ok_or_else(|| anyhow::anyhow!("応答なし"))
+        let app = std::sync::Arc::new(std::sync::Mutex::new(ctx));
+        let call = |path: &str, b: &Value| -> Result<(u16, Value)> {
+            let io = crate::library_io::LibraryIo::capture(&app.lock().unwrap());
+            route(&app, io, path, Some(b), &ext, 18322)?.ok_or_else(|| anyhow::anyhow!("応答なし"))
         };
         let guide_path = "/api/extension/open-guide";
         let (status, body) = call(guide_path, &json!({"lang":"en&url=bad"}))?;
@@ -274,5 +371,40 @@ mod tests {
         assert_eq!(expired["connected"], false);
         assert_eq!(expired["recentlySeen"], false);
         assert!(expired["lastSeenAt"].is_string());
+    }
+
+    #[test]
+    fn open_guards_reject_executables_scripts_and_wrong_types() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("folder");
+        std::fs::create_dir(&dir)?;
+        let html = tmp.path().join("guide.html");
+        std::fs::write(&html, "<!doctype html>")?;
+
+        // 正常系: バリデータはディレクトリと .html ファイルのみ受理する
+        validate_directory_target(&dir)?;
+        validate_local_html_target(&html)?;
+
+        // 実行可能ファイル・ショートカット等は open_local_html / open_directory の双方で拒否される
+        for name in [
+            "evil.exe", "evil.bat", "evil.cmd", "evil.lnk", "evil.ps1", "evil.htm", "README",
+        ] {
+            let file = tmp.path().join(name);
+            std::fs::write(&file, b"dummy")?;
+            assert!(
+                open_local_html(&file).is_err(),
+                "open_local_html must reject {name}"
+            );
+            assert!(
+                open_directory(&file).is_err(),
+                "open_directory must reject file {name}"
+            );
+        }
+
+        // 型違い（ディレクトリを open_local_html に渡す）や相対パスも拒否される
+        assert!(open_local_html(&dir).is_err());
+        assert!(open_directory(Path::new("relative/dir")).is_err());
+        assert!(open_local_html(Path::new("relative/guide.html")).is_err());
+        Ok(())
     }
 }

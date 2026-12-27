@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result, ensure};
 use clap::Parser;
-use konoasset_bridge::{Context, background::Background, http};
+use konoasset_bridge::{Context, background::Background, config, http};
 use std::{
     env, io,
     path::PathBuf,
@@ -52,18 +52,57 @@ fn acquire(path: &std::path::Path) -> Result<Option<std::os::windows::io::OwnedH
     Ok((!exists).then_some(handle))
 }
 
-async fn shutdown(parent: bool) {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    if parent {
-        // 標準入力のブロッキング読み取りでランタイムの終了を妨げない。
-        std::thread::spawn(move || {
-            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
-            let _ = tx.send(());
-        });
+const APPROVAL_SECRET_HANDSHAKE_PREFIX: &str = "KAP_APPROVAL_SECRET=";
+
+fn parse_parent_stdin_handshake_line(line: &str) -> Option<String> {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    let secret = trimmed.strip_prefix(APPROVAL_SECRET_HANDSHAKE_PREFIX)?.trim();
+    if secret.is_empty() || secret.contains(['\r', '\n']) {
+        return None;
     }
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {},
-        _ = rx, if parent => {},
+    Some(secret.to_owned())
+}
+
+fn read_parent_stdin_until_eof<R: io::BufRead>(mut reader: R, on_secret: impl FnOnce(String)) {
+    let mut first_line = String::new();
+    if let Ok(n) = reader.read_line(&mut first_line) {
+        if n == 0 {
+            return;
+        }
+        if let Some(secret) = parse_parent_stdin_handshake_line(&first_line) {
+            on_secret(secret);
+        }
+    }
+    let _ = io::copy(&mut reader, &mut io::sink());
+}
+
+fn spawn_parent_stdin_watcher(parent: bool) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    if !parent {
+        return None;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // 標準入力のブロッキング読み取りでランタイムの終了を妨げない。
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        read_parent_stdin_until_eof(io::BufReader::new(stdin.lock()), |secret| {
+            let _ = konoasset_bridge::set_parent_approval_secret(secret);
+        });
+        let _ = tx.send(());
+    });
+    Some(rx)
+}
+
+async fn shutdown(parent_rx: Option<tokio::sync::oneshot::Receiver<()>>) {
+    match parent_rx {
+        Some(rx) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                _ = rx => {},
+            }
+        }
+        None => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
     }
 }
 
@@ -94,7 +133,7 @@ async fn main() -> Result<()> {
     let configured = u16::try_from(ctx.config["port"].as_u64().context("Invalid port")?)?;
     let port = args.port.unwrap_or(configured);
     ensure!(
-        port == 0 || (port == 18322) == (configured == 18322),
+        port == 0 || config::is_test_port_num(port) == config::is_test_port_num(configured),
         "テスト環境と通常環境のポートは兼用できません"
     );
     let listener = match tokio::net::TcpListener::bind((host, port)).await {
@@ -125,6 +164,7 @@ async fn main() -> Result<()> {
     {
         eprintln!("ブラウザーを開けませんでした。{e}");
     }
+    let parent_rx = spawn_parent_stdin_watcher(args.parent_stdin);
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(async {
@@ -134,7 +174,7 @@ async fn main() -> Result<()> {
     tokio::pin!(server);
     let result = tokio::select! {
         result = &mut server => result,
-        _ = shutdown(args.parent_stdin) => {
+        _ = shutdown(parent_rx) => {
             let _ = stop.send(());
             // 読みかけの HTTP 本文で終了が止まらないようにする。
             // 開始済みの同期保存はランタイムの破棄時に完了を待つ。
@@ -178,5 +218,28 @@ mod tests {
             assert!(check_bind_host(bad, false).is_err());
             assert!(check_bind_host(bad, true).is_ok());
         }
+    }
+
+    #[test]
+    fn parent_stdin_handshake_parses_first_line_once_and_ignores_invalid() {
+        assert_eq!(
+            parse_parent_stdin_handshake_line("KAP_APPROVAL_SECRET=abc123\n"),
+            Some("abc123".to_string())
+        );
+        assert_eq!(
+            parse_parent_stdin_handshake_line("KAP_APPROVAL_SECRET=abc123\r\n"),
+            Some("abc123".to_string())
+        );
+        assert_eq!(parse_parent_stdin_handshake_line("KAP_APPROVAL_SECRET=\n"), None);
+        assert_eq!(parse_parent_stdin_handshake_line("OTHER=abc123\n"), None);
+
+        let mut captured = Vec::new();
+        let input = b"KAP_APPROVAL_SECRET=first-secret\nKAP_APPROVAL_SECRET=second-secret\n";
+        read_parent_stdin_until_eof(io::Cursor::new(&input[..]), |s| captured.push(s));
+        assert_eq!(captured, vec!["first-secret".to_string()]);
+
+        let mut empty_captured = Vec::new();
+        read_parent_stdin_until_eof(io::Cursor::new(b""), |s| empty_captured.push(s));
+        assert!(empty_captured.is_empty());
     }
 }

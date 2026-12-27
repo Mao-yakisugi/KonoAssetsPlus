@@ -1,9 +1,8 @@
-const { chromium } = require("playwright");
+require("./ui-bridge.js")(__filename, async ({ chromium, port, connect }) => {
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 
-const port = process.env.REVIEW_PORT;
 const shotDir = process.env.SHOT_DIR || "";
 const bridge = "http://127.0.0.1:" + port;
 const origin = "http://tauri.localhost";
@@ -89,10 +88,10 @@ async function maybeShot(page, filename) {
   await page.screenshot({ path: path.join(shotDir, filename) });
 }
 
-(async () => {
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+    await connect(page);
     await page.context().grantPermissions(["local-network-access"], { origin });
     page.setDefaultTimeout(10000);
     const errors = [];
@@ -250,4 +249,4 @@ async function maybeShot(page, filename) {
   } finally {
     await browser.close();
   }
-})();
+});

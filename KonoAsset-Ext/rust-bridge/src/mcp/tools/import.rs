@@ -73,18 +73,24 @@ pub(super) fn run_unlocked(app: &crate::App, args: &Value, scope: &str) -> Resul
         ),
         "Invalid asset type"
     );
-    // Phase 1: 短時間ロックで権限確認・スキャン・フィルタ構築のみ実行し、即解放する。
-    let (scan, filter) = {
-        let mut ctx = app
+    // Phase 1: 権限と保存先を確認し、履歴の走査中は downloads 側でロックを解放する。
+    let (scan, filter, target) = {
+        let ctx = app
             .lock()
             .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
         ensure!(super::writable(&ctx, scope), DENIED);
-        // 外部入力から履歴 DB やファイル、登録対象を指定させない。
-        let (_, scan) =
-            downloads::route(&mut ctx, "/api/downloads/scan", "", Some(&json!({"limit":max})))?
-                .context("scan")?;
+        let target = downloads::DownloadTarget::read(&ctx);
         let filter = Filter::new(&ctx.config);
-        (scan, filter)
+        // 外部入力から履歴 DB やファイル、登録対象を指定させない。
+        let (_, scan) = downloads::route(
+            app,
+            ctx,
+            "/api/downloads/scan",
+            "",
+            Some(&json!({"limit":max})),
+        )?
+        .context("scan")?;
+        (scan, filter, target)
     };
     // Phase 2: BOOTH 外部 HTTP 通信を含むセンシティブ判定はロック外で実行する。
     let (entries, skipped) = candidates(&scan, &filter, booth::external_metadata);
@@ -95,11 +101,12 @@ pub(super) fn run_unlocked(app: &crate::App, args: &Value, scope: &str) -> Resul
             "moveOriginal":args["moveOriginal"] == true});
         // Phase 3: 登録実行時のみ短時間ロックを再取得し、権限を再確認する。
         let (status, output) = {
-            let mut ctx = app
+            let ctx = app
                 .lock()
                 .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
             ensure!(super::writable(&ctx, scope), DENIED);
-            downloads::route(&mut ctx, "/api/downloads/import", "", Some(&request))?
+            target.verify(&ctx)?;
+            downloads::route(app, ctx, "/api/downloads/import", "", Some(&request))?
                 .context("import")?
         };
         ensure!(status == 200, "Registration failed");
@@ -138,6 +145,7 @@ fn run(ctx: &mut Context, args: &Value, scope: &str) -> Result<Value> {
             desktop: Default::default(),
             watch_cache: Default::default(),
             settings_changed: tokio::sync::watch::channel(()).0,
+            read_snapshot: Default::default(),
         },
     )));
     let res = run_unlocked(&app, args, scope);
@@ -171,6 +179,7 @@ mod tests {
             desktop: Default::default(),
             watch_cache: Default::default(),
             settings_changed: tokio::sync::watch::channel(()).0,
+            read_snapshot: Default::default(),
         };
         let input = json!({"historyPaths":["outside"],"entries":[{"localPath":"outside"}]});
         assert!(run(&mut ctx, &input, "standard").is_err());

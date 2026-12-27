@@ -267,12 +267,21 @@ pub(crate) fn visit_assets_ref(root: &Path, mut visit: impl FnMut(&str, &Value))
     Ok(())
 }
 
-#[cfg(windows)]
 pub fn is_konoasset_running() -> Option<bool> {
     #[cfg(test)]
-    if std::env::var_os("KAP_MOCK_STOPPED").is_some() {
-        return Some(false);
+    {
+        if std::env::var_os("KAP_MOCK_RUNNING").is_some() {
+            return Some(true);
+        }
+        if std::env::var_os("KAP_MOCK_STOPPED").is_some() {
+            return Some(false);
+        }
     }
+    detect_konoasset_running()
+}
+
+#[cfg(windows)]
+fn detect_konoasset_running() -> Option<bool> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::{ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE},
@@ -319,7 +328,7 @@ pub fn is_konoasset_running() -> Option<bool> {
 }
 
 #[cfg(not(windows))]
-pub fn is_konoasset_running() -> Option<bool> {
+fn detect_konoasset_running() -> Option<bool> {
     None
 }
 

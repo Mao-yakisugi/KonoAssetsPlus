@@ -24,6 +24,9 @@ pub(super) fn shop(raw: &str) -> &str {
 
 // 空白入りパスや相対パスの断片を残さないため、疑わしい自由記述は項目ごと伏せる。
 pub(super) fn scrub(s: &str) -> &str {
+    if crate::config::secrets::contains_credential(s) {
+        return "[redacted]";
+    }
     if SHOP.is_match(s) {
         return s;
     }
@@ -70,6 +73,7 @@ fn internal(key: &str) -> bool {
         || key.ends_with("paths")
         || key.ends_with("filename")
         || key.ends_with("token")
+        || crate::config::secrets::is_secret_field(&key)
         || key.ends_with("directory")
         || key.ends_with("dir")
         || matches!(
@@ -202,6 +206,21 @@ mod tests {
             shop("https://booth.pm/ja/items/123?x=secret"),
             "https://booth.pm/ja/items/123"
         );
+    }
+
+    #[test]
+    fn dashboard_credentials_do_not_reach_rest_errors_or_plugin_output() {
+        assert_eq!(scrub("kap_dash_example"), "[redacted]");
+        assert_eq!(scrub("Bearer dummy"), "[redacted]");
+        let mut data = json!([{
+            "dashboard_session":"dummy",
+            "dashboardSession":"dummy",
+            "approvalToken":"dummy",
+            "note":"prefix kap_dash_example",
+            "name":"ok"
+        }]);
+        sanitize(&mut data, &DEFAULT);
+        assert_eq!(data, json!([{"name":"ok","note":"[redacted]"}]));
     }
 
     #[test]

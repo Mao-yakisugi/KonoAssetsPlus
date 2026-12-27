@@ -19,7 +19,9 @@ mod register;
 mod updates;
 pub(crate) use updates::check_unlocked;
 pub(crate) use record::{booth_id, normalize_url, parse_booth, parse_vtyle, preferred_url, record};
-pub(crate) use register::{backfill_thumbnails_unlocked, booth_unlocked, mark_adult, vtyle_unlocked};
+pub(crate) use register::{
+    backfill_thumbnails_unlocked, booth_unlocked, mark_adult, sniff_image_ext, vtyle_unlocked,
+};
 
 fn row(r: &Row<'_>) -> rusqlite::Result<Value> {
     let mut out = json!({});

@@ -206,6 +206,7 @@ mod tests {
             desktop: Default::default(),
             watch_cache: Default::default(),
             settings_changed: tokio::sync::watch::channel(()).0,
+            read_snapshot: Default::default(),
         }
     }
 

@@ -58,26 +58,31 @@ fn header<'a>(h: &'a HeaderMap, name: &str) -> &'a str {
         .trim()
 }
 
+fn media_upload(path: &str) -> bool {
+    let Some(tail) = path.strip_prefix("/api/plugins/") else {
+        return false;
+    };
+    let mut parts = tail.split('/');
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(id), Some("media"), Some(slot), None) if !id.is_empty() && !slot.is_empty())
+}
+
 fn binary(path: &str, headers: &HeaderMap) -> bool {
-    matches!(
-        path.strip_prefix("/api/plugins/")
+    media_upload(path)
+        && !header(headers, "content-type")
+            .split(';')
+            .next()
             .unwrap_or_default()
-            .split('/')
-            .collect::<Vec<_>>()
-            .as_slice(),
-        [_, "media", _]
-    ) && !header(headers, "content-type")
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .eq_ignore_ascii_case("application/json")
+            .trim()
+            .eq_ignore_ascii_case("application/json")
 }
 
 pub(crate) fn body_limit(path: &str, headers: &HeaderMap) -> usize {
     match path {
         "/api/plugins/install/zip" | "/api/plugins/install/files" => 16 * MIB,
         _ if binary(path, headers) => 60 * MIB,
+        // メディア専用。最大 60 MiB の Base64 とファイル名等の JSON 分のみを許容する。
+        _ if media_upload(path) => 80 * MIB + 4096,
         _ => 10 * MIB,
     }
 }
@@ -114,13 +119,29 @@ pub(crate) fn initialize(ctx: &mut crate::Context, bundled: &Path) -> Result<()>
     Ok(())
 }
 
-fn open(ctx: &crate::Context, path: &Path) -> Result<Response> {
+pub(crate) struct ContextSnapshot {
+    pub(crate) plugins_dir: PathBuf,
+    pub(crate) allow_native_plugins: bool,
+    pub(crate) library_id: Option<String>,
+    pub(crate) config: Value,
+}
+
+pub(crate) fn snapshot_context(ctx: &crate::Context) -> Result<ContextSnapshot> {
+    Ok(ContextSnapshot {
+        plugins_dir: root(ctx)?,
+        allow_native_plugins: ctx.config["allow_native_plugins"] == true,
+        library_id: ctx.library_id.clone(),
+        config: ctx.config.clone(),
+    })
+}
+
+fn open(config: &Value, path: &Path) -> Result<Response> {
     ensure!(
         !path.to_string_lossy().contains(['\0', '\r', '\n']),
         "Unsafe characters in plugins folder path"
     );
-    if !crate::desktop::simulated(&ctx.config)
-        && let Err(e) = crate::desktop::open(path.as_os_str())
+    if !crate::desktop::simulated(config)
+        && let Err(e) = crate::desktop::open_directory(path)
     {
         return Ok(respond(
             StatusCode::BAD_REQUEST,
@@ -179,13 +200,14 @@ fn toggle(dir: &Path, pid: &str, native: &native::Manager, on: bool, allow: bool
 }
 
 pub(crate) fn handle(
-    ctx: &mut crate::Context,
+    app: &crate::App,
+    snap: ContextSnapshot,
     native: &native::Manager,
     bundled: &Path,
     parts: &Parts,
     payload: Option<&[u8]>,
 ) -> Result<Response> {
-    match route(ctx, native, bundled, parts, payload) {
+    match route(app, &snap, native, bundled, parts, payload) {
         Err(e) if is_missing(&e) => Ok(error(StatusCode::NOT_FOUND, e)),
         Err(e) if is_conflict(&e) => Ok(respond(
             StatusCode::CONFLICT,
@@ -196,8 +218,22 @@ pub(crate) fn handle(
     }
 }
 
+fn test_folder_allowed(config: &Value, source: &str) -> bool {
+    use crate::config;
+    if !config::is_test_port(config) {
+        return false;
+    }
+    let data = config::root(config);
+    let path = Path::new(source);
+    path.is_absolute()
+        && (path.starts_with(&data) || path.starts_with(config::plugin(config)))
+        && config::verify_target(config, &data).is_ok()
+        && config::check_project_path(config, &json!({"projectPath": source})).is_ok()
+}
+
 fn route(
-    ctx: &mut crate::Context,
+    app: &crate::App,
+    snap: &ContextSnapshot,
     native: &native::Manager,
     bundled: &Path,
     parts: &Parts,
@@ -215,15 +251,15 @@ fn route(
     ensure!(body.is_object(), "Expected a JSON object");
     if !body["libraryId"].is_null()
         && (body["libraryId"].as_str().is_none()
-            || body["libraryId"].as_str() != ctx.library_id.as_deref())
+            || body["libraryId"].as_str() != snap.library_id.as_deref())
     {
         return Ok(respond(
             StatusCode::CONFLICT,
             json!({"code":"library_changed","error":"ライブラリが変更されました。画面を再読み込みしてください"}),
         ));
     }
-    let dir = &root(ctx)?;
-    let allow = ctx.config["allow_native_plugins"] == true;
+    let dir = snap.plugins_dir.as_path();
+    let allow = snap.allow_native_plugins;
     let segments = path
         .strip_prefix("/api/plugins/")
         .unwrap_or_default()
@@ -250,21 +286,27 @@ fn route(
             let on = body["allowNativePlugins"]
                 .as_bool()
                 .context("allowNativePlugins must be a boolean")?;
-            let mut candidate = ctx.config.clone();
-            candidate["allow_native_plugins"] = json!(on);
-            ctx.save_settings(candidate)?;
+            {
+                let mut ctx = app
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+                let mut candidate = ctx.config.clone();
+                candidate["allow_native_plugins"] = json!(on);
+                ctx.save_settings(candidate)?;
+            }
             if !on {
                 native.stop_all();
             }
             json!({"ok":true,"allowNativePlugins":on})
         }
-        (true, ["open-folder"]) => return open(ctx, dir),
+        (true, ["open-folder"]) => return open(&snap.config, dir),
         (true, ["install", method @ ("files" | "folder" | "zip")]) => {
-            if *method == "folder" {
-                crate::config::check_project_path(
-                    &ctx.config,
-                    &json!({"projectPath":text(&body["folderPath"])}),
-                )?;
+            if *method == "folder" && !test_folder_allowed(&snap.config, text(&body["folderPath"]))
+            {
+                return Ok(error(
+                    StatusCode::FORBIDDEN,
+                    "Folder installation is restricted to the test environment",
+                ));
             }
             let item = install::upload(dir, method, &body, allow)?;
             if item["overwritten"] == true {
@@ -300,7 +342,7 @@ fn route(
             match (post, *action) {
                 (false, "logs") => native.logs(pid),
                 (_, "storage") => storage(dir, pid, post.then_some(&body))?,
-                (true, "open-folder") => return open(ctx, &find(dir, pid)?),
+                (true, "open-folder") => return open(&snap.config, &find(dir, pid)?),
                 (true, "approve") => {
                     let mut result = approve(dir, pid, &body, allow)?;
                     if body["enable"] == true {
@@ -348,6 +390,26 @@ fn route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_overhead_is_only_allowed_for_media_uploads() {
+        let mut headers = HeaderMap::new();
+        let media = "/api/plugins/demo/media/banner";
+        assert_eq!(body_limit(media, &headers), 60 * MIB);
+        headers.insert(
+            "content-type",
+            "application/json; charset=utf-8".parse().unwrap(),
+        );
+        assert_eq!(body_limit(media, &headers), 80 * MIB + 4096);
+        for path in [
+            "/api/plugins/demo/storage",
+            "/api/plugins/demo/media/banner/delete",
+            "/api/plugins/demo/media/",
+            "/api/plugins/demo/media",
+        ] {
+            assert_eq!(body_limit(path, &headers), 10 * MIB);
+        }
+    }
 
     fn fixture(dir: &Path, manifest: Value) -> Result<PathBuf> {
         let p = dir.join(text(&manifest["id"]));

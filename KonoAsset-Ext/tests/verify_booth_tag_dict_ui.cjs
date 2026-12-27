@@ -1,9 +1,8 @@
-const { chromium } = require("playwright");
+require("./ui-bridge.js")(__filename, async ({ chromium, port, connect, activeCount }) => {
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 
-const port = process.env.REVIEW_PORT;
 const shotDir = process.env.SHOT_DIR || "";
 const bridge = "http://127.0.0.1:" + port;
 const origin = "http://tauri.localhost";
@@ -56,10 +55,10 @@ async function maybeShot(page, filename) {
   await page.screenshot({ path: path.join(shotDir, filename) });
 }
 
-(async () => {
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await connect(page);
     await page.context().grantPermissions(["local-network-access"], { origin });
     page.setDefaultTimeout(12000);
     const consoleErrors = [];
@@ -112,7 +111,7 @@ async function maybeShot(page, filename) {
     await page.waitForSelector("#kp-bundled-pack-card", { state: "visible" });
     await page.click("#kp-bundled-install-all");
     await page.waitForFunction(
-      () => (document.getElementById("kp-bundled-pack-count")?.textContent || "").includes("5 / 5"),
+      total => (document.getElementById("kp-bundled-pack-count")?.textContent || "").includes(total + " / " + total), activeCount,
       { timeout: 10000 }
     );
 
@@ -174,9 +173,8 @@ async function maybeShot(page, filename) {
 
     // Verify actual persisted tags via bridge API
     const updatedAssets = await page.evaluate(async (bridgeUrl) => {
-      const s = await fetch(`${bridgeUrl}/api/session`);
-      const { token } = await s.json();
-      const r = await fetch(`${bridgeUrl}/api/assets`, { headers: { "X-KonoAsset-Token": token } });
+      const fetch = window.__KAP_BRIDGE_IPC__.authorizedFetch;
+      const r = await fetch(`${bridgeUrl}/api/assets`);
       const data = await r.json();
       return data.items;
     }, bridge);
@@ -197,4 +195,4 @@ async function maybeShot(page, filename) {
   } finally {
     await browser.close();
   }
-})();
+});

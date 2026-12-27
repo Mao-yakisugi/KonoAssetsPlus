@@ -27,8 +27,8 @@ fn profiles(home: &Path) -> Vec<Value> {
     found
 }
 
-pub(super) fn discover(ctx: &Context) -> Vec<Value> {
-    if ctx.config["port"] == 18322 {
+pub(super) fn discover(config: &Value) -> Vec<Value> {
+    if crate::config::is_test_port(config) {
         return vec![];
     }
     std::env::home_dir()
@@ -77,7 +77,7 @@ fn chains(db: &Connection, limit: i64) -> rusqlite::Result<HashMap<i64, Vec<Stri
     Ok(map)
 }
 
-fn check_source(ctx: &Context, path: &Path) -> Result<()> {
+fn check_source(config: &Value, allowed_dirs: &[PathBuf], path: &Path) -> Result<()> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -88,8 +88,8 @@ fn check_source(ctx: &Context, path: &Path) -> Result<()> {
     );
     ensure!(history, "Chrome または Edge の History を指定してください");
     // 監視先と Downloads に置いた履歴のコピー、または本人の Chrome/Edge 履歴のみ。
-    let test = ctx.config["port"] == 18322;
-    let mut dirs: Vec<_> = values(&ctx.config["watch_dirs"])
+    let test = crate::config::is_test_port(config);
+    let mut dirs: Vec<_> = values(&config["watch_dirs"])
         .iter()
         .map(string)
         .filter(|p| !p.trim().is_empty())
@@ -104,20 +104,31 @@ fn check_source(ctx: &Context, path: &Path) -> Result<()> {
     let browser = !copy
         && !test
         && name == "History"
-        && discover(ctx)
+        && discover(config)
             .iter()
             .any(|item| Path::new(string(&item["path"])) == path);
     ensure!(copy || browser, "許可された保存先の範囲外です");
     if test {
-        ensure!(allowed(ctx, path), "テスト環境外のパスは使用できません");
+        ensure!(
+            assets::allowed_in(allowed_dirs, path),
+            "テスト環境外のパスは使用できません"
+        );
     }
     Ok(())
 }
 
-pub(super) fn scan(ctx: &Context, body: &Value) -> Result<Value> {
+pub(super) fn scan(app: &crate::App, ctx: MutexGuard<'_, Context>, body: &Value) -> Result<Value> {
+    let snapshot = DownloadTarget::read(&ctx);
+    let allowed_dirs = assets::allowed_dirs(&ctx);
+    drop(ctx);
+
+    let lock = || {
+        app.lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))
+    };
     let requested = values(&body["historyPaths"]);
     let paths: Vec<_> = if requested.is_empty() {
-        discover(ctx)
+        discover(&snapshot.config)
             .iter()
             .map(|p| local(string(&p["path"])))
             .collect()
@@ -130,7 +141,7 @@ pub(super) fn scan(ctx: &Context, body: &Value) -> Result<Value> {
             .collect()
     };
     for path in &paths {
-        check_source(ctx, path)?;
+        check_source(&snapshot.config, &allowed_dirs, path)?;
     }
     let known = flag(body, "onlyKnownShops", true);
     let limit = body
@@ -142,16 +153,28 @@ pub(super) fn scan(ctx: &Context, body: &Value) -> Result<Value> {
         (0..=10_000).contains(&limit),
         "limit は 0 から 10000 の範囲で指定してください"
     );
-    let extras = assets::list_extras(ctx.conn()?)?;
+    if paths.is_empty() {
+        return Ok(json!({"scannedDbs":[],"errors":[],"totalFound":0,"items":[]}));
+    }
+    let extras = {
+        let ctx = lock()?;
+        snapshot.verify(&ctx)?;
+        let mut stmt = ctx.conn()?.prepare(
+            "SELECT asset_id, booth_shop_url FROM asset_extras WHERE booth_shop_url IS NOT NULL",
+        )?;
+        stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?
+    };
     let mut ids = HashMap::new();
     let mut urls = HashMap::new();
-    for asset in store::list_all_assets(&ctx.library_root)? {
+    for asset in store::list_all_assets(&snapshot.library_root)? {
         let aid = string(&asset["id"]);
         if let Some(id) = asset["description"]["boothItemId"].as_i64() {
             ids.insert(id, aid.to_owned());
         }
-        let url = string(&extras[aid]["booth_shop_url"]);
-        if !url.is_empty() {
+        if let Some(url) = extras.get(aid).filter(|url| !url.is_empty()) {
             urls.insert(url.trim_end_matches('/'), aid.to_owned());
         }
     }
@@ -166,8 +189,8 @@ pub(super) fn scan(ctx: &Context, body: &Value) -> Result<Value> {
         }
         let dir = tempfile::tempdir()?;
         let copy = dir.path().join("History.sqlite");
-        ctx.check_identity()?;
-        check_source(ctx, &path)?;
+        snapshot.verify(&*lock()?)?;
+        check_source(&snapshot.config, &allowed_dirs, &path)?;
         if let Err(err) = fs::copy(&path, &copy) {
             errors.push(if err.kind() == std::io::ErrorKind::PermissionDenied {
                 "Copy failed: PermissionError"
@@ -217,7 +240,8 @@ pub(super) fn scan(ctx: &Context, body: &Value) -> Result<Value> {
                 .or_else(|| urls.get(source.trim_end_matches('/')));
             entry["fileName"] = json!(target.file_name().unwrap_or_default().to_string_lossy());
             entry["localPath"] = json!(target);
-            entry["fileExists"] = json!(allowed(ctx, &target) && target.exists());
+            entry["fileExists"] =
+                json!(assets::allowed_in(&allowed_dirs, &target) && target.exists());
             entry["extension"] = json!(ext);
             entry["sizeBytes"] = json!(row.get::<_, i64>(5)?);
             entry["downloadDate"] = json!(webkit_date(row.get(4)?));
@@ -229,6 +253,7 @@ pub(super) fn scan(ctx: &Context, body: &Value) -> Result<Value> {
             }
         }
     }
+    snapshot.verify(&*lock()?)?;
     Ok(json!({"scannedDbs":scanned,"errors":errors,"totalFound":items.len(),"items":items}))
 }
 

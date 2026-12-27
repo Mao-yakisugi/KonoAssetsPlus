@@ -15,11 +15,15 @@ mod search;
 mod settings;
 mod sidecar;
 
-pub(crate) use archive::{allowed, copy_unique, hash, local};
+pub(crate) use archive::{allowed, allowed_dirs, allowed_in, copy_unique, hash, local};
 pub(crate) use categorize::suggest_import;
+pub(crate) use health::prepare_inspection;
 pub(crate) use settings::{load_groups, load_rules};
+#[cfg(test)]
+pub(crate) use sidecar::MAX_SAFE_URL_LEN;
 pub(crate) use sidecar::{
-    list_extras, normalize_license_candidate, normalize_meta, upsert_extra, upsert_license,
+    list_extras, normalize_license_candidate, normalize_meta, sanitize_http_url, upsert_extra,
+    upsert_license,
 };
 
 pub(crate) fn string(v: &Value) -> &str {
@@ -140,7 +144,8 @@ fn include_manual(query: &str) -> bool {
 }
 
 pub(crate) fn route(
-    ctx: &Context,
+    app: &crate::App,
+    ctx: std::sync::MutexGuard<'_, Context>,
     path: &str,
     query: &str,
     body: Option<&Value>,
@@ -150,6 +155,14 @@ pub(crate) fn route(
             .and_then(|s| s.strip_suffix(suffix))
             .map(|s| s.trim_matches('/'))
     };
+    if let Some(job) = prepare_inspection(&ctx, path, body) {
+        drop(ctx);
+        return job.run().map(Some);
+    }
+    if let (Some(id), Some(body)) = (id("/archive-original"), body) {
+        return archive::write(app, ctx, id, body).map(Some);
+    }
+    let ctx = &*ctx;
     let result = match (path, body) {
         ("/api/shared-bodies" | "/api/categorize/rules", _) => {
             settings::handle(ctx, body, path.ends_with("/rules"))?
@@ -163,12 +176,6 @@ pub(crate) fn route(
             let mut result = json!({});
             result["items"] = Value::Array(items);
             result
-        }
-        ("/api/assets/preview-archive", Some(body)) => {
-            return Ok(Some(health::preview_route(ctx, body)));
-        }
-        ("/api/assets/health-check", maybe_body) => {
-            return health::health_check_route(ctx, maybe_body).map(Some);
         }
         ("/api/assets/search", maybe_body) => {
             return search::search_route(ctx, query, maybe_body).map(Some);
@@ -187,9 +194,6 @@ pub(crate) fn route(
             v
         }
         (_, Some(body)) if let Some(id) = id("/extra") => upsert_extra(ctx.conn()?, id, body)?,
-        (_, Some(body)) if let Some(id) = id("/archive-original") => {
-            return archive::write(ctx, id, body).map(Some);
-        }
         _ => return Ok(None),
     };
     Ok(Some((200, result)))

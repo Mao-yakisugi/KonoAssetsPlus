@@ -251,6 +251,37 @@ pub(crate) fn normalize_meta(meta: &Value) -> Value {
     json!({"source":source,"price":price,"currency":currency,"capturedAt":captured})
 }
 
+pub(crate) const MAX_SAFE_URL_LEN: usize = 1024;
+
+pub(crate) fn sanitize_http_url(raw: &str) -> String {
+    let scrubbed = crate::boxes::scrub(raw);
+    let trimmed = scrubbed.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        || trimmed.chars().count() > MAX_SAFE_URL_LEN
+    {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else {
+        return String::new();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority == "."
+        || authority == ".."
+        || authority.contains('\\')
+        || authority.contains('@')
+    {
+        return String::new();
+    }
+    trimmed.to_owned()
+}
+
 pub(crate) fn upsert_extra(db: &Connection, aid: &str, patch: &Value) -> Result<Value> {
     let mut extra = db
         .query_row(
@@ -269,7 +300,12 @@ pub(crate) fn upsert_extra(db: &Connection, aid: &str, patch: &Value) -> Result<
         "spec_notes",
     ] {
         if let Some(v) = patch.get(key) {
-            extra[key] = json!(text(v).trim())
+            let val = if key == "booth_shop_url" {
+                sanitize_http_url(&text(v))
+            } else {
+                text(v).trim().to_owned()
+            };
+            extra[key] = json!(val);
         }
     }
     let manual = flag(patch, "manual_fit", flag(&extra, "manual_fit", false));
@@ -339,9 +375,10 @@ pub(crate) fn validate_license(raw: &Value) -> Result<(Value, Vec<String>)> {
         }
         license[key] = json!(value);
     }
-    for key in ["license_url", "notes"] {
-        license[key] = json!(raw.get(key).map(text).unwrap_or_default().trim());
-    }
+    license["license_url"] = json!(sanitize_http_url(
+        &raw.get("license_url").map(text).unwrap_or_default()
+    ));
+    license["notes"] = json!(raw.get("notes").map(text).unwrap_or_default().trim());
     Ok((license, tags))
 }
 
@@ -567,13 +604,14 @@ pub(crate) fn normalize_license_candidate(raw: &Value, description: &str) -> Opt
 pub(crate) fn upsert_license(db: &Connection, aid: &str, license: &Value) -> Result<Value> {
     ensure!(license.is_object(), "license must be an object");
     let get = |k: &str| license[k].as_str().unwrap_or("unknown");
+    let safe_url = sanitize_http_url(string(&license["license_url"]));
     Ok(db.query_row("INSERT INTO asset_licenses(asset_id,allow_modify,allow_redistribute,allow_commercial,
         require_credit,license_url,notes,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET
         allow_modify=excluded.allow_modify,allow_redistribute=excluded.allow_redistribute,
         allow_commercial=excluded.allow_commercial,require_credit=excluded.require_credit,
         license_url=excluded.license_url,notes=excluded.notes,updated_at=excluded.updated_at RETURNING *",
         params![aid,get("allow_modify"),get("allow_redistribute"),get("allow_commercial"),get("require_credit"),
-            string(&license["license_url"]),string(&license["notes"]),crate::now()],row_value)?)
+            safe_url,string(&license["notes"]),crate::now()],row_value)?)
 }
 
 #[cfg(test)]

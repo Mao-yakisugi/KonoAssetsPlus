@@ -28,6 +28,9 @@ async function check(status, registered, mismatch = false) {
     action: {setBadgeText: async opts => { badge = opts.text; }},
   };
   async function fetch(url, opts) {
+    if (url.endsWith("/api/extension/ping")) {
+      return {status: 200, ok: true, json: async () => ({ok: true})};
+    }
     if (url.endsWith("/config")) {
       return {ok: true, json: async () => ({libraryId: "A", libraryManaged:true, targetMatch: !mismatch})};
     }
@@ -36,7 +39,18 @@ async function check(status, registered, mismatch = false) {
     assert.equal(opts.headers["X-KonoAsset-Token"], "test");
     return {status, ok: status === 200, json: async () => ({ok: registered})};
   }
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../extension/background.js"), "utf8"), {chrome, fetch});
+  const sandbox = {
+    chrome,
+    fetch,
+    URL,
+    importScripts() {},
+    KapPortSync: {
+      getStoredPort: async () => 18321,
+      resolveBridgePort: async () => ({port: 18321, healthy: true, switched: false, source: "test"}),
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../extension/background.js"), "utf8"), sandbox);
   created(item);
   const event = {id: item.id, state: {current:"complete"}};
   await changed(event);

@@ -11,7 +11,7 @@
   "popup.bridge": "Local Bridge",
   "popup.connected": "Connected",
   "popup.disconnected": "Bridge Not Running",
-  "popup.startHint": "Start Start_Bridge.bat or python3 -m backend.server",
+  "popup.startHint": "Start Start_Windows.bat or KonoAsset-Bridge.exe",
   "popup.konoasset": "KonoAsset App",
   "popup.runningLocked": "Running (Write Locked)",
   "popup.stoppedWritable": "Stopped (Writable)",

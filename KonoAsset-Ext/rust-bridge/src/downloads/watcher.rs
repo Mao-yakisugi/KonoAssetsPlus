@@ -51,6 +51,8 @@ pub(super) fn status(ctx: &Context, id: &str, next: &str) -> Result<(u16, Value)
 #[derive(PartialEq)]
 struct Settings {
     library: Option<String>,
+    library_root: PathBuf,
+    plugin: PathBuf,
     dirs: Vec<PathBuf>,
     test_roots: Option<[PathBuf; 2]>,
     extensions: HashSet<String>,
@@ -61,7 +63,9 @@ impl Settings {
     fn read(ctx: &Context) -> Self {
         Self {
             library: ctx.library_id.clone(),
-            test_roots: (ctx.config["port"] == 18322)
+            library_root: ctx.library_root.clone(),
+            plugin: config::plugin(&ctx.config),
+            test_roots: config::is_test_port(&ctx.config)
                 .then(|| [config::plugin(&ctx.config), ctx.library_root.clone()]),
             dirs: values(&ctx.config["watch_dirs"])
                 .iter()
@@ -255,14 +259,21 @@ fn enqueue(ctx: &mut Context, scan: Scan, stop: Option<&Receiver<bool>>) -> Resu
     )
 }
 
-pub(super) fn scan(ctx: &mut Context) -> Result<Value> {
+pub(super) fn scan(app: &crate::App, ctx: MutexGuard<'_, Context>) -> Result<Value> {
     ctx.check_identity()?;
-    let scan = collect(
-        &Settings::read(ctx),
-        std::mem::take(&mut ctx.watch_cache),
-        || false,
-    )?;
-    enqueue(ctx, scan, None)
+    let settings = Settings::read(&ctx);
+    let cache = ctx.watch_cache.clone();
+    drop(ctx);
+
+    let scan = collect(&settings, cache, || false)?;
+    let mut ctx = app
+        .lock()
+        .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+    ensure!(
+        Settings::read(&ctx) == settings,
+        "ライブラリまたは監視設定が変更されました。再実行してください"
+    );
+    enqueue(&mut ctx, scan, None)
 }
 
 // サイズの大きいファイルのハッシュ計算中も HTTP を受け付ける。
@@ -344,6 +355,8 @@ mod tests {
         let dir = root.path();
         let settings = Settings {
             library: None,
+            library_root: dir.to_owned(),
+            plugin: dir.to_owned(),
             dirs: vec![dir.to_owned()],
             test_roots: None,
             extensions: HashSet::new(),

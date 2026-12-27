@@ -1,12 +1,11 @@
-const { chromium } = require("playwright");
+require("./ui-bridge.js")(__filename, async ({ chromium, port, connect }) => {
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const assert = require("node:assert/strict");
 
-const port = process.env.REVIEW_PORT;
 const shotDir = process.env.SHOT_DIR || "";
-const sampleFontPath = process.env.SAMPLE_FONT_PATH;
+const sampleFontPath = process.env.SAMPLE_FONT_PATH || path.join(process.env.WINDIR, "Fonts/arial.ttf");
 const bridge = "http://127.0.0.1:" + port;
 const origin = "http://tauri.localhost";
 const plusDir = process.cwd();
@@ -75,7 +74,6 @@ async function maybeShot(page, filename) {
   await page.screenshot({ path: path.join(shotDir, filename) });
 }
 
-(async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kap-theme-e2e-"));
   const gifPath = path.join(tmpDir, "sky_wave.gif");
   const mp4Path = path.join(tmpDir, "ambient_loop.mp4");
@@ -85,6 +83,7 @@ async function maybeShot(page, filename) {
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await connect(page);
     await page.context().grantPermissions(["local-network-access"], { origin });
     page.setDefaultTimeout(15000);
     const errors = [];
@@ -137,6 +136,7 @@ async function maybeShot(page, filename) {
         convertFileSrc(filePath) { return filePath; },
         async invoke(cmd, args) {
           switch (cmd) {
+            case "check_external_metadata_changes": return {hasChanges:false};
             case "plugin:event|listen":
             case "plugin:event|unlisten":
             case "plugin:event|emit":
@@ -308,4 +308,4 @@ async function maybeShot(page, filename) {
     await browser.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-})();
+});

@@ -11,8 +11,10 @@ const script = new vm.Script(source.slice(0, source.lastIndexOf("  if (document.
   showKpToast = (message, type) => window.messages.push([message, type]);
   renderAppShortcutEditor = syncThemeToBridge = renderLanguage = loadEnabledPlugins = async () => {};
   Object.assign(window, {
-    changeLanguage, loadSettings, saveSettings, sanitizeCss, sanitizeBgUrl, sanitizeCssImageUrl, refreshBridgeStatus, refreshBundledPackPanel,
+    applyMcpStatusToDom, createPluginAPI, changeLanguage, loadSettings, saveSettings, safeJsonParse, sanitizeCss, sanitizeBgUrl, sanitizeCssImageUrl, refreshBridgeStatus, refreshBundledPackPanel,
     refreshExtensionSetupInfo, renderExtensionSetupCard,
+    getVerifiedBridgeOrigin, buildVerifiedBridgeUrl, postMessageToBridgeIframe,
+    isValidBridgePort, initExtSettingsIo, startBridgePolling,
     updateAppShortcutSummaryText, PRESETS,
     beginRecording: () => { _recordingShortcutAction = "search"; },
     captureShortcutRecording,
@@ -24,7 +26,7 @@ const script = new vm.Script(source.slice(0, source.lastIndexOf("  if (document.
 const response = data => ({ ok: true, json: async () => data });
 function setup(storage = new Map()) {
   const elements = {};
-  const get = id => elements[id] ??= { dataset: {}, style: {}, removeAttribute() {} };
+  const get = id => elements[id] ??= { dataset: {}, style: {}, removeAttribute() {}, appendChild() {} };
   const window = {
     get, messages: [], events: [],
     dispatchEvent(e) { this.events.push(e.type); },
@@ -35,7 +37,7 @@ function setup(storage = new Map()) {
     setItem: (key, value) => storage.set(key, value),
   };
   script.runInNewContext({
-    window, localStorage, URLSearchParams, location: { search: "" },
+    window, localStorage, URL, URLSearchParams, Uint8Array, ArrayBuffer, btoa, location: { search: "" },
     document: {
       documentElement: { lang: "ja" },
       getElementById: id => id === "kap-tutorial-modal" ? null : get(id),
@@ -49,6 +51,42 @@ function setup(storage = new Map()) {
   });
   return window;
 }
+
+test("Plus は無効化・二重起動を防ぎ、内部関数と設定をグローバルに公開しない", () => {
+  const bundle = new vm.Script(source);
+  for (const [window, search] of [[{ __KAP_NO_EXT__: true }, ""], [{}, "?noext"]]) {
+    bundle.runInNewContext({ window, location: { search }, URLSearchParams });
+    assert.equal(window.__KONOASSET_PLUS_LOADED__, undefined);
+  }
+  const window = { __KAP_BRIDGE_PORT__: 23456 };
+  let mounts = 0;
+  const context = vm.createContext({
+    window, location: { search: "" }, URLSearchParams, URL,
+    document: {
+      documentElement: { lang: "ja" }, readyState: "loading",
+      addEventListener(name) { if (name === "DOMContentLoaded") mounts++; },
+    },
+    localStorage: { getItem: () => null },
+  });
+  const globals = Object.keys(context);
+  bundle.runInContext(context);
+  bundle.runInContext(context);
+  assert.equal(mounts, 1);
+  assert.deepEqual(Object.keys(context), globals);
+  assert.deepEqual(Object.getOwnPropertyNames(window).sort(), [
+    "__KAP_BRIDGE_PORT__", "__KAP_BRIDGE_URL__", "__KAP_VERIFY_BRIDGE_ORIGIN__",
+    "__KAP_BUILD_BRIDGE_URL__", "__KONOASSET_PLUS_LOADED__", "KonoAssetsPluginAPI",
+    "setKonoassetsPlusAccent", "openKonoAssetsPlusTutorial",
+  ].sort());
+  assert.equal(window.__KAP_BRIDGE_URL__, "http://127.0.0.1:23456");
+  assert.equal(Object.isFrozen(window.KonoAssetsPluginAPI), true);
+});
+
+test("ブリッジのポート範囲とテスト予約を共通の判定で検証する", () => {
+  const { isValidBridgePort } = setup();
+  for (const p of [1024, 18321, 18323, 65535]) assert.equal(isValidBridgePort(p), true);
+  for (const p of [1023, 18322, 65536, 1234.5, "18321", NaN]) assert.equal(isValidBridgePort(p), false);
+});
 
 test("未接続で保存後に再起動しても、取得より先に未同期の変更を送る", async () => {
   const storage = new Map();
@@ -320,8 +358,8 @@ test("ブラウザ拡張かんたん導入カードが5言語で未接続・未�
 });
 
 test("非表示中は接続確認ポーリングを停止し、復帰時の即時同期と重複防止を行う", async () => {
-  const match = source.match(/let retry = 5000;[\s\S]*?scheduleReconnect\(800\);/);
-  assert.ok(match, "reconnect block not found in konoasset-plus.js");
+  const { startBridgePolling } = setup();
+  assert.equal(typeof startBridgePolling, "function");
 
   let now = 0;
   let nextId = 1;
@@ -364,7 +402,7 @@ test("非表示中は接続確認ポーリングを停止し、復帰時の即�
       }
     },
   };
-  vm.runInNewContext(match[0], ctx);
+  vm.runInNewContext(`(${startBridgePolling})();`, ctx);
 
   function popNextDue(limit) {
     let earliest = null;
@@ -430,20 +468,19 @@ test("非表示中は接続確認ポーリングを停止し、復帰時の即�
   assert.equal(maxConcurrent, 1);
 });
 
-test("_bridgeFetch は 401 受信時にトークンを再取得して1回のみ再試行し、403 や連続 401 では無限ループしない", async () => {
+test("_bridgeFetch は __KAP_BRIDGE_IPC__.authorizedFetch へ一本化し、平文トークン取得や不正オリジンを拒否する", async () => {
   const realFetchScript = new vm.Script(
     source.slice(0, source.lastIndexOf("  if (document.readyState")) + `
   Object.assign(window, { _bridgeFetch, BRIDGE_URL });
 })();`
   );
 
-  function createBridgeEnv(tokenQueue, fetchImpl) {
+  function createBridgeEnv(ipcObj) {
     const window = {
-      __KAP_BRIDGE_IPC__: {
-        getTokenCalls: 0,
-        async getToken() {
-          this.getTokenCalls++;
-          return tokenQueue.shift() ?? "fallback-token";
+      __KAP_BRIDGE_IPC__: ipcObj,
+      __TAURI_INTERNALS__: {
+        invoke() {
+          throw new Error("get_local_bridge_token must never be invoked");
         },
       },
       dispatchEvent() {},
@@ -459,7 +496,9 @@ test("_bridgeFetch は 401 受信時にトークンを再取得して1回のみ�
       URL,
       URLSearchParams,
       location: { search: "" },
-      fetch: fetchImpl,
+      fetch() {
+        throw new Error("direct fetch must not be used");
+      },
       document: {
         documentElement: { lang: "ja" },
         getElementById: () => null,
@@ -471,41 +510,32 @@ test("_bridgeFetch は 401 受信時にトークンを再取得して1回のみ�
     return window;
   }
 
-  // 1) Kill Switch やブリッジ再起動後の 401 -> トークン再取得 -> 200 復旧
-  const seenTokens = [];
-  const env1 = createBridgeEnv(["stale-token", "fresh-token"], async (_url, opts) => {
-    seenTokens.push(opts.headers["X-KonoAsset-Token"]);
-    if (opts.headers["X-KonoAsset-Token"] === "stale-token") {
-      return { ok: false, status: 401, json: async () => ({ error: "unauthorized" }) };
-    }
-    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  // 1) __KAP_BRIDGE_IPC__.authorizedFetch 経由で通信し、直接 fetch や get_local_bridge_token を呼ばない
+  const seenCalls = [];
+  const env1 = createBridgeEnv({
+    async authorizedFetch(url, init) {
+      seenCalls.push([url, init]);
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
   });
-  const res1 = await env1._bridgeFetch(`${env1.BRIDGE_URL}/api/config`);
+  const res1 = await env1._bridgeFetch(`${env1.BRIDGE_URL}/api/config`, { method: "POST", body: "{}" });
   assert.equal(res1.status, 200);
-  assert.deepEqual(seenTokens, ["stale-token", "fresh-token"]);
-  assert.equal(env1.__KAP_BRIDGE_IPC__.getTokenCalls, 2);
+  assert.equal(seenCalls.length, 1);
+  assert.equal(seenCalls[0][0], `${env1.BRIDGE_URL}/api/config`);
+  assert.equal(seenCalls[0][1].method, "POST");
 
-  // 2) 401 が 2 回連続しても 1 回のみ再試行して終了する（無限ループしない）
-  let fetchCount2 = 0;
-  const env2 = createBridgeEnv(["tok-1", "tok-2", "tok-3"], async () => {
-    fetchCount2++;
-    return { ok: false, status: 401, json: async () => ({ error: "unauthorized" }) };
-  });
-  const res2 = await env2._bridgeFetch(`${env2.BRIDGE_URL}/api/config`);
-  assert.equal(res2.status, 401);
-  assert.equal(fetchCount2, 2);
-  assert.equal(env2.__KAP_BRIDGE_IPC__.getTokenCalls, 2);
+  // 2) 不正なオリジンへのリクエストは拒否する
+  await assert.rejects(
+    () => env1._bridgeFetch("http://evil.example/api/config"),
+    /Invalid bridge destination/
+  );
 
-  // 3) 403 Forbidden ではトークン再取得・再試行を行わない
-  let fetchCount3 = 0;
-  const env3 = createBridgeEnv(["tok-ok", "tok-unused"], async () => {
-    fetchCount3++;
-    return { ok: false, status: 403, json: async () => ({ error: "forbidden" }) };
-  });
-  const res3 = await env3._bridgeFetch(`${env3.BRIDGE_URL}/api/config`);
-  assert.equal(res3.status, 403);
-  assert.equal(fetchCount3, 1);
-  assert.equal(env3.__KAP_BRIDGE_IPC__.getTokenCalls, 1);
+  // 3) authorizedFetch が無い場合は get_local_bridge_token へフォールバックせず失敗する
+  const env2 = createBridgeEnv({});
+  await assert.rejects(
+    () => env2._bridgeFetch(`${env2.BRIDGE_URL}/api/config`),
+    /Bridge IPC unavailable/
+  );
 });
 
 test("loadSettings は既知キーのみホワイトリスト抽出し、プロトタイプ汚染や危険な CSS/URL・範囲外値を排除する", () => {
@@ -681,4 +711,609 @@ test("L-01: saveSettings は未検証値やプロトタイプ汚染キーを再�
   assert.equal(parsed.bgBlur, 0);
   assert.equal(parsed.customCss, "");
   assert.equal(({}).polluted, undefined);
+});
+
+test("SEC-02 / F-02: authorize_bridge_iframe は window.eval / 平文 api_token / 可変グローバルを使わずワンタイムコード交換を行う", () => {
+  // コマンド本体と分割先の全モジュールに禁止処理がないことを確認する。
+  const command = path.join(__dirname, "../../KonoAsset-Plus/src-backend/tauri/src/command");
+  const modules = fs.readdirSync(path.join(command, "bridge"), { recursive: true })
+    .filter(name => name.endsWith(".rs"))
+    .map(name => path.join("bridge", name));
+  assert.ok(modules.length > 0);
+  const bridgeRs = ["bridge.rs", ...modules]
+    .map(name => fs.readFileSync(path.join(command, name), "utf8"))
+    .join("\n");
+  const dashSource = fs.readFileSync(path.join(__dirname, "../extension/dashboard.js"), "utf8");
+  const popupSource = fs.readFileSync(path.join(__dirname, "../extension/popup.js"), "utf8");
+
+  // F-02: No window.eval, no mutable __KAP_IFRAME_HANDSHAKE__, no plaintext master token push
+  assert.doesNotMatch(bridgeRs, /__KAP_IFRAME_HANDSHAKE__/);
+  assert.doesNotMatch(bridgeRs, /window\.eval\(/);
+  assert.doesNotMatch(bridgeRs, /kap-bridge-token/);
+  assert.match(bridgeRs, /\/api\/dashboard-session\/issue/);
+  assert.doesNotMatch(source, /__KAP_IFRAME_HANDSHAKE__/);
+  assert.match(source, /type:\s*"kap-bridge-code"/);
+  assert.doesNotMatch(dashSource, /kap-bridge-token/);
+  assert.match(dashSource, /kap-bridge-code/);
+  assert.match(dashSource, /\/api\/dashboard-session\/exchange/);
+
+  // F-04: popup.js must not fall back to localStorage for api_token
+  assert.doesNotMatch(popupSource, /localStorage\.getItem\(["']kap_api_token["']\)/);
+});
+
+test("F-07: safeJsonParse は __proto__ / constructor / prototype を再帰的に除外しプロトタイプ汚染を防ぐ", () => {
+  const app = setup();
+  const raw = '{"ok":1,"__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted2":"yes"}},"nested":{"prototype":{"bad":true},"__proto__":{"bad2":true},"keep":"safe"}}';
+  const parsed = app.safeJsonParse(raw);
+  assert.equal(parsed.ok, 1);
+  assert.equal(parsed.nested.keep, "safe");
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, "__proto__"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, "constructor"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, "prototype"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed.nested, "__proto__"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed.nested, "prototype"), false);
+  const merged = Object.assign({}, parsed, parsed.nested);
+  assert.equal(({}).polluted, undefined);
+  assert.equal(({}).polluted2, undefined);
+  assert.equal(({}).bad, undefined);
+  assert.equal(({}).bad2, undefined);
+  assert.equal(merged.keep, "safe");
+  // Ensure konoasset-plus.js only calls raw JSON.parse inside safeJsonParse
+  const rawJsonParseMatches = source.match(/\bJSON\.parse\s*\(/g) || [];
+  assert.equal(rawJsonParseMatches.length, 1, "JSON.parse should only appear inside safeJsonParse");
+});
+
+test("SEC-04: dashboard.js はテーマホワイトリスト検証と拡張時の動的ポート参照を行う", () => {
+  const dashSource = fs.readFileSync(path.join(__dirname, "../extension/dashboard.js"), "utf8");
+  const dashHtml = fs.readFileSync(path.join(__dirname, "../extension/dashboard.html"), "utf8");
+  assert.match(dashSource, /ALLOWED_DASHBOARD_THEMES\s*=\s*new Set\(/);
+  for (const theme of ["light", "dark", "discord", "amoled", "sakura_dark", "sakura_light", "cyber"]) {
+    assert.ok(dashSource.includes(`"${theme}"`), `theme ${theme} should be in whitelist`);
+  }
+  assert.match(dashSource, /KapPortSync/);
+  assert.match(dashSource, /getStoredPort/);
+  assert.ok(
+    dashHtml.indexOf('src="port_sync.js"') !== -1 &&
+      dashHtml.indexOf('src="port_sync.js"') < dashHtml.indexOf('src="dashboard.js"'),
+    "port_sync.js must be loaded before dashboard.js in dashboard.html"
+  );
+});
+
+test("SEC-03: dashboard.js はハードコードされた既定ポートオリジン localhost:18321 を許可しない", () => {
+  const dashSource = fs.readFileSync(path.join(__dirname, "../extension/dashboard.js"), "utf8");
+  const blockMatch = dashSource.match(/const API_BASE = [\s\S]*?const ALLOWED_MESSAGE_ORIGINS = new Set\(\[[\s\S]*?\]\);/);
+  assert.ok(blockMatch, "ALLOWED_MESSAGE_ORIGINS 定義が見つかりません");
+  assert.equal(blockMatch[0].includes("localhost:18321"), false, "固定ポート localhost:18321 が残存しています");
+
+  const customOrigin = ["http", "://127.0.0.1:19456"].join("");
+  const ctx = {
+    URL,
+    Set,
+    location: { protocol: "http:", origin: customOrigin },
+  };
+  vm.runInNewContext(`${blockMatch[0]}; this.origins = [...ALLOWED_MESSAGE_ORIGINS];`, ctx);
+  assert.equal(ctx.origins.includes(customOrigin), true);
+  assert.equal(ctx.origins.includes(["http", "://localhost:19456"].join("")), true);
+  assert.equal(ctx.origins.includes(["http", "://localhost:18321"].join("")), false);
+});
+
+test("F-06: storage は危険キーを拒否し自身のプロパティだけを読む", async () => {
+  const app = setup();
+  const storage = app.createPluginAPI({ id: "demo", permissions: ["storage"] }).storage;
+  const calls = [];
+  app.request = async (url, options) => {
+    calls.push(options);
+    return response({ storage: { saved: false, hasOwnProperty: null } });
+  };
+  for (const key of ["__proto__", "constructor", "prototype", ["constructor"]]) {
+    await assert.rejects(storage.get(key), /Invalid plugin storage key/);
+    await assert.rejects(storage.set(key, 1), /Invalid plugin storage key/);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(await storage.get("toString"), undefined);
+  assert.equal(await storage.get("saved"), false);
+  await storage.set("saved", true);
+  assert.deepEqual(JSON.parse(calls.at(-1).body), { key: "saved", value: true });
+});
+
+test("MED-01: plus-plugins.js は ready の双方向 handshakeToken 検証完了まで operations を遮断し、不一致時は即 dispose・reject する", async t => {
+  const plusPluginsSource = fs.readFileSync(
+    path.join(__dirname, "../../KonoAsset-Plus/public/plus-plugins.js"),
+    "utf8"
+  );
+  const loopbackOrigin = ["http", "://127.0.0.1:18321"].join("");
+
+  function createPluginHarness(bridgeUrl = loopbackOrigin, buildUrl) {
+    let createdPort1 = null;
+    let createdPort2 = null;
+    let initMessage = null;
+    const hostSentToChild = [];
+    const childReceived = [];
+    const dispatchedOps = [];
+    let frameRemoved = false;
+    let portClosed = false;
+
+    class FakeMessageChannel {
+      constructor() {
+        this.port1 = {
+          onmessage: null,
+          postMessage(msg) {
+            hostSentToChild.push(msg);
+            if (createdPort2.onmessage) createdPort2.onmessage({ data: msg });
+          },
+          close() { portClosed = true; },
+        };
+        this.port2 = {
+          onmessage: null,
+          postMessage(msg) {
+            childReceived.push(msg);
+          },
+          close() {},
+        };
+        createdPort1 = this.port1;
+        createdPort2 = this.port2;
+      }
+    }
+
+    const frameEl = {
+      dataset: {},
+      style: {},
+      hidden: true,
+      setAttribute() {},
+      remove() { frameRemoved = true; },
+      contentWindow: {
+        postMessage(data, target, transfer) {
+          initMessage = { data, target, transfer };
+        },
+      },
+    };
+    const hostContainer = { append() {} };
+    const ctxWindow = { __KAP_BRIDGE_PORT__: 18321, __KAP_BUILD_BRIDGE_URL__: buildUrl };
+    vm.runInNewContext(plusPluginsSource, {
+      window: ctxWindow,
+      URL,
+      MessageChannel: FakeMessageChannel,
+      crypto: { randomUUID: () => "tok-expected-1234" },
+      setTimeout,
+      clearTimeout,
+      getComputedStyle: () => ({ getPropertyValue: () => "" }),
+      document: {
+        documentElement: { classList: { contains: () => false } },
+        body: { classList: { contains: () => false }, append() {} },
+        createElement: () => frameEl,
+      },
+    });
+
+    const api = {
+      theme: {
+        set: async (...a) => { dispatchedOps.push(["theme", a]); return "ok"; },
+        uploadMedia: async () => "ok",
+        listMedia: async () => [],
+        deleteMedia: async () => "ok",
+      },
+      toast: async (...a) => { dispatchedOps.push(["toast", a]); return "toasted"; },
+      assets: {
+        list: async () => { dispatchedOps.push(["list"]); return []; },
+        fetchBoothTags: async () => [],
+        bulkUpdate: async () => ({}),
+      },
+      storage: {
+        get: async () => null,
+        set: async (...a) => { dispatchedOps.push(["set", a]); return true; },
+      },
+      i18n: { onLangChange: () => () => {} },
+    };
+    const plugin = { id: "demo", name: "Demo", version: "1.0.0", permissions: ["toast", "assets:read", "storage"] };
+    const handle = ctxWindow.kapPluginFrame(plugin, api, bridgeUrl, () => "ja", () => {}, hostContainer);
+    return {
+      handle,
+      frameEl,
+      getPort1: () => createdPort1,
+      getInitMessage: () => initMessage,
+      hostSentToChild,
+      dispatchedOps,
+      isDisposed: () => portClosed || frameRemoved || hostSentToChild.some(m => m.op === "dispose"),
+    };
+  }
+
+  await t.test("F-02: 送信前にフレームの URL とオリジンを再検証する", async () => {
+    for (const buildUrl of [undefined, () => "https://example.invalid/plugin-frame"]) {
+      const h = createPluginHarness(loopbackOrigin, buildUrl);
+      const started = h.handle.start("", "");
+      if (!buildUrl) h.frameEl.src = loopbackOrigin + "/other";
+      h.frameEl.onload();
+      await assert.rejects(started, /Plugin frame URL mismatch/);
+      assert.equal(h.getInitMessage(), null);
+      assert.equal(h.isDisposed(), true);
+    }
+  });
+
+  // 1) 未認証状態での operations 呼び出しは遮断され、トークン不一致の ready は即 dispose & reject される
+  const h1 = createPluginHarness();
+  const p1 = h1.handle.start("", "");
+  h1.frameEl.onload();
+  assert.equal("handshakeToken" in h1.getInitMessage().data, false, "親の postMessage(\"*\") に handshakeToken を含めてはいけません");
+  assert.equal(h1.frameEl.src.endsWith("#tok-expected-1234"), true, "handshakeToken は URL フラグメント経由のみで渡す必要があります");
+  await h1.getPort1().onmessage({ data: { op: "toast", args: ["evil"], seq: 1 } });
+  assert.equal(h1.dispatchedOps.length, 0, "未認証状態で operations がディスパッチされてはいけません");
+  assert.match(h1.hostSentToChild.at(-1).error, /Handshake not verified/);
+
+  await h1.getPort1().onmessage({ data: { op: "ready", handshakeToken: "tok-wrong" } });
+  await assert.rejects(() => p1, /handshake token mismatch/i);
+  assert.equal(h1.isDisposed(), true, "トークン不一致時は即座に dispose される必要があります");
+  await h1.getPort1().onmessage({ data: { op: "toast", args: ["after-reject"], seq: 2 } });
+  assert.equal(h1.dispatchedOps.length, 0);
+
+  // 2) 正しい handshakeToken で ready を返した後のみ operations が許可される
+  const h2 = createPluginHarness();
+  const p2 = h2.handle.start("", "");
+  h2.frameEl.onload();
+  await h2.getPort1().onmessage({ data: { op: "ready", handshakeToken: "tok-expected-1234" } });
+  await p2;
+  await h2.getPort1().onmessage({ data: { op: "toast", args: ["hello"], seq: 10 } });
+  assert.deepEqual(h2.dispatchedOps, [["toast", ["hello"]]]);
+  assert.equal(h2.hostSentToChild.at(-1).value, "toasted");
+  h2.handle.dispose();
+});
+
+test("MED-02: 127.0.0.1 ポート厳格ガードと CSP connect-src 面縮小が有効であること", () => {
+  const app = setup();
+  const mkOrigin = (scheme, hostPort) => `${scheme}://${hostPort}`;
+  const okOrigin = mkOrigin("http", "127.0.0.1:18321");
+  assert.equal(app.getVerifiedBridgeOrigin(), okOrigin);
+  assert.equal(app.getVerifiedBridgeOrigin(okOrigin), okOrigin);
+  assert.equal(app.buildVerifiedBridgeUrl("/?lang=ja"), `${okOrigin}/?lang=ja`);
+
+  for (const badOrigin of [
+    mkOrigin("http", "127.0.0.1:18322"),
+    mkOrigin("http", "127.0.0.1:19999"),
+    mkOrigin("http", "127.0.0.1:80"),
+    mkOrigin("http", "localhost:18321"),
+    mkOrigin("https", "127.0.0.1:18321"),
+    mkOrigin("http", "untrusted.invalid:18321"),
+  ]) {
+    assert.throws(() => app.getVerifiedBridgeOrigin(badOrigin), /Invalid bridge origin/);
+  }
+  for (const badPath of ["//untrusted.invalid/x", `${mkOrigin("http", "untrusted.invalid")}/x`, "/ok\r\nInject: 1"]) {
+    assert.throws(() => app.buildVerifiedBridgeUrl(badPath), /Invalid bridge path/);
+  }
+
+  const sent = [];
+  const goodIframe = { src: `${okOrigin}/?lang=ja`, contentWindow: { postMessage: (m, t) => sent.push([m, t]) } };
+  const badIframe = { src: `${mkOrigin("http", "127.0.0.1:19999")}/?lang=ja`, contentWindow: { postMessage: (m, t) => sent.push([m, t]) } };
+  assert.equal(app.postMessageToBridgeIframe(goodIframe, { type: "ok" }), true);
+  assert.equal(app.postMessageToBridgeIframe(badIframe, { type: "no" }), false);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][1], okOrigin);
+
+  const tauriConf = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "../../KonoAsset-Plus/src-backend/tauri/tauri.conf.json"), "utf8")
+  );
+  const csp = tauriConf.app.security.csp;
+  const connectMatch = csp.match(/connect-src\s+([^;]+)/);
+  assert.ok(connectMatch, "connect-src directive not found");
+  assert.equal(connectMatch[1].includes("127.0.0.1"), false, "connect-src に 127.0.0.1:* が残存しています");
+});
+
+function runImportHarness(initialCss, bridgeFetch = async () => ({ ok: false })) {
+  const app = setup();
+  let download;
+  let stored = { themeEnabled: true, preset: "default", accentMode: "skyblue", uiLang: "ja", bgImageUrl: "", bgOpacity: 0.25, bgBlur: 6, customCss: initialCss };
+  const els = {};
+  const mkEl = (id) => {
+    const listeners = {};
+    return {
+      id, style: {}, checked: false, disabled: false, value: "", textContent: "", files: [],
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      async trigger(type) { for (const fn of listeners[type] || []) await fn(); },
+    };
+  };
+  for (const id of [
+    "kp-ext-io-export", "kp-ext-io-import", "kp-ext-io-file", "kp-ext-io-preview",
+    "kp-ext-io-preview-head", "kp-ext-io-preview-details",
+    "kp-ext-io-row-ui", "kp-ext-io-row-css", "kp-ext-io-row-bridge", "kp-ext-io-row-port",
+    "kp-ext-io-chk-ui", "kp-ext-io-chk-css", "kp-ext-io-chk-bridge", "kp-ext-io-chk-port",
+    "kp-ext-io-lbl-ui", "kp-ext-io-lbl-css", "kp-ext-io-warn-css", "kp-ext-io-lbl-bridge", "kp-ext-io-lbl-port",
+    "kp-ext-io-apply", "kp-ext-io-cancel", "kp-ext-io-status",
+  ]) els[id] = mkEl(id);
+
+  const ctx = {
+    isValidBridgePort: app.isValidBridgePort,
+    PRESETS: app.PRESETS,
+    EXTENSION_LANGS: ["ja", "en", "ko", "zh-CN", "zh-TW"],
+    APP_SHORTCUT_ACTIONS: [],
+    DEFAULT_SETTINGS: { bgOpacity: 0.25, bgBlur: 6 },
+    BRIDGE_URL: ["http", "://127.0.0.1:18321"].join(""),
+    _shortcutState: { appShortcutsEnabled: true, appShortcutBindings: {} },
+    document: { getElementById: (id) => els[id] || null, createElement: () => ({ click() {}, remove() {} }), body: { appendChild() {} } },
+    window: {},
+    URL: { createObjectURL(blob) { download = blob; return "blob:1"; }, revokeObjectURL() {} },
+    Blob,
+    setTimeout: (fn) => fn(),
+    loadSettings: () => ({ ...stored }),
+    saveSettings: (next) => { stored = { ...next }; return true; },
+    safeJsonParse: app.safeJsonParse,
+    sanitizeUiSettings: (m) => ({ ...m, customCss: app.sanitizeCss(m.customCss) ?? "" }),
+    sanitizeBgUrl: app.sanitizeBgUrl,
+    sanitizeCss: app.sanitizeCss,
+    normalizeAppShortcutKey: (v) => v,
+    mergeAppShortcutBindings: (v) => v,
+    getBridgePort: () => 18321,
+    extensionText: (k) => k,
+    showKpToast() {},
+    syncInputs() {},
+    applyTheme() {},
+    updateThemeBadge() {},
+    applyExtensionLanguage() {},
+    publishLanguages() {},
+    saveShortcutCfg: async () => {},
+    refreshBridgeStatus: async () => {},
+    _bridgeFetch: bridgeFetch,
+  };
+  vm.runInNewContext(`(${app.initExtSettingsIo})(syncInputs, saveShortcutCfg);`, ctx);
+  return { els, getStored: () => stored, getDownload: () => download };
+}
+
+const bridgeSettingsFixture = require("../../shared/bridge_security/fixtures/user_settings.json");
+
+const excludedBridgeSettings = {
+  api_token: "private", plugin_data_dir: "private", watch_dirs: ["private"],
+  share_original: true, allow_write_while_running: true,
+  unity_hotkey_enabled: true, unity_hotkey: "Alt+U",
+  unity_toggle_hotkey_enabled: true, unity_toggle_hotkey: "Alt+U",
+};
+
+function userConfigKeys() {
+  const rust = fs.readFileSync(path.join(__dirname, "../../shared/bridge_security/config_keys.rs"), "utf8");
+  const list = rust.match(/const USER_CONFIG_KEYS:[^=]+=\s*&\[([^\]]+)\]/);
+  assert.ok(list, "Rust の USER_CONFIG_KEYS が見つかりません");
+  return [...list[1].matchAll(/"([^"]+)"/g)].map(match => match[1]).sort();
+}
+
+test("FIND-02: 設定入出力の対象が汎用プロキシの USER_CONFIG_KEYS と一致する", () => {
+  const allowed = userConfigKeys();
+  const io = fs.readFileSync(path.join(__dirname, "../../KonoAsset-Plus/plus/settings/io.js"), "utf8");
+  for (const name of ["BRIDGE_BOOL_KEYS", "BRIDGE_STR_KEYS"]) {
+    const list = io.match(new RegExp("const " + name + "\\s*=\\s*\\[([^\\]]+)\\]"));
+    assert.ok(list, name);
+    for (const [, key] of list[1].matchAll(/"([^"]+)"/g)) {
+      assert.ok(allowed.includes(key), key);
+    }
+  }
+  assert.deepEqual(Object.keys(bridgeSettingsFixture).sort(), allowed);
+});
+
+async function importSettings(harness, file) {
+  const { els } = harness;
+  els["kp-ext-io-file"].files = [file];
+  await els["kp-ext-io-file"].trigger("change");
+  await els["kp-ext-io-apply"].trigger("click");
+}
+
+test("FIND-02: 書き出した設定ファイルを読み戻し、全許可項目だけを再送信する", async () => {
+  const requests = [];
+  const harness = runImportHarness("", async (url, options) => {
+    requests.push([url, options]);
+    return response({ ...bridgeSettingsFixture, ...excludedBridgeSettings });
+  });
+  await harness.els["kp-ext-io-export"].trigger("click");
+  const file = harness.getDownload();
+  const payload = JSON.parse(await file.text());
+  assert.deepEqual(payload.bridgeSettings, bridgeSettingsFixture);
+  assert.deepEqual(Object.keys(payload.bridgeSettings).sort(), userConfigKeys());
+  assert.ok(!JSON.stringify(payload).includes("private"));
+
+  await importSettings(harness, file);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0][0], requests[1][0]);
+  assert.ok(requests[1][0].endsWith("/api/config"));
+  assert.equal(requests[1][1].method, "POST");
+  assert.deepEqual(JSON.parse(requests[1][1].body), bridgeSettingsFixture);
+});
+
+test("FIND-04: 旧設定の特権項目や不正な型を除き、有効な項目を読み込む", async () => {
+  const posts = [];
+  const harness = runImportHarness("", async (_, options) => {
+    posts.push(JSON.parse(options.body));
+    return response({});
+  });
+  const legacy = bridgeSettings => new Blob([JSON.stringify({
+    schema: "konoasset-plus-ext-settings", version: 1, bridgeSettings,
+  })]);
+  await importSettings(harness, legacy({
+    ...excludedBridgeSettings, booth_auto_mode: false, ui_theme: " dark ", ui_lang: "ja",
+  }));
+  assert.deepEqual(posts, [{ booth_auto_mode: false, ui_theme: "dark", ui_lang: "ja" }]);
+
+  await importSettings(harness, legacy({
+    ui_lang_auto: "false", ui_lang: "unknown", watch_extensions: [".zip", 3], max_backups: 201,
+    auto_flush_on_exit: true, ui_theme: false,
+  }));
+  assert.deepEqual(posts[1], { auto_flush_on_exit: true });
+  await importSettings(harness, legacy({ ui_lang: "zh_Hant", watch_extensions: [], max_backups: 1 }));
+  assert.deepEqual(posts[2], { ui_lang: "zh_Hant", watch_extensions: [], max_backups: 1 });
+  await importSettings(harness, legacy({ ...excludedBridgeSettings, max_backups: 1.5 }));
+  await importSettings(harness, legacy({ max_backups: 0 }));
+  assert.equal(posts.length, 3);
+});
+
+test("MED-04: sanitizeCss の新パターン遮断と設定インポート時の customCss オプトイン分離", async () => {
+  const app = setup();
+  for (const badCss of [
+    "body { background-image: image-set('a.png' 1x, 'b.png' 2x); }",
+    "body { background-image: IMAGE-SET ( 'a.png' 1x ); }",
+    "body { background-image: -webkit-image-set('a.png' 1x); }",
+    "@font-face { font-family: evil; src: local('Arial'); }",
+    "@FONT-FACE{font-family:x}",
+    "@namespace svg 'urn:svg';",
+    "body { /* comment */ background: image-set('x.png' 1x); }",
+  ]) {
+    assert.equal(app.sanitizeCss(badCss), null, `should reject CSS: ${badCss}`);
+  }
+  assert.equal(app.sanitizeCss("body { color: #222; opacity: 0.95; }"), "body { color: #222; opacity: 0.95; }");
+
+  // 設定インポートのオプトイン挙動を実コードから抽出して検証
+  assert.equal(typeof app.initExtSettingsIo, "function");
+
+  const payload = JSON.stringify({
+    schema: "konoasset-plus-ext-settings",
+    version: 1,
+    exportedAt: "2026-01-01T00:00:00Z",
+    uiSettings: { preset: "cyber", customCss: "body { color: #0f0; }" },
+  });
+
+  // 1) 既定 OFF のまま適用すると preset は反映されるが customCss は上書きされない
+  const hOff = runImportHarness("body { color: #111; }");
+  hOff.els["kp-ext-io-file"].files = [{ size: payload.length, text: async () => payload }];
+  await hOff.els["kp-ext-io-file"].trigger("change");
+  assert.equal(hOff.els["kp-ext-io-row-css"].style.display, "flex");
+  assert.equal(hOff.els["kp-ext-io-chk-css"].checked, false);
+  assert.equal(hOff.els["kp-ext-io-warn-css"].textContent, "extSettingsIoWarnCss");
+  await hOff.els["kp-ext-io-apply"].trigger("click");
+  assert.equal(hOff.getStored().preset, "cyber");
+  assert.equal(hOff.getStored().customCss, "body { color: #111; }");
+
+  // 2) 明示的にチェックした場合のみ customCss が適用される
+  const hOn = runImportHarness("body { color: #111; }");
+  hOn.els["kp-ext-io-file"].files = [{ size: payload.length, text: async () => payload }];
+  await hOn.els["kp-ext-io-file"].trigger("change");
+  hOn.els["kp-ext-io-chk-css"].checked = true;
+  await hOn.els["kp-ext-io-apply"].trigger("click");
+  assert.equal(hOn.getStored().preset, "cyber");
+  assert.equal(hOn.getStored().customCss, "body { color: #0f0; }");
+
+  // 3) 危険な CSS は sanitizeCss で拒否され、オプトイン行も表示されない
+  const evilPayload = JSON.stringify({
+    schema: "konoasset-plus-ext-settings",
+    version: 1,
+    uiSettings: { preset: "discord", customCss: "@font-face { font-family: x; }" },
+  });
+  const hEvil = runImportHarness("body { color: #111; }");
+  hEvil.els["kp-ext-io-file"].files = [{ size: evilPayload.length, text: async () => evilPayload }];
+  await hEvil.els["kp-ext-io-file"].trigger("change");
+  assert.equal(hEvil.els["kp-ext-io-row-css"].style.display, "none");
+  assert.equal(hEvil.els["kp-ext-io-chk-css"].checked, false);
+});
+
+test("F-06: dashboard.js の kap-bridge-ready はワイルドカード * を使わず ALLOWED_MESSAGE_ORIGINS 一致時のみ送信する", () => {
+  const src = fs.readFileSync(
+    path.join(__dirname, "../extension/dashboard.js"),
+    "utf8",
+  );
+  assert.equal(
+    src.includes('postMessage({ type: "kap-bridge-ready", nonce }, "*")'),
+    false,
+    "dashboard.js must not send kap-bridge-ready with wildcard targetOrigin '*'",
+  );
+  assert.match(src, /function resolveParentTargetOrigin\s*\(/);
+  assert.match(src, /window\.parent\.postMessage\(\{\s*type:\s*"kap-bridge-ready",\s*nonce\s*\},\s*targetOrigin\)/);
+});
+
+test("FIND-05: plus-plugins.js は Math.random を廃止し CSPRNG 必須・fail-closed でハンドシェイクトークンを生成する", () => {
+  const src = fs.readFileSync(
+    path.join(__dirname, "../../KonoAsset-Plus/public/plus-plugins.js"),
+    "utf8",
+  );
+  assert.equal(
+    src.includes("Math.random"),
+    false,
+    "plus-plugins.js must not contain Math.random",
+  );
+  assert.equal(
+    src.includes("Date.now().toString(36)"),
+    false,
+    "plus-plugins.js must not fall back to Date.now().toString(36)",
+  );
+
+  const blockMatch = src.match(
+    /let handshakeToken;\s*try\s*\{[\s\S]*?\}\s*catch\s*\(err\)\s*\{[\s\S]*?return;\s*\}/,
+  );
+  assert.ok(blockMatch, "CSPRNG handshakeToken fail-closed block must exist");
+
+  // 1) randomUUID 不在時は getRandomValues で 32 文字 hex トークンを生成
+  const fallbackCtx = {
+    Uint8Array,
+    Array,
+    Error,
+    crypto: {
+      getRandomValues(arr) {
+        for (let i = 0; i < arr.length; i += 1) arr[i] = i;
+        return arr;
+      },
+    },
+    timer: 1,
+    clearTimeout() {},
+    disposeFrame() {},
+    rejectOnce() {},
+  };
+  const fallbackToken = vm.runInNewContext(
+    `(() => {\n${blockMatch[0]}\nreturn handshakeToken;\n})()`,
+    fallbackCtx,
+  );
+  assert.match(fallbackToken, /^[0-9a-f]{32}$/);
+
+  // 2) CSPRNG 不在時は timer 解除 + disposeFrame + rejectOnce で fail-closed 中止
+  let cleared = false;
+  let disposed = false;
+  let rejectedErr = null;
+  const noCryptoCtx = {
+    Uint8Array,
+    Array,
+    Error,
+    crypto: undefined,
+    timer: 42,
+    clearTimeout(t) {
+      if (t === 42) cleared = true;
+    },
+    disposeFrame() {
+      disposed = true;
+    },
+    rejectOnce(err) {
+      rejectedErr = err;
+    },
+  };
+  const noCryptoResult = vm.runInNewContext(
+    `(() => {\n${blockMatch[0]}\nreturn "SHOULD_NOT_REACH";\n})()`,
+    noCryptoCtx,
+  );
+  assert.equal(noCryptoResult, undefined);
+  assert.equal(cleared, true);
+  assert.equal(disposed, true);
+  assert.ok(rejectedErr instanceof Error);
+});
+
+test("テーマのバイナリとファイル名は IPC が扱える JSON で欠損なく送信する", async () => {
+  const app = setup();
+  const api = app.createPluginAPI({ id: "demo", permissions: ["theme"] });
+  const bytes = Uint8Array.from({ length: 50003 }, (_, i) => i % 256);
+  const part = bytes.subarray(2, bytes.length - 1);
+  const expected = Buffer.from(part).toString("base64");
+  const calls = [];
+  app.request = async (url, init) => {
+    calls.push(url);
+    assert.equal(init.method, "POST");
+    assert.equal(init.headers["Content-Type"], "application/json");
+    assert.equal(init.headers["X-Filename"], undefined);
+    assert.deepEqual(JSON.parse(init.body), { filename: "背景.png", dataBase64: expected });
+    return response({ ok: true });
+  };
+  const fallback = part.slice();
+  fallback.toBase64 = undefined;
+  for (const data of [part, part.slice().buffer, expected, fallback]) {
+    await api.theme.uploadMedia("Banner", "背景.png", data);
+  }
+  await assert.rejects(api.theme.uploadMedia("banner", "背景.png", new Uint8Array()), /binary data/);
+  assert.deepEqual(calls, Array(4).fill("/api/plugins/demo/media/banner"));
+});
+
+test("安全モードの表示は固定で、解除操作を提供しない", () => {
+  const app = setup();
+  app.applyMcpStatusToDom({ enabled: true, mcpR18Mode: "off" });
+  const badge = app.get("kp-mcp-r18-badge");
+  const hint = app.get("kp-mcp-r18-hint");
+  assert.ok(badge.textContent && hint.textContent);
+  const safeText = [badge.textContent, hint.textContent];
+  app.applyMcpStatusToDom({ enabled: true, mcpR18Mode: "persistent" });
+  assert.deepEqual([badge.textContent, hint.textContent], safeText);
+  assert.doesNotMatch(source, /kp-mcp-r18-toggle|kp-mcp-r18-modal/);
 });

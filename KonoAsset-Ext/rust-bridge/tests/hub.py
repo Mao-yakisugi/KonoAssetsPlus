@@ -6,17 +6,13 @@ import subprocess
 import sys
 
 
-def normalize(data, port, rust):
-    # 比較用のポートと、Python スクリプトから実行ファイルに変わった起動指定だけを揃える。
+def normalize(data, port):
+    # 比較用のポートを揃え、実行ファイルの起動指定を検証する。
     document = json.loads(json.dumps(data).replace(f"127.0.0.1:{port}", "127.0.0.1:18321"))
     if "clientSnippets" in document:
         bridge = document["clientSnippets"]["stdioBridge"]["mcpServers"]["konoasset-plus"]
         command, args = bridge.pop("command"), bridge.pop("args")
-        if rust:
-            assert Path(command).samefile(sys.argv[1]) and args == ["--mcp-stdio"]
-        else:
-            assert Path(command).samefile(sys.executable)
-            assert len(args) == 1 and Path(args[0]).name == "mcp_stdio_bridge.py"
+        assert Path(command).samefile(sys.argv[1]) and args == ["--mcp-stdio"]
     return document
 
 
@@ -43,10 +39,7 @@ def run(root, path, api):
         assert call("/mcp", {}, headers={})[0] == 503
         assert call("/api/v1/assets", headers={})[0] == 503
         cleared = call("/api/mcp/audit/clear", {})[1]
-        if call == api.rs:
-            assert cleared == {"ok": True, "cleared": 2, "trailRecorded": True}
-        else:
-            assert cleared == {"ok": True, "cleared": 2}
+        assert cleared == {"ok": True, "cleared": 2, "trailRecorded": True}
 
     def strip_rust_redaction(doc):
         # Rust 版は平文トークンをマスクし、監査ログに audit_cleared 証跡を残す。
@@ -68,11 +61,10 @@ def run(root, path, api):
         for call, port in ((api.py, api.py_port), (api.rs, api.rs_port)):
             status, data = call(route, body, headers=headers)
             assert status == code, (route, status)
-            norm = normalize(data, port, call == api.rs)
+            norm = normalize(data, port)
             if route in ("/api/mcp/status", "/api/mcp/config") and isinstance(norm, dict):
-                if call == api.rs:
-                    assert "token" not in norm
-                    assert "localFullToken" not in norm
+                assert "token" not in norm
+                assert "localFullToken" not in norm
                 norm = strip_rust_redaction(norm)
             results.append(norm)
         if route == "/api/mcp/status":
@@ -91,8 +83,7 @@ def run(root, path, api):
     for call in (api.py, api.rs):
         code, body = call("/api/mcp/config", {"allowedOrigins": ["https://localhost:8443/bad"]})
         assert code == 400 and body.get("error"), (call, code, body)
-        if call == api.rs:
-            assert "パスやクエリ" in body["error"], body
+        assert "パスやクエリ" in body["error"], body
     assert api.rs("/api/mcp/config", {"allowedOrigins": ["https://example.org"]})[0] == 400
     compare("/api/mcp/r18", {"mode": "off"})
     compare("/api/mcp/local-token", {"enabled": True}, code=400)
@@ -114,43 +105,40 @@ def run(root, path, api):
     if os.name == "nt":
         run_stdio(api.rs_port, token)
     from paired import write_signed_approval_ticket
-    for call in (api.py, api.rs):
+    for call, plugin_dir in ((api.py, api.py_root / "plugin"), (api.rs, api.rs_root / "plugin")):
         body = {"enabled": True, "acknowledgedWarning": True}
-        if call == api.rs:
-            assert call("/api/mcp/local-token", body)[0] == 400
-            ticket = "hub-test-approval-ticket"
-            write_signed_approval_ticket(api.rs_root / "plugin", ticket)
-            body["approvalToken"] = ticket
-        assert call("/api/mcp/local-token", body)[0] == 200
+        assert call("/api/mcp/local-token", body)[0] == 400
+        ticket = "hub-test-approval-ticket"
+        write_signed_approval_ticket(plugin_dir, ticket)
+        body["approvalToken"] = ticket
+        lt_status, lt_body = call("/api/mcp/local-token", body)
+        assert lt_status == 200 and "localFullToken" not in lt_body, (lt_status, lt_body)
         local = {"Authorization": "Bearer private-full"}
         assert call("/api/v1/status", headers=local)[1]["tokenScope"] == "local_full"
-        if call == api.rs:
-            assert call("/api/v1/status", headers=local)[1]["allowSensitive"] is False
+        assert call("/api/v1/status", headers=local)[1]["allowSensitive"] is False
         assert call("/api/mcp/local-token", {"rotate": True})[0] == 200
         assert call("/api/v1/status", headers=local)[0] == 401
         rotated = call("/api/mcp/token/rotate", {})
         assert rotated[0] == 200
-        if call == api.rs:
-            assert "token" not in rotated[1]
-            revealed = call("/api/mcp/token/reveal", {})
-            assert revealed[0] == 200
-            new = revealed[1]["token"]
-        else:
-            new = rotated[1]["token"]
+        assert "token" not in rotated[1], rotated[1]
+        revealed = call("/api/mcp/token/reveal", {})
+        assert revealed[0] == 200
+        new = revealed[1]["token"]
         assert new != token and len(new) == 32
         assert call("/api/v1/status", headers=auth)[0] == 401
         assert call("/api/v1/status", headers={"Authorization": "Bearer " + new})[0] == 200
         public = json.dumps(call("/api/config")[1])
         assert new not in public and "private-full" not in public
-    py_ks = api.py("/api/mcp/kill-switch", {"rotateTokens": True})[1]
-    rs_ks = api.rs("/api/mcp/kill-switch", {"rotateTokens": True})[1]
-    assert (
-        rs_ks.pop("allowedOrigins") == []
-        and rs_ks.pop("allowedExtensionIds") == []
-        and rs_ks.pop("trustedNativeReadonlyTools") == []
-        and rs_ks.pop("rotatedApiToken") is True
-        and rs_ks.pop("requireAuthToken") is True
-    )
+    py_ks = api.py("/api/mcp/kill-switch", {"rotateTokens": False})[1]
+    rs_ks = api.rs("/api/mcp/kill-switch", {"rotateTokens": False})[1]
     assert py_ks == rs_ks, (py_ks, rs_ks)
+    assert (
+        py_ks["rotatedTokens"] is True
+        and py_ks["rotatedApiToken"] is True
+        and py_ks["requireAuthToken"] is True
+        and py_ks["allowedOrigins"] == []
+        and py_ks["allowedExtensionIds"] == []
+        and py_ks["trustedNativeReadonlyTools"] == []
+    )
     compare("/api/v1/status", headers=auth, code=503)
     compare("/mcp", {}, auth, 503)

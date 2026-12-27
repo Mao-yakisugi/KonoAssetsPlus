@@ -120,7 +120,7 @@
     } catch {}
   }
 
-  async function resolveBridgePort() {
+  async function resolveBridgePort({ force = false, allowProbe = false } = {}) {
     const storedPort = await getStoredPort();
 
     // 1. 現在設定されているポートが健全ならそのまま維持（手動上書きを保護）
@@ -135,13 +135,15 @@
       return { port: filePort, healthy: true, switched: true, source: "file" };
     }
 
-    // 3. 読み取り専用フォルダ等のフォールバック: 近傍ポートを高速並列探索
-    const checked = new Set([storedPort]);
-    if (filePort !== null) checked.add(filePort);
-    const probed = await probeFallbackPorts(checked);
-    if (probed !== null) {
-      await setStoredPort(probed);
-      return { port: probed, healthy: true, switched: probed !== storedPort, source: "probe" };
+    // 3. 18320–18332 の並列ポート探索はユーザーの明示的な再探索（force / allowProbe）時のみ実行
+    if (force || allowProbe) {
+      const checked = new Set([storedPort]);
+      if (filePort !== null) checked.add(filePort);
+      const probed = await probeFallbackPorts(checked);
+      if (probed !== null) {
+        await setStoredPort(probed);
+        return { port: probed, healthy: true, switched: probed !== storedPort, source: "probe" };
+      }
     }
 
     return { port: storedPort, healthy: false, switched: false, source: "none" };

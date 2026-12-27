@@ -116,7 +116,7 @@ fn core(app: &crate::App, name: &str, args: &Value, scope: &str) -> Result<(Valu
         "konoasset.get_outfit_credits" => lib.credits(outfits, id),
         "konoasset.find_compatible_assets" => lib.compatible(id, args["includeManualFit"] == true),
         "konoasset.get_statistics" => Some(lib.stats()),
-        _ => unreachable!(),
+        _ => anyhow::bail!("Unknown core tool: {name}"),
     };
     let payload = match data {
         Some(result) => text_result(result),
@@ -315,20 +315,21 @@ fn query(parts: &Parts) -> Value {
     params
 }
 
+pub(crate) fn unknown_rest_endpoint(path: &str) -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        format!(
+            "Unknown API v1 endpoint: /api/v1/{}",
+            privacy::scrub(path.trim_start_matches("/api/v1/"))
+        ),
+    )
+}
+
 fn rest(app: &crate::App, parts: &Parts, body: &Value, scope: &str) -> Result<Response> {
     let path = parts.uri.path();
-    let unknown = || {
-        error(
-            StatusCode::NOT_FOUND,
-            format!(
-                "Unknown API v1 endpoint: /api/v1/{}",
-                privacy::scrub(path.trim_start_matches("/api/v1/"))
-            ),
-        )
-    };
     if parts.method == Method::POST {
         if path != "/api/v1/downloads/import" {
-            return Ok(unknown());
+            return Ok(unknown_rest_endpoint(path));
         }
         let can_write = {
             let ctx = app
@@ -350,7 +351,7 @@ fn rest(app: &crate::App, parts: &Parts, body: &Value, scope: &str) -> Result<Re
         });
     }
     if parts.method != Method::GET {
-        return Ok(unknown());
+        return Ok(unknown_rest_endpoint(path));
     }
     let params = query(parts);
     let include_outfits = path == "/api/v1/outfits"
@@ -391,7 +392,7 @@ fn rest(app: &crate::App, parts: &Parts, body: &Value, scope: &str) -> Result<Re
                 let data = lib.credits(outfits, id.trim());
                 ("Outfit", id, data, blocked)
             } else {
-                return Ok(unknown());
+                return Ok(unknown_rest_endpoint(path));
             };
             let Some(item) = data else {
                 let mut res = error(
@@ -445,25 +446,41 @@ mod tests {
         assert_eq!(args["limit"], "4");
     }
 
-    #[test]
-    fn native_tool_write_policy_requires_explicit_readonly_or_write_permission() {
-        let root = tempfile::tempdir().unwrap();
-        let mut cfg = crate::config::defaults();
-        cfg["konoasset_data_dir"] = json!(root.path());
-        cfg["plugin_data_dir"] = json!(root.path());
-        cfg["mcp_allow_write"] = json!(false);
-        cfg["mcp_local_full_token_enabled"] = json!(false);
-        let make_ctx = |config: Value| Context {
-            path: root.path().join("config.json"),
+    fn test_context(root: &std::path::Path, mut config: Value) -> Context {
+        config["konoasset_data_dir"] = json!(root);
+        config["plugin_data_dir"] = json!(root);
+        Context {
+            path: root.join("config.json"),
             config,
-            library_root: root.path().to_path_buf(),
+            library_root: root.to_path_buf(),
             library_id: None,
             managed: false,
             db: None,
             desktop: Default::default(),
             watch_cache: Default::default(),
             settings_changed: tokio::sync::watch::channel(()).0,
-        };
+            read_snapshot: Default::default(),
+        }
+    }
+
+    #[test]
+    fn unknown_core_tool_returns_an_error_without_panicking() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut ctx = test_context(root.path(), crate::config::defaults());
+        ctx.db = Some(crate::db::open(&root.path().join("test.db"))?);
+        let app = std::sync::Arc::new(std::sync::Mutex::new(ctx));
+        let error = core(&app, "konoasset.unknown", &json!({}), "standard").unwrap_err();
+        assert_eq!(error.to_string(), "Unknown core tool: konoasset.unknown");
+        Ok(())
+    }
+
+    #[test]
+    fn native_tool_write_policy_requires_explicit_readonly_or_write_permission() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::defaults();
+        cfg["mcp_allow_write"] = json!(false);
+        cfg["mcp_local_full_token_enabled"] = json!(false);
+        let make_ctx = |config| test_context(root.path(), config);
         let ctx = make_ctx(cfg.clone());
         let write_tool = json!({"name":"plugin.demo.mutate","source":"native_mcp","readOnly":false});
         let undeclared_tool = json!({"name":"plugin.demo.unknown","source":"native_mcp"});

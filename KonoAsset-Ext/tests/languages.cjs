@@ -39,30 +39,20 @@ vm.runInNewContext(fs.readFileSync("extension/i18n.js","utf8"),{window,document,
 })();
 
 // Exercise the isolated API lifecycle with an in-memory message port.
-// Verify fail-closed behavior when location.hash or handshakeToken is missing/mismatched.
+// Verify fail-closed behavior when location.hash is missing.
 {
   const badFrame = {};
   let badBootstrap;
   badFrame.addEventListener = (type, cb) => { if (type === "message") badBootstrap = cb; };
   const badParent = {};
+  badFrame.parent = badParent;
   const badPort = { postMessage() {}, close() {} };
   const badDom = { currentScript: { nonce: "dummy" }, head: { append() {} }, body: { append() {} }, createElement: () => ({}) };
   vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js", "utf8"), {
-    window: badFrame, parent: badParent, document: badDom, location: { hash: "" },
+    window: badFrame, parent: badParent, document: badDom, location: { hash: "", origin: "http://127.0.0.1:18321" },
   });
-  badBootstrap({ source: badParent, ports: [badPort], data: { id: "demo", permissions: ["i18n"], lang: "ja", handshakeToken: "" } });
+  badBootstrap({ source: badParent, origin: "http://127.0.0.1:18321", ports: [badPort], data: { id: "demo", permissions: ["i18n"], lang: "ja" } });
   assert.equal(badFrame.api, undefined);
-
-  const mismatchFrame = {};
-  let mismatchBootstrap;
-  mismatchFrame.addEventListener = (type, cb) => { if (type === "message") mismatchBootstrap = cb; };
-  vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js", "utf8"), {
-    window: mismatchFrame, parent: badParent, document: badDom, location: { hash: "#expected-token" },
-  });
-  mismatchBootstrap({ source: badParent, ports: [badPort], data: { id: "demo", permissions: ["i18n"], lang: "ja" } });
-  assert.equal(mismatchFrame.api, undefined);
-  mismatchBootstrap({ source: badParent, ports: [badPort], data: { id: "demo", permissions: ["i18n"], lang: "ja", handshakeToken: "wrong-token" } });
-  assert.equal(mismatchFrame.api, undefined);
 }
 
 const frame = {};
@@ -71,10 +61,27 @@ frame.addEventListener = (type, cb)=>{ if(type === "message") bootstrap=cb; };
 const parent = {};
 const messages=[];
 const port={ postMessage:data=>messages.push(data),close:()=>{} };
-const dom = {currentScript:{nonce:"dummy"},head:{append(){}},body:{append(){}},createElement:()=>({})};
+frame.parent = parent;
+const dom = {currentScript:{nonce:"dummy",dataset:{parentOrigins:"tauri://localhost https://tauri.localhost"}},head:{append(){}},body:{append(){}},createElement:()=>({})};
 const handshakeToken = "test-handshake-token";
-vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js","utf8"),{window:frame,parent,document:dom,location:{hash:`#${handshakeToken}`}});
-bootstrap({source:parent,ports:[port],data:{id:"demo",permissions:["i18n"],lang:"ja",handshakeToken}});
+const replaceCalls = [];
+const loc = { origin: "http://127.0.0.1:18321", pathname: "/plugin-frame", search: "?v=1", hash: `#${handshakeToken}` };
+const historyMock = { replaceState: (...args) => { replaceCalls.push(args); loc.hash = ""; } };
+vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js","utf8"),{window:frame,parent,document:dom,location:loc,history:historyMock});
+assert.equal(replaceCalls.length, 1);
+assert.deepEqual(replaceCalls[0], [null, "", "/plugin-frame?v=1"]);
+assert.equal(loc.hash, "");
+bootstrap({source:{},origin:loc.origin,ports:[port],data:{id:"demo",permissions:["i18n"],lang:"ja"}});
+assert.equal(frame.api, undefined);
+assert.equal(messages.length, 0);
+for (const origin of ["null", "", "https://example.invalid", "http://127.0.0.1:18322", "http://localhost:1420", "https://tauri.localhost.example.invalid"]) {
+  bootstrap({source:parent,origin,ports:[port],data:{id:"demo",permissions:["i18n"],lang:"ja"}});
+  assert.equal(frame.api, undefined);
+  assert.equal(messages.length, 0);
+}
+bootstrap({source:parent,origin:"https://tauri.localhost",ports:[port],data:{id:"demo",permissions:["i18n"],lang:"ja"}});
+assert.equal(messages[0].op, "ready");
+assert.equal(messages[0].handshakeToken, handshakeToken);
 assert.throws(()=>frame.api.assets.list(), /Permission denied/);
 assert.throws(()=>frame.api.storage.set("test",1), /Permission denied/);
 const off=frame.api.i18n.onLangChange(()=>events++);

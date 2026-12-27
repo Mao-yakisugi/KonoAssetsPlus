@@ -1,9 +1,8 @@
-const { chromium } = require("playwright");
+require("./ui-bridge.js")(__filename, async ({ chromium, port, connect, activeCount }) => {
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 
-const port = process.env.REVIEW_PORT;
 const shotDir = process.env.SHOT_DIR || "";
 const bridge = "http://127.0.0.1:" + port;
 const origin = "http://tauri.localhost";
@@ -65,10 +64,10 @@ async function maybeShot(page, filename) {
   await page.screenshot({ path: path.join(shotDir, filename) });
 }
 
-(async () => {
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await connect(page);
     await page.context().grantPermissions(["local-network-access"], { origin });
     page.setDefaultTimeout(12000);
     const consoleErrors = [];
@@ -151,14 +150,14 @@ async function maybeShot(page, filename) {
     await page.click("#kp-bundled-pack-section > summary");
     await page.waitForSelector("#kp-bundled-pack-card", { state: "visible", timeout: 5000 });
     await page.waitForFunction(
-      () => (document.getElementById("kp-bundled-pack-list")?.children.length || 0) === 5,
+      total => document.getElementById("kp-bundled-pack-list")?.children.length === total, activeCount,
       { timeout: 5000 }
     );
 
-    // Install all 5 official bundled plugins via UI button
+    // Install all official bundled plugins via UI button
     await page.click("#kp-bundled-install-all");
     await page.waitForFunction(
-      () => (document.getElementById("kp-bundled-pack-count")?.textContent || "").includes("5 / 5"),
+      total => (document.getElementById("kp-bundled-pack-count")?.textContent || "").includes(total + " / " + total), activeCount,
       { timeout: 10000 }
     );
     await page.waitForTimeout(300);
@@ -166,11 +165,10 @@ async function maybeShot(page, filename) {
 
     // 3. Seed saved data into official-asset-notes via bridge API, refresh, and test 2-choice uninstall modal
     await page.evaluate(async (bridgeUrl) => {
-      const s = await fetch(`${bridgeUrl}/api/session`);
-      const { token } = await s.json();
+      const fetch = window.__KAP_BRIDGE_IPC__.authorizedFetch;
       await fetch(`${bridgeUrl}/api/plugins/official-asset-notes/storage`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-KonoAsset-Token": token },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           key: "entries_v1",
           value: [{ id: "1", title: "lilToon 調整数値", body: "影色 0.35 / PB Radius 0.04" }],
@@ -196,7 +194,11 @@ async function maybeShot(page, filename) {
     // Orphaned storage card should appear with official-asset-notes
     await page.waitForSelector("#kp-orphaned-storage-card", { state: "visible", timeout: 5000 });
     const orphanText = await page.textContent("#kp-orphaned-storage-card");
-    assert.ok(orphanText.includes("official-asset-notes"), "Orphaned storage card should show kept data");
+    assert.ok(orphanText.includes("アセット辞書・メモ帳") && orphanText.includes("entries_v1"),
+      "Orphaned storage card should show kept data");
+    const orphaned = await page.evaluate(async url =>
+      (await window.__KAP_BRIDGE_IPC__.authorizedFetch(url)).json(), bridge + "/api/plugins/orphaned-storage");
+    assert.ok(orphaned.items.some(item => item.id === "official-asset-notes" && item.keyCount === 1));
 
     // Scroll to bottom to verify orphaned storage panel cleanly
     await page.evaluate(() => {
@@ -215,4 +217,4 @@ async function maybeShot(page, filename) {
   } finally {
     await browser.close();
   }
-})();
+});

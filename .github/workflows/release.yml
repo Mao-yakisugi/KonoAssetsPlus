@@ -1,0 +1,161 @@
+name: Release KonoAsset+Plus
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0-beta.3)'
+        required: true
+        type: string
+      allow_unsigned_manual_release:
+        description: 'Allow unsigned manual distribution build (workflow_dispatch only; never allowed on v* tags)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Release Windows Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: KonoAsset-Plus/package.json
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.15.1"
+          cache: pnpm
+          cache-dependency-path: KonoAsset-Plus/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            KonoAsset-Plus/src-backend
+            KonoAsset-Ext/rust-bridge
+
+      - name: Determine updater signing mode (fail-closed)
+        id: signing
+        shell: pwsh
+        env:
+          HAS_SIGNING_PAIR: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          ALLOW_UNSIGNED: ${{ github.event.inputs.allow_unsigned_manual_release }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $eventName = $env:EVENT_NAME
+          $releaseTag = [string]$env:RELEASE_TAG
+          if ($releaseTag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag format (expected ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$)."
+          }
+          $hasKey = $env:HAS_SIGNING_PAIR -eq "true"
+          $allowUnsignedManual = ($eventName -eq "workflow_dispatch") -and ([string]$env:ALLOW_UNSIGNED -ceq "true")
+          $configPath = "KonoAsset-Plus/src-backend/tauri/tauri.conf.json"
+
+          function Assert-UpdaterConfig {
+            param([string]$Path)
+            node KonoAsset-Plus/scripts/verify-updater-config.mjs --strict --tauri-conf "$Path" --repo "$env:GITHUB_REPO"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Updater configuration verification failed for $Path."
+            }
+          }
+
+          if ($eventName -eq "push") {
+            if (-not $hasKey) {
+              throw "Official v* tag release requires both Tauri signing secrets. Manual fallback is forbidden."
+            }
+            Assert-UpdaterConfig -Path $configPath
+            "KAP_ENFORCE_UPDATER_CONFIG=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "signed_updater=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            Write-Host "Release mode: signed auto-updater build for tag push (KAP_ENFORCE_UPDATER_CONFIG=1)."
+          } elseif ($hasKey -and -not $allowUnsignedManual) {
+            Assert-UpdaterConfig -Path $configPath
+            "KAP_ENFORCE_UPDATER_CONFIG=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "signed_updater=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            Write-Host "Release mode: signed auto-updater build via workflow_dispatch (KAP_ENFORCE_UPDATER_CONFIG=1)."
+          } elseif ($allowUnsignedManual) {
+            "signed_updater=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            Write-Warning "Release mode: unsigned manual distribution build explicitly requested via workflow_dispatch."
+          } else {
+            throw "Both Tauri signing secrets are required unless an unsigned manual release was requested."
+          }
+
+      - name: Build and sync KonoAsset-Bridge.exe
+        shell: pwsh
+        run: ./KonoAsset-Ext/rust-bridge/sync_bridge.ps1
+
+      - name: Install frontend dependencies
+        working-directory: KonoAsset-Plus
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Windows installer
+        if: steps.signing.outputs.signed_updater == 'true'
+        working-directory: KonoAsset-Plus
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri build
+
+      - name: Build explicitly requested manual installer
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.allow_unsigned_manual_release == 'true' && steps.signing.outputs.signed_updater == 'false'
+        working-directory: KonoAsset-Plus
+        shell: pwsh
+        run: |
+          $manual = Join-Path $env:RUNNER_TEMP 'manual-updater.json'
+          '{"bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"pubkey":"","endpoints":[]}}}' | Set-Content -LiteralPath $manual -Encoding utf8
+          pnpm tauri build --config "$manual"
+
+      - name: Generate and validate signed latest.json
+        if: steps.signing.outputs.signed_updater == 'true'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = [string]$env:RELEASE_TAG
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag format (expected ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$)."
+          }
+          node KonoAsset-Plus/scripts/generate-updater-manifest.mjs `
+            --tag "$tag" `
+            --repo "$env:GITHUB_REPO" `
+            --bundle-dir "KonoAsset-Plus/src-backend/target/release/bundle/nsis" `
+            --tauri-conf "KonoAsset-Plus/src-backend/tauri/tauri.conf.json" `
+            --output "KonoAsset-Plus/src-backend/target/release/bundle/nsis/latest.json"
+
+      - name: Upload signed installer and latest.json to GitHub Releases
+        if: steps.signing.outputs.signed_updater == 'true'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            KonoAsset-Plus/src-backend/target/release/bundle/nsis/*.exe
+            KonoAsset-Plus/src-backend/target/release/bundle/nsis/*.exe.sig
+            KonoAsset-Plus/src-backend/target/release/bundle/nsis/latest.json
+
+      - name: Upload manual distribution installer to GitHub Releases
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.allow_unsigned_manual_release == 'true' && steps.signing.outputs.signed_updater != 'true'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ github.event.inputs.tag }}
+          generate_release_notes: true
+          files: |
+            KonoAsset-Plus/src-backend/target/release/bundle/nsis/*.exe

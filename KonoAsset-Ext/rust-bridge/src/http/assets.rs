@@ -63,12 +63,7 @@ fn read(extension: &Path, name: &str) -> io::Result<Bytes> {
     fs::read(expected).map(Bytes::from)
 }
 
-pub(super) fn get(
-    extension: &Path,
-    path: &str,
-    token: &str,
-    frame_policy: &str,
-) -> anyhow::Result<Response> {
+pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::Result<Response> {
     if path == "/extension-setup-guide.html" {
         let Some(file) = crate::desktop::guide(extension) else {
             return Ok(error(
@@ -110,7 +105,7 @@ pub(super) fn get(
         Err(e) => return Err(e.into()),
     };
     if name == "plugin-frame.js" {
-        return plugin_frame(std::str::from_utf8(&bytes)?);
+        return plugin_frame(std::str::from_utf8(&bytes)?, frame_policy);
     }
     if name == "icons/icon-32.png" {
         return Ok((
@@ -126,7 +121,6 @@ pub(super) fn get(
         return Ok(([(header::CONTENT_TYPE, JS)], bytes).into_response());
     }
     // C-3: 実 API トークンを未認証 HTML レスポンスに埋め込まない。
-    let _ = token;
     let html = std::str::from_utf8(&bytes)?.to_owned();
     let base_csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://booth.pximg.net https://avatars.githubusercontent.com https://raw.githubusercontent.com; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
     let csp = if frame_policy.is_empty() {
@@ -145,14 +139,17 @@ pub(super) fn get(
         .into_response())
 }
 
-fn locale(extension: &Path, name: &str) -> anyhow::Result<Response> {
-    let valid = name.strip_suffix(".json").is_some_and(|lang| {
+pub(super) fn valid_locale(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|lang| {
         !lang.is_empty()
             && lang
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-    });
-    if !valid {
+    })
+}
+
+fn locale(extension: &Path, name: &str) -> anyhow::Result<Response> {
+    if !valid_locale(name) {
         return Ok(error(StatusCode::BAD_REQUEST, "Invalid locale path"));
     }
     Ok(match read(extension, &format!("locales/{name}")) {
@@ -164,16 +161,27 @@ fn locale(extension: &Path, name: &str) -> anyhow::Result<Response> {
     })
 }
 
-fn plugin_frame(script: &str) -> anyhow::Result<Response> {
+fn plugin_frame(script: &str, frame_policy: &str) -> anyhow::Result<Response> {
     let mut random = [0; 24];
     getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("{e}"))?;
     let nonce = URL_SAFE_NO_PAD.encode(random);
     let script = script.replace("\r\n", "\n").replace('\r', "\n");
+    // 親の許可リストはダッシュボードと同じ固定ポリシーから渡す。追加 CORS 設定は含めない。
+    let frame_policy = if frame_policy.is_empty() {
+        "frame-ancestors 'self'"
+    } else {
+        frame_policy
+    };
+    let parents = frame_policy
+        .split_ascii_whitespace()
+        .skip(2)
+        .collect::<Vec<_>>()
+        .join(" ");
     let html = format!(
-        r#"<!doctype html><meta charset="utf-8"><body><script nonce="{nonce}">{script}</script>"#
+        r#"<!doctype html><meta charset="utf-8"><body><script nonce="{nonce}" data-parent-origins="{parents}">{script}</script>"#
     );
     let policy = format!(
-        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; sandbox allow-scripts; {frame_policy}"
     );
     Ok((
         [
@@ -190,14 +198,38 @@ fn thumbnail_mime(name: &str) -> Option<&'static str> {
         .extension()
         .and_then(|s| s.to_str())?
         .to_ascii_lowercase();
-    Some(match ext.as_str() {
-        "png" => "image/png",
+    image_mime(&ext)
+}
+
+fn image_mime(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "png" => PNG,
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
         "avif" => "image/avif",
         _ => return None,
     })
+}
+
+fn sniff_thumbnail_mime(bytes: &[u8]) -> Option<&'static str> {
+    if let Some(ext) = crate::booth::sniff_image_ext(bytes) {
+        return image_mime(ext);
+    }
+
+    // BOOTH の取得対象に含まれない AVIF も、既存ライブラリでは配信する。
+    // ftyp の主要ブランドと互換ブランドだけを調べ、バージョンと後続のボックスは除く。
+    let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let ftyp = bytes.get(..size)?;
+    if size < 16 || !size.is_multiple_of(4) || &ftyp[4..8] != b"ftyp" {
+        return None;
+    }
+    let is_avif = |brand: &[u8]| matches!(brand, b"avif" | b"avis");
+    let (compatible, _) = ftyp[16..].as_chunks::<4>();
+    if is_avif(&ftyp[8..12]) || compatible.iter().any(|brand| is_avif(brand)) {
+        return image_mime("avif");
+    }
+    None
 }
 
 fn valid_image_filename(name: &str) -> bool {
@@ -267,10 +299,18 @@ pub(super) fn serve_thumbnail(target: &Path, mime: &'static str) -> anyhow::Resu
         }
         Err(e) => return Err(e.into()),
     };
+    if sniff_thumbnail_mime(&bytes) != Some(mime) {
+        return Ok(error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Invalid thumbnail format",
+        ));
+    }
     Ok((
         [
             (header::CONTENT_TYPE, mime),
             (header::CACHE_CONTROL, "private, max-age=300"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, "sandbox"),
         ],
         bytes,
     )
@@ -286,7 +326,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("extension");
         let secret = "tok-secret-\"<script>";
-        let resp = get(&root, "/dashboard.html", secret, "").unwrap();
+        let resp = get(&root, "/dashboard.html", "").unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
@@ -300,9 +340,16 @@ mod tests {
     fn dashboard_response_sets_hardened_csp_with_frame_ancestors() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("extension");
-        let resp = get(&root, "/dashboard.html", "tok", "frame-ancestors 'self' tauri://localhost").unwrap();
+        let resp = get(
+            &root,
+            "/dashboard.html",
+            "frame-ancestors 'self' tauri://localhost",
+        )
+        .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
         assert!(csp.contains("default-src 'self'"));
         assert!(csp.contains("script-src 'self'"));
         assert!(csp.contains("style-src 'self' 'unsafe-inline'"));
@@ -318,10 +365,19 @@ mod tests {
     async fn bundled_pages_use_fresh_nonces_and_prefer_local_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("extension");
-        let frame = get(&root, "/plugin-frame", "", "").unwrap();
+        let parents = "frame-ancestors 'self' tauri://localhost https://tauri.localhost";
+        let frame = get(&root, "/plugin-frame", parents).unwrap();
+        assert!(
+            get(&root, "/plugin-frame", "").unwrap().headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .ends_with("frame-ancestors 'self'")
+        );
         let policy = frame.headers()[header::CONTENT_SECURITY_POLICY]
             .to_str()
             .unwrap();
+        assert!(policy.ends_with(parents));
+        assert!(policy.contains("sandbox allow-scripts;"));
         let nonce = policy
             .split("'nonce-")
             .nth(1)
@@ -332,8 +388,7 @@ mod tests {
             .to_owned();
         assert_eq!(nonce.len(), 32);
         assert!(
-            !get(&root, "/plugin-frame", "", "").unwrap().headers()
-                [header::CONTENT_SECURITY_POLICY]
+            !get(&root, "/plugin-frame", "").unwrap().headers()[header::CONTENT_SECURITY_POLICY]
                 .to_str()
                 .unwrap()
                 .contains(&nonce)
@@ -345,6 +400,11 @@ mod tests {
             std::str::from_utf8(&bytes)
                 .unwrap()
                 .contains(&format!("nonce=\"{nonce}\""))
+        );
+        assert!(
+            std::str::from_utf8(&bytes)
+                .unwrap()
+                .contains(r#"data-parent-origins="tauri://localhost https://tauri.localhost""#)
         );
         assert_eq!(
             locale(&root, "zh-CN.json").unwrap().status(),
@@ -373,7 +433,7 @@ mod tests {
         symlink_dir(&outside, &alias).unwrap();
         symlink_dir(&outside, root.join("locales")).unwrap();
         assert_eq!(
-            get(&alias, "/dashboard.js", "", "").unwrap().status(),
+            get(&alias, "/dashboard.js", "").unwrap().status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
@@ -406,6 +466,55 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_rejects_non_images_and_mismatched_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("page.png", b"<!DOCTYPE html><html></html>".as_slice()),
+            ("empty.jpg", b""),
+            ("partial.png", b"\x89PNG\r\n\x1a\n"),
+            ("wrong.png", b"GIF89a\x01\0\x01\0\0\0\0"),
+            ("movie.avif", b"\0\0\0\x10ftypisom\0\0\0\0avif"),
+            ("short.avif", b"\0\0\0\x20ftypavif\0\0\0\0"),
+        ] {
+            let target = dir.path().join(name);
+            fs::write(&target, bytes).unwrap();
+            let response = serve_thumbnail(&target, thumbnail_mime(name).unwrap()).unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn thumbnail_preserves_supported_formats_and_sets_security_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, mime, bytes) in [
+            ("a.png", PNG, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".as_slice()),
+            ("b.JPEG", "image/jpeg", b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01"),
+            ("c.gif", "image/gif", b"GIF89a\x01\0\x01\0\0\0\0"),
+            ("d.webp", "image/webp", b"RIFF\x04\0\0\0WEBP"),
+            ("e.avif", "image/avif", b"\0\0\0\x14ftypavif\0\0\0\0mif1"),
+            ("f.avif", "image/avif", b"\0\0\0\x14ftypmif1\0\0\0\0avis"),
+        ] {
+            let target = dir.path().join(name);
+            fs::write(&target, bytes).unwrap();
+            let response = serve_thumbnail(&target, thumbnail_mime(name).unwrap()).unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            let headers = response.headers();
+            assert_eq!(headers[header::CONTENT_TYPE], mime);
+            assert_eq!(headers[header::CACHE_CONTROL], "private, max-age=300");
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(headers[header::CONTENT_SECURITY_POLICY], "sandbox");
+            let body = axum::body::to_bytes(response.into_body(), bytes.len())
+                .await
+                .unwrap();
+            assert_eq!(body, bytes);
+        }
+    }
+
+    #[test]
     fn thumbnail_serves_valid_image_and_rejects_traversal_and_symlinks() {
         #[cfg(unix)]
         use std::os::unix::fs::symlink as symlink_file;
@@ -421,7 +530,7 @@ mod tests {
 
         let outside = dir.path().join("secret.png");
         fs::write(&outside, b"\x89PNG\r\n\x1a\nsecret").unwrap();
-        fs::write(images_dir.join("ok.png"), b"\x89PNG\r\n\x1a\nok").unwrap();
+        fs::write(images_dir.join("ok.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
         fs::write(images_dir.join("note.txt"), b"not image").unwrap();
         symlink_file(&outside, images_dir.join("link.png")).unwrap();
 
@@ -467,7 +576,7 @@ mod tests {
         )
         .unwrap();
 
-        let resp = get(&ext, "/extension-setup-guide.html", "tok", "").unwrap();
+        let resp = get(&ext, "/extension-setup-guide.html", "").unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers()[header::CONTENT_TYPE], HTML);
         assert_eq!(resp.headers()[header::REFERRER_POLICY], "no-referrer");
@@ -483,15 +592,21 @@ mod tests {
 
     #[test]
     fn docs_extension_setup_guide_has_no_inline_scripts() {
-        let guide = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/extension-setup-guide.html");
+        let guide =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/extension-setup-guide.html");
         let html = fs::read_to_string(&guide).expect("docs/extension-setup-guide.html must exist");
         let lower = html.to_ascii_lowercase();
         assert!(
             !lower.contains("<script"),
             "extension-setup-guide.html must not contain <script> tags under script-src 'none'"
         );
-        for attr in ["onclick=", "onchange=", "onload=", "onerror=", "javascript:"] {
+        for attr in [
+            "onclick=",
+            "onchange=",
+            "onload=",
+            "onerror=",
+            "javascript:",
+        ] {
             assert!(
                 !lower.contains(attr),
                 "extension-setup-guide.html must not contain inline handler or URI '{attr}'"

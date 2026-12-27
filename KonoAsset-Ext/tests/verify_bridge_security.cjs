@@ -1,0 +1,233 @@
+﻿const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { tmpdir } = require("node:os");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const { randomUUID } = require("node:crypto");
+const { createRequire } = require("node:module");
+const ext = path.resolve(__dirname, "..");
+const plusRequire = createRequire(path.join(ext, "../KonoAsset-Plus/package.json"));
+const { chromium } = plusRequire("playwright");
+
+// 同梱版を一時ライブラリで起動する。実際のユーザー設定や固定ポートは使用しない。
+test("配布用ブリッジで認証、フォルダー取り込み、サムネイルを検証する", async (t) => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), "kap-release-"));
+  const data = path.join(root, "data");
+  const plugin = path.join(root, "plugin");
+  const local = path.join(root, "local");
+  const app = path.join(local, "dev.konoassets.plus.app");
+  const config = path.join(plugin, "config.json");
+  const token = randomUUID();
+  const uuid = randomUUID();
+  const images = path.join(data, "images");
+  const metadata = path.join(data, "metadata");
+  const ids = [randomUUID(), randomUUID()];
+  for (const dir of [app, plugin, images, metadata]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(data, ".konoasset-plus.uuid"), uuid);
+  fs.writeFileSync(path.join(app, "private-library.txt"), data);
+  fs.writeFileSync(path.join(app, "preference.json"), JSON.stringify({ dataDirPath: data }));
+  fs.writeFileSync(path.join(app, "library-selection.json"), JSON.stringify({ path: data, shared: false, uuid }));
+  fs.writeFileSync(config, JSON.stringify({
+    konoasset_data_dir: data, plugin_data_dir: plugin, port: 18321,
+    watch_dirs: [], unity_projects: [], require_auth_token: false, api_token: token,
+  }));
+  fs.writeFileSync(path.join(metadata, "avatars.json"), JSON.stringify({
+    version: 3, data: ids.map((id, i) => ({
+      id, description: { name: "Avatar", creator: "Creator", dependencies: [], tags: [],
+        createdAt: 123, memo: "", imageFilename: i + ".png" },
+    })),
+  }));
+  fs.writeFileSync(path.join(images, "0.png"), Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
+  fs.writeFileSync(path.join(images, "1.png"), "<html>invalid image</html>");
+  const bridge = spawn(path.join(ext, "KonoAsset-Bridge.exe"), [
+    "--config", config, "--host", "127.0.0.1", "--port", "0", "--no-watch", "--parent-stdin",
+  ], {
+    windowsHide: true, stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, LOCALAPPDATA: local, KONOASSET_DATA_DIR: data, KONOASSET_EXT_DATA_DIR: plugin,
+      KONOASSET_DISABLE_OS_OPEN: "1", KAP_DEV_SERVER: "0" },
+  });
+  const exited = once(bridge, "exit");
+  t.after(async () => {
+    bridge.stdin.end();
+    const timeout = setTimeout(() => bridge.kill(), 6000);
+    try {
+      const [exit] = await exited;
+      assert.equal(exit, 0);
+    } finally {
+      clearTimeout(timeout);
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+  const [chunk] = await once(bridge.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const origin = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+  assert.ok(origin);
+  const headers = { "X-KonoAsset-Token": token, "Content-Type": "application/json" };
+  const post = (route, body) => fetch(origin + route, { method: "POST", headers, body: JSON.stringify(body) });
+  await t.test("配布版では設定で認証を無効にしても読み取りにトークンが必要", async () => {
+    assert.equal((await fetch(origin + "/api/assets")).status, 401);
+    assert.equal((await fetch(origin + "/api/assets", { headers })).status, 200);
+  });
+  await t.test("プラグインのメディアを JSON で送信し、名前とバイト列を保持する", async () => {
+    const manifest = { id: "media-fixture", name: "Media fixture", version: "1", permissions: ["theme"] };
+    const dir = path.join(plugin, "plugins", manifest.id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest));
+    const scripts = ["theme.js", "api.js"].map(name =>
+      fs.readFileSync(path.join(ext, "../KonoAsset-Plus/plus/plugins", name), "utf8"));
+    const url = origin + "/api/plugins/media-fixture/media/banner";
+    const api = require("node:vm").runInNewContext(scripts.join("\n") + "\ncreatePluginAPI(manifest)", {
+      window: {}, manifest, Uint8Array, ArrayBuffer, btoa, BRIDGE_URL: origin,
+      _bridgeFetch: async (target, options) => {
+        assert.equal(target, url);
+        assert.equal(options.headers["Content-Type"], "application/json");
+        assert.equal(typeof options.body, "string");
+        return fetch(target, { method: options.method, headers, body: options.body });
+      },
+    });
+    const png = fs.readFileSync(path.join(images, "0.png"));
+    const item = await api.theme.uploadMedia("banner", "日本語の背景.png", png);
+    assert.equal(item.filename, "日本語の背景.png");
+    assert.equal(item.size, png.length);
+    const saved = await fetch(url, { headers });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(Buffer.from(await saved.arrayBuffer()), png);
+  });
+  await t.test("通常環境でフォルダー指定を拒否する", async () => {
+    const response = await post("/api/plugins/install/folder", { folderPath: data });
+    assert.equal(response.status, 403);
+    assert.match((await response.json()).error, /test environment/);
+  });
+  await t.test("画像のみを安全なヘッダーで配信する", async () => {
+    const read = (id) => fetch(origin + "/api/assets/" + id + "/thumbnail", { headers });
+    const ok = await read(ids[0]);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(ok.headers.get("content-security-policy"), "sandbox");
+    assert.equal(ok.headers.get("content-type"), "image/png");
+    assert.equal((await read(ids[1])).status, 415);
+  });
+  await t.test("ハッシュ走査と並行する読み取り、容量分析、プレビューを確認する", async (t) => {
+    const get = async (route) => {
+      const response = await fetch(origin + route, { headers });
+      assert.equal(response.status, 200, route);
+      return response.json();
+    };
+    const { libraryId } = await get("/api/config");
+    const dir = path.join(data, "data", ids[0]);
+    fs.mkdirSync(dir, { recursive: true });
+    const bytes = Buffer.alloc(256 * 1024, 65);
+    const count = 128;
+    for (let i = 0; i < count; i++) fs.writeFileSync(path.join(dir, i + ".txt"), bytes);
+    let done = false;
+    const scan = post("/api/hashes/scan", { libraryId }).finally(() => { done = true; });
+    let reads = 0;
+    for (let i = 0; i < 12 && !done; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      assert.deepEqual((await get("/api/licenses")).items, {});
+      if (!done) reads++;
+    }
+    const result = await scan;
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), { indexedFiles: count, skippedFiles: 0, uniqueHashes: 1 });
+    // ロック解放は Rust 側で同期的に検証する。実行速度に依存する件数は記録にとどめる。
+    t.diagnostic(`走査の応答より先に完了した読み取りは ${reads} 件`);
+    const usage = await get("/api/storage/analyze?topN=1");
+    assert.equal(usage.totalBytes, bytes.length * count);
+    assert.equal(usage.duplicateSavingsBytes, bytes.length * (count - 1));
+    assert.equal(usage.topAssets.length, 1);
+    await get("/api/assets/health-check");
+    const preview = await post("/api/assets/preview-archive", { libraryId, path: dir });
+    assert.equal(preview.status, 200);
+    assert.equal((await preview.json()).ok, true);
+  });
+  await t.test("Edge でダッシュボードの交換コードを一度だけ使用できる", async (browserTest) => {
+    const issued = await post("/api/dashboard-session/issue", {});
+    assert.equal(issued.status, 200);
+    const { code } = await issued.json();
+    const browser = await chromium.launch({ channel: "msedge", headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.route("**/*", (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname !== "/test-parent") return route.continue();
+        return route.fulfill({ contentType: "text/html", body:
+          '<script>window.addEventListener("message", e => {' +
+          'if(e.origin === location.origin && e.source === frames[0] && e.data.type === "kap-bridge-ready")' +
+          'e.source.postMessage({type:"kap-bridge-code",nonce:e.data.nonce,code:' + JSON.stringify(code) +
+          '},location.origin)})</script><iframe src="/dashboard.html"></iframe>' });
+      });
+      const [exchange] = await Promise.all([
+        page.waitForResponse(origin + "/api/dashboard-session/exchange", { timeout: 10000 }),
+        page.goto(origin + "/test-parent"),
+      ]);
+      assert.equal(exchange.status(), 200);
+      const session = await exchange.json();
+      assert.equal(session.scope, "dashboard");
+      assert.ok(session.sessionToken);
+      const sessionHeaders = { "X-KonoAsset-Token": session.sessionToken };
+      assert.equal((await fetch(origin + "/api/config", { headers: sessionHeaders })).status, 200);
+      assert.equal((await fetch(origin + "/api/mcp/status", { headers: sessionHeaders })).status, 403);
+      assert.equal((await post("/api/dashboard-session/exchange", { code })).status, 401);
+      await browserTest.test("同一配信元のサンドボックスでトークンを照合できる", async () => {
+        const frameResponse = await fetch(origin + "/plugin-frame");
+        assert.equal(frameResponse.status, 200);
+        const csp = frameResponse.headers.get("content-security-policy");
+        assert.match(csp, /frame-ancestors 'self'/);
+        assert.match(csp, /sandbox allow-scripts/);
+        const token = randomUUID();
+        const ready = await page.evaluate((token) => new Promise((resolve, reject) => {
+          const frame = document.createElement("iframe");
+          frame.sandbox = "allow-scripts";
+          frame.src = "/plugin-frame#" + token;
+          const timer = setTimeout(() => reject(new Error("Plugin frame timeout")), 5000);
+          frame.onload = () => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = ({ data }) => {
+              clearTimeout(timer);
+              channel.port1.close();
+              frame.remove();
+              resolve(data);
+            };
+            frame.contentWindow.postMessage({ id: "test", permissions: [], renderer: "" }, "*", [channel.port2]);
+          };
+          document.body.append(frame);
+        }), token);
+        assert.deepEqual(ready, { op: "ready", handshakeToken: token });
+      });
+      await browserTest.test("許可されていない親ページの埋め込みを CSP で拒否する", async () => {
+        // 応答のモックでは Edge のローカルネットワーク検査が先に働くため、別ポートで配信する。
+        const parent = require("node:http").createServer((_, res) => {
+          res.writeHead(200, { "Content-Type": "text/html" });
+          res.end('<iframe src="' + origin + '/plugin-frame"></iframe>');
+        });
+        parent.listen(0, "127.0.0.1");
+        await once(parent, "listening");
+        try {
+          const otherPage = await browser.newPage();
+          const cdp = await otherPage.context().newCDPSession(otherPage);
+          await Promise.all([cdp.send("Audits.enable"), cdp.send("Network.enable")]);
+          const violations = [];
+          const failures = [];
+          cdp.on("Audits.issueAdded", ({ issue }) => {
+            const detail = issue.details.contentSecurityPolicyIssueDetails;
+            if (detail) violations.push(detail.violatedDirective);
+          });
+          cdp.on("Network.loadingFailed", event => failures.push(event.blockedReason || event.errorText));
+          await otherPage.goto("http://127.0.0.1:" + parent.address().port + "/");
+          assert.ok(violations.some(rule => rule.startsWith("frame-ancestors")) || failures.includes("csp"),
+            JSON.stringify({ violations, failures }));
+          assert.ok(otherPage.frames().every(frame => frame.url() !== origin + "/plugin-frame"));
+          await otherPage.close();
+        } finally {
+          parent.close();
+        }
+      });
+    } finally {
+      await browser.close();
+    }
+  });
+});

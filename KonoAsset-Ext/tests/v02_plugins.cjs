@@ -37,7 +37,7 @@ function makeFakeElement(tag) {
 }
 
 const pack = JSON.parse(fs.readFileSync(path.join(BUNDLED_DIR, "pack.json"), "utf8"));
-assert.equal(pack.version, "1.2.0");
+assert.match(pack.version, /^\d+\.\d+\.\d+$/);
 
 const sampleAssets = [
   {

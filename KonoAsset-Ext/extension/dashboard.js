@@ -9,7 +9,6 @@ const API_PORT = (() => {
 const ALLOWED_MESSAGE_ORIGINS = new Set([
   API_BASE,
   `http://localhost:${API_PORT}`,
-  "http://localhost:18321",
   "tauri://localhost",
   "http://tauri.localhost",
   "https://tauri.localhost",
@@ -148,9 +147,91 @@ function safeHttpUrl(raw) {
   }
 }
 
+const ALLOWED_DASHBOARD_THEMES = new Set([
+  "light",
+  "dark",
+  "discord",
+  "amoled",
+  "sakura_dark",
+  "sakura_light",
+  "cyber",
+]);
+
+let _activeApiBase = API_BASE;
+let _activeApiPort = API_PORT;
+let _apiBaseReadyPromise = null;
+
+async function ensureDynamicApiBase() {
+  if (location.protocol !== "chrome-extension:") return _activeApiBase;
+  if (!_apiBaseReadyPromise) {
+    _apiBaseReadyPromise = (async () => {
+      try {
+        const portSync = globalThis.KapPortSync;
+        if (portSync && typeof portSync.getStoredPort === "function") {
+          const port = await portSync.getStoredPort();
+          const valid = typeof portSync.isValidPort === "function"
+            ? portSync.isValidPort(port)
+            : Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535;
+          if (valid) {
+            _activeApiPort = String(port);
+            _activeApiBase = `http://127.0.0.1:${_activeApiPort}`;
+            ALLOWED_MESSAGE_ORIGINS.add(_activeApiBase);
+            ALLOWED_MESSAGE_ORIGINS.add(`http://localhost:${_activeApiPort}`);
+          }
+        }
+      } catch {}
+      return _activeApiBase;
+    })();
+  }
+  return _apiBaseReadyPromise;
+}
+
+function generateAuthHandshakeNonce() {
+  const bytes = new Uint8Array(24);
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return "";
+}
+
+function resolveParentTargetOrigin() {
+  const candidates = [];
+  if (typeof document !== "undefined" && typeof document.referrer === "string" && document.referrer.trim()) {
+    try {
+      candidates.push(new URL(document.referrer).origin);
+    } catch {}
+  }
+  if (location.ancestorOrigins && location.ancestorOrigins.length > 0) {
+    const ancestor = String(location.ancestorOrigins[0] || "").trim();
+    if (ancestor) candidates.push(ancestor);
+  }
+  for (const origin of candidates) {
+    if (isAllowedMessageOrigin(origin)) {
+      return origin;
+    }
+  }
+  return "";
+}
+
+let _authHandshakeNonce = "";
+function sendBridgeReadyHandshake() {
+  if (location.protocol !== "http:" || !window.parent || window.parent === window) return;
+  const targetOrigin = resolveParentTargetOrigin();
+  if (!targetOrigin) return;
+  const nonce = generateAuthHandshakeNonce();
+  if (!nonce) return;
+  _authHandshakeNonce = nonce;
+  try {
+    window.parent.postMessage({ type: "kap-bridge-ready", nonce }, targetOrigin);
+  } catch {}
+}
+
 function applyDashboardTheme(themeName) {
-  if (!themeName) return;
-  document.documentElement.dataset.theme = themeName;
+  if (typeof themeName !== "string") return;
+  const normalized = themeName.trim();
+  if (!ALLOWED_DASHBOARD_THEMES.has(normalized)) return;
+  document.documentElement.dataset.theme = normalized;
 }
 
 // URLパラメータ(?theme=...)やKonoAsset+Plus親ウィンドウからのpostMessageで即座にテーマ同期
@@ -160,12 +241,67 @@ if (_initThemeParam) applyDashboardTheme(_initThemeParam);
 const _i18n = window.KapI18n;
 let appOrigin = null;
 const _t = (k, v) => (_i18n ? _i18n.t(k, v) : k);
+const _pendingUnityActions = new Map();
+
+function invokeParentUnityAction(action, payload, outfitId) {
+  if (window.parent === window || !appOrigin) {
+    return null;
+  }
+  const reqId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      _pendingUnityActions.delete(reqId);
+      reject(new Error("Unity host action timed out"));
+    }, 15000);
+    _pendingUnityActions.set(reqId, { resolve, reject, timer });
+    window.parent.postMessage(
+      { type: "kap-unity-action", requestId: reqId, action, payload, outfitId },
+      appOrigin
+    );
+  });
+}
 
 window.addEventListener("message", (ev) => {
   if (!isAllowedMessageOrigin(ev.origin)) return;
   if (ev.source !== window.parent) return;
-  if (ev?.data?.type === "kap-bridge-token" && typeof ev.data.token === "string") {
-    setApiToken(ev.data.token);
+  if (ev?.data?.type === "kap-unity-action-result" && typeof ev.data.requestId === "string") {
+    const pending = _pendingUnityActions.get(ev.data.requestId);
+    if (!pending) return;
+    _pendingUnityActions.delete(ev.data.requestId);
+    clearTimeout(pending.timer);
+    if (ev.data.ok) {
+      pending.resolve(ev.data.data || {});
+    } else {
+      pending.reject(new Error(ev.data.error || `HTTP ${ev.data.status || 500}`));
+    }
+    return;
+  }
+  if (ev?.data?.type === "kap-bridge-code" && typeof ev.data.code === "string") {
+    if (
+      typeof ev.data.nonce !== "string" ||
+      !_authHandshakeNonce ||
+      ev.data.nonce !== _authHandshakeNonce
+    ) {
+      return;
+    }
+    appOrigin = ev.origin;
+    _authHandshakeNonce = "";
+    const exchangeCode = ev.data.code.trim();
+    if (!exchangeCode) return;
+    fetch(`${API_BASE}/api/dashboard-session/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: exchangeCode }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.ok && typeof data.sessionToken === "string" && data.sessionToken) {
+          setApiToken(data.sessionToken);
+        }
+      })
+      .catch(() => {});
     return;
   }
   if (ev?.data?.type === "konoasset-plus-theme" && ev.data.theme) {
@@ -201,6 +337,8 @@ window.addEventListener("message", (ev) => {
     }
   }
 });
+
+sendBridgeReadyHandshake();
 
 let allAssetsCache = [];
 let unityProjectsCache = [];
@@ -395,12 +533,13 @@ async function api(path, options = {}) {
   if (libraryChanged || (options.method === "POST" && !displayedLibraryId)) {
     throw new Error(_t("dash.library.changed"));
   }
+  const base = await ensureDynamicApiBase();
   const { _tokenRetryCount = 0, ...fetchOptions } = options;
   const headers = { "Content-Type": "application/json", ...(fetchOptions.headers || {}) };
   const token = await getApiToken();
   if (token) headers["X-KonoAsset-Token"] = token;
   if (displayedLibraryId) headers["X-KonoAsset-Library-Id"] = displayedLibraryId;
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${base}${path}`, {
     ...fetchOptions,
     headers,
   });
@@ -553,7 +692,8 @@ async function fetchThumbUrl(assetId) {
       const token = await getApiToken();
       if (token) headers["X-KonoAsset-Token"] = token;
       if (displayedLibraryId) headers["X-KonoAsset-Library-Id"] = displayedLibraryId;
-      const res = await fetch(`${API_BASE}/api/assets/${encodeURIComponent(assetId)}/thumbnail`, { headers });
+      const base = await ensureDynamicApiBase();
+      const res = await fetch(`${base}/api/assets/${encodeURIComponent(assetId)}/thumbnail`, { headers });
       if (!res.ok) {
         thumbUrlCache.set(assetId, null);
         return null;
@@ -1249,10 +1389,15 @@ async function loadUnityProjects() {
       const next = unityProjectsCache
         .filter((_, i) => i !== idx)
         .map((p) => ({ name: p.name, path: p.path }));
-      await api("/api/unity/projects", {
-        method: "POST",
-        body: JSON.stringify({ projects: next }),
-      });
+      const hostCall = invokeParentUnityAction("save_projects", { projects: next });
+      if (hostCall) {
+        await hostCall;
+      } else {
+        await api("/api/unity/projects", {
+          method: "POST",
+          body: JSON.stringify({ projects: next }),
+        });
+      }
       await loadUnityProjects();
     });
   });
@@ -1326,17 +1471,21 @@ async function sendToUnity(assetId, relPath, mode) {
   }
   out.textContent = _t("dash.unity.sending");
   try {
-    const res = await api("/api/unity/send", {
-      method: "POST",
-      body: JSON.stringify({
-        assetId,
-        relPath,
-        mode,
-        projectName: proj ? proj.name : "",
-        projectPath: proj ? proj.path : "",
-        writeLicenseMemo: document.getElementById("unity-write-memo").checked,
-      }),
-    });
+    const payload = {
+      assetId,
+      relPath,
+      mode,
+      projectName: proj ? proj.name : "",
+      projectPath: proj ? proj.path : "",
+      writeLicenseMemo: document.getElementById("unity-write-memo").checked,
+    };
+    const hostCall = invokeParentUnityAction("send_asset", payload);
+    const res = hostCall
+      ? await hostCall
+      : await api("/api/unity/send", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
     const msg = mode === "copy_to_inbox"
       ? _t("dash.unity.copyDone", { path: res.destWindowsPath })
       : _t("dash.unity.openDone", { path: res.launchedWindowsPath });
@@ -1913,10 +2062,15 @@ document.getElementById("btn-unity-add-proj").addEventListener("click", async ()
   if (!path) return;
   const next = unityProjectsCache.map((p) => ({ name: p.name, path: p.path }));
   next.push({ name: name || path.split("/").pop() || "UnityProject", path });
-  await api("/api/unity/projects", {
-    method: "POST",
-    body: JSON.stringify({ projects: next }),
-  });
+  const hostCall = invokeParentUnityAction("save_projects", { projects: next });
+  if (hostCall) {
+    await hostCall;
+  } else {
+    await api("/api/unity/projects", {
+      method: "POST",
+      body: JSON.stringify({ projects: next }),
+    });
+  }
   document.getElementById("unity-proj-name").value = "";
   document.getElementById("unity-proj-path").value = "";
   await loadUnityProjects();
@@ -2807,10 +2961,14 @@ async function loadOutfits() {
         }
         out.textContent = _t("dash.unity.sending");
         try {
-          const r = await api(`/api/outfits/${encodeURIComponent(btn.dataset.id)}/send-unity`, {
-            method: "POST",
-            body: JSON.stringify({ projectPath: projPath, projectName: projName }),
-          });
+          const outfitPayload = { projectPath: projPath, projectName: projName };
+          const hostCall = invokeParentUnityAction("send_outfit", outfitPayload, btn.dataset.id);
+          const r = hostCall
+            ? await hostCall
+            : await api(`/api/outfits/${encodeURIComponent(btn.dataset.id)}/send-unity`, {
+                method: "POST",
+                body: JSON.stringify(outfitPayload),
+              });
           const msg = _t("dash.outfits.unityDone", { count: r.copiedFilesCount, dest: r.destWindowsDir || r.destDir });
           out.textContent = msg;
           showToast(msg, "ok");

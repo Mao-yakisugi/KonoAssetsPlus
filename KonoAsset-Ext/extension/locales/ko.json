@@ -11,7 +11,7 @@
   "popup.bridge": "로컬 브리지",
   "popup.connected": "연결됨",
   "popup.disconnected": "로컬 브리지 미실행",
-  "popup.startHint": "Start_Bridge.bat 또는 python3 -m backend.server 를 실행하세요",
+  "popup.startHint": "Start_Windows.bat 또는 KonoAsset-Bridge.exe를 실행하세요",
   "popup.konoasset": "KonoAsset 본체",
   "popup.runningLocked": "실행 중 (쓰기 잠금)",
   "popup.stoppedWritable": "종료됨 (쓰기 가능)",

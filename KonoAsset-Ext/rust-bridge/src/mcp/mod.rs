@@ -1,7 +1,9 @@
 //! 本体の認証とは独立したローカル連携。監査には固定の経路名だけを残す。
 mod admin;
+pub(crate) use admin::{set_parent_approval_secret, snapshot_readonly};
 pub(crate) mod stdio;
 mod tools;
+pub(crate) use tools::unknown_rest_endpoint;
 
 use crate::{
     Context, VERSION,
@@ -16,10 +18,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
-    fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, ErrorKind, Write},
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use subtle::ConstantTimeEq;
 
@@ -81,6 +86,8 @@ const AUDIT_DEFAULT_ROTATE_BYTES: u64 = 1024 * 1024; // 1 MiB
 
 pub(crate) struct Audit {
     logs: Mutex<VecDeque<Value>>,
+    io_lock: Mutex<()>,
+    dacl_applied: AtomicBool,
     path: Option<PathBuf>,
     max_file_bytes: u64,
 }
@@ -89,10 +96,43 @@ impl Default for Audit {
     fn default() -> Self {
         Self {
             logs: Mutex::new(VecDeque::new()),
+            io_lock: Mutex::new(()),
+            dacl_applied: AtomicBool::new(false),
             path: None,
             max_file_bytes: AUDIT_DEFAULT_ROTATE_BYTES,
         }
     }
+}
+
+#[cfg(windows)]
+fn open_audit_file(path: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_APPEND_DATA: u32 = 0x0000_0004;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const READ_CONTROL: u32 = 0x0002_0000;
+    const WRITE_DAC: u32 = 0x0004_0000;
+
+    OpenOptions::new()
+        .create(true)
+        .access_mode(FILE_APPEND_DATA | SYNCHRONIZE | READ_CONTROL | WRITE_DAC)
+        .open(path)
+}
+
+#[cfg(unix)]
+fn open_audit_file(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn open_audit_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
 }
 
 fn route(parts: &Parts) -> (&'static str, String) {
@@ -143,6 +183,8 @@ impl Audit {
         }
         Self {
             logs: Mutex::new(logs),
+            io_lock: Mutex::new(()),
+            dacl_applied: AtomicBool::new(false),
             path: Some(path),
             max_file_bytes: max_file_bytes.max(1024),
         }
@@ -152,20 +194,83 @@ impl Audit {
         let Some(path) = &self.path else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(meta) = fs::metadata(path)
-            && meta.len() >= self.max_file_bytes
+        let _io_guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(parent) = path.parent()
+            && let Err(e) = fs::create_dir_all(parent)
         {
-            let rotated = PathBuf::from(format!("{}.1", path.display()));
-            let _ = fs::remove_file(&rotated);
-            let _ = fs::rename(path, &rotated);
+            eprintln!(
+                "[konoasset-bridge] mcp_audit create_dir_all failed ({}): {e}",
+                parent.display()
+            );
+            return;
         }
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path)
-            && let Ok(line) = serde_json::to_string(entry)
-        {
-            let _ = writeln!(file, "{line}");
+        match fs::metadata(path) {
+            Ok(meta) if meta.len() >= self.max_file_bytes => {
+                let rotated = PathBuf::from(format!("{}.1", path.display()));
+                if let Err(e) = fs::remove_file(&rotated)
+                    && e.kind() != ErrorKind::NotFound
+                {
+                    eprintln!(
+                        "[konoasset-bridge] mcp_audit remove rotated file failed ({}): {e}",
+                        rotated.display()
+                    );
+                }
+                if let Err(e) = fs::rename(path, &rotated) {
+                    eprintln!(
+                        "[konoasset-bridge] mcp_audit rotate rename failed ({} -> {}): {e}",
+                        path.display(),
+                        rotated.display()
+                    );
+                } else {
+                    self.dacl_applied.store(false, Ordering::Relaxed);
+                }
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                eprintln!(
+                    "[konoasset-bridge] mcp_audit metadata check failed ({}): {e}",
+                    path.display()
+                );
+            }
+        }
+        let existed_before = path.exists();
+        let mut file = match open_audit_file(path) {
+            Ok(file) => file,
+            Err(e) => {
+                eprintln!(
+                    "[konoasset-bridge] mcp_audit open failed ({}): {e}",
+                    path.display()
+                );
+                return;
+            }
+        };
+        if !existed_before || !self.dacl_applied.load(Ordering::Relaxed) {
+            match crate::config::restrict_file_to_current_user(&file) {
+                Ok(()) => self.dacl_applied.store(true, Ordering::Relaxed),
+                Err(e) => {
+                    eprintln!(
+                        "[konoasset-bridge] mcp_audit DACL restriction failed ({}): {e}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        match serde_json::to_string(entry) {
+            Ok(line) => {
+                if let Err(e) = writeln!(file, "{line}") {
+                    eprintln!(
+                        "[konoasset-bridge] mcp_audit write failed ({}): {e}",
+                        path.display()
+                    );
+                }
+            }
+            Err(e) => {
+                eprintln!(
+                    "[konoasset-bridge] mcp_audit serialize failed ({}): {e}",
+                    path.display()
+                );
+            }
         }
     }
 
@@ -187,27 +292,32 @@ impl Audit {
             "r18Blocked": r18_blocked,
             "detail": detail
         });
-        let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
-        logs.truncate(AUDIT_MAX_MEMORY - 1);
-        logs.push_front(entry.clone());
+        {
+            let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+            logs.truncate(AUDIT_MAX_MEMORY - 1);
+            logs.push_front(entry.clone());
+        }
         self.persist_entry(&entry);
     }
 
     pub(super) fn clear_with_trail(&self) -> usize {
-        let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
-        let count = logs.len();
-        logs.clear();
-        let at = crate::now();
-        let trail = json!({
-            "at": at,
-            "channel": "system",
-            "action": "audit_cleared",
-            "status": StatusCode::OK.as_u16(),
-            "tokenScope": "internal",
-            "r18Blocked": false,
-            "detail": format!("cleared={count} at={at}")
-        });
-        logs.push_front(trail.clone());
+        let (count, trail) = {
+            let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+            let count = logs.len();
+            logs.clear();
+            let at = crate::now();
+            let trail = json!({
+                "at": at,
+                "channel": "system",
+                "action": "audit_cleared",
+                "status": StatusCode::OK.as_u16(),
+                "tokenScope": "internal",
+                "r18Blocked": false,
+                "detail": format!("cleared={count} at={at}")
+            });
+            logs.push_front(trail.clone());
+            (count, trail)
+        };
         self.persist_entry(&trail);
         count
     }
@@ -453,5 +563,74 @@ mod tests {
         let entries = reloaded.recent(10);
         assert!(!entries.is_empty());
         assert_eq!(entries[0]["action"], "audit_cleared");
+    }
+
+    #[test]
+    fn audit_io_lock_is_independent_from_memory_logs_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Audit::with_file(dir.path().join("mcp_audit.jsonl"), 1024);
+        log.record("mcp", "tools/list", StatusCode::OK, "standard", "ok", false);
+        // io_lock を保持していても、メモリ参照 (recent) はブロックされないこと
+        let _io_guard = log.io_lock.lock().unwrap();
+        let recent = log.recent(5);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0]["action"], "tools/list");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn audit_jsonl_applies_protected_dacl_on_create_and_rotate() {
+        use crate::config::dacl_tests::{current_user_sid_string, read_dacl_sddl};
+
+        let assert_restricted = |target: &Path, label: &str| {
+            let sddl = read_dacl_sddl(target);
+            let sid = current_user_sid_string().expect("current user SID");
+            assert!(
+                sddl.starts_with("D:P"),
+                "{label}: expected protected DACL (D:P), got: {sddl}"
+            );
+            assert!(
+                sddl.contains(&format!("(A;;FA;;;{sid})")),
+                "{label}: missing current user ACE: {sddl}"
+            );
+            assert!(
+                sddl.contains("(A;;FA;;;SY)"),
+                "{label}: missing SYSTEM ACE: {sddl}"
+            );
+            assert_eq!(
+                sddl.matches('(').count(),
+                2,
+                "{label}: unexpected extra ACEs in DACL: {sddl}"
+            );
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp_audit.jsonl");
+        let log = Audit::with_file(path.clone(), 1024);
+
+        // 1. 初回生成時の DACL 検証
+        log.record("mcp", "tools/list", StatusCode::OK, "standard", "first", false);
+        assert!(path.is_file());
+        assert_restricted(&path, "initial mcp_audit.jsonl");
+
+        // 2. ローテーション発生後の新規ファイルおよびローテート済みファイルの DACL 検証
+        for i in 0..12 {
+            log.record(
+                "mcp",
+                &format!("tools/call:konoasset.list_assets#{i}"),
+                StatusCode::OK,
+                "standard",
+                "rotate-dacl-check",
+                false,
+            );
+        }
+        let rotated = PathBuf::from(format!("{}.1", path.display()));
+        assert!(rotated.is_file(), "expected rotated jsonl file");
+        assert_restricted(&path, "post-rotation mcp_audit.jsonl");
+        assert_restricted(&rotated, "rotated mcp_audit.jsonl.1");
+
+        // 3. clear_with_trail 後も DACL が維持されていること
+        log.clear_with_trail();
+        assert_restricted(&path, "post-clear mcp_audit.jsonl");
     }
 }

@@ -9,9 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 from assets import normalize
-from backend.config import PluginConfig
-from backend.konoasset_store import is_konoasset_running
-from paired import paired
+from paired import paired, write_config
 
 
 def history(base):
@@ -133,8 +131,8 @@ def stable(responses, base, uid=None):
 
 def compare(root, running, request):
     mock = os.environ.get("KAP_MOCK_STOPPED") == "1"
-    stopped = mock or is_konoasset_running() is False
     with paired(root, running, request) as api:
+        stopped = mock or (api.rs("/api/stats")[1].get("konoassetRunning") is False)
         py = run(api.py, api.py_root, api, stopped)
         rs = run(api.rs, api.rs_root, api, stopped)
         assert len(py) == len(rs)
@@ -181,8 +179,8 @@ def background(root, running, request, base):
     watch = folder / "parent/watch"
     watch.mkdir(parents=True)
     path = folder / "config.json"
-    PluginConfig(str(root / "test_konoasset_data"), str(folder), api_token="fixture",
-                 watch_interval_sec=0.1, watch_dirs=[str(watch)], watch_extensions=[".zip"]).save(path)
+    write_config(path, str(root / "test_konoasset_data"), str(folder), api_token="fixture",
+                 watch_interval_sec=0.1, watch_dirs=[str(watch)], watch_extensions=[".zip"])
     env = dict(os.environ, KONOASSET_TEST_ROOT=str(root))
     auth = {"X-KonoAsset-Token": "fixture"}
     with running(path, env, watch=True) as port:

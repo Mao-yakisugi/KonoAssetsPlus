@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) fn bundle(ctx: &Context, lookup: &Lookup, prefs: &Value) -> Result<Value> {
+    #[cfg(test)]
+    crate::library_io::pause_for_test("export");
     let db = ctx.conn()?;
     let mut config = json!({});
     for &key in SAFE {

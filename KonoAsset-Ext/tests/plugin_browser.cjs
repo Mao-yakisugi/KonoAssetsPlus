@@ -1,17 +1,15 @@
-// Run with the temporary bridge from browser_review.py.
-const { chromium } = require("playwright");
+require("./ui-bridge.js")(__filename, async ({ chromium, port, connect, switchLibrary, post, headers }) => {
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
-const port = process.env.REVIEW_PORT;
 const bridge = "http://127.0.0.1:" + port;
 const origin = "http://tauri.localhost";
 const read = path => fs.readFileSync(path, "utf8");
 const csp = JSON.parse(read("src-backend/tauri/tauri.conf.json")).app.security.csp.replaceAll("18321", port);
 
-(async () => {
   const browser = await chromium.launch({channel:"msedge",headless:true});
   try {
     const page = await browser.newPage();
+    await connect(page, () => offline);
     await page.context().grantPermissions(["local-network-access"], {origin});
     page.setDefaultTimeout(9500);
     page.on("pageerror", e => console.error(e.message));
@@ -35,6 +33,7 @@ const csp = JSON.parse(read("src-backend/tauri/tauri.conf.json")).app.security.c
     await page.goto(origin);
     await page.waitForFunction(() => window.KonoAssetsPluginAPI?.getLoadedPlugins().length === 2);
     const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--kap-plugin-accent").trim());
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--kap-plugin-accent").trim() === "#047857");
     assert.equal(await accent(), "#047857");
     const plugins = page.frames().filter(f=>f.url().endsWith("/plugin-frame"));
     assert.equal(plugins.length, 2);
@@ -70,34 +69,38 @@ const csp = JSON.parse(read("src-backend/tauri/tauri.conf.json")).app.security.c
     await page.waitForFunction(() => window.KonoAssetsPluginAPI.getLoadedPlugins().includes("hello-plugin"));
     const dashboard = await browser.newPage();
     dashboard.setDefaultTimeout(8000);
+    const issued = await post("/api/dashboard-session/issue", {});
+    assert.equal(issued.status, 200);
+    const { code } = await issued.json();
+    await dashboard.route(bridge + "/test-parent", route => route.fulfill({
+      contentType:"text/html", body:'<script>window.addEventListener("message",e=>{'+
+        'if(e.origin===location.origin && e.source===frames[0] && e.data.type==="kap-bridge-ready")'+
+        'e.source.postMessage({type:"kap-bridge-code",nonce:e.data.nonce,code:'+JSON.stringify(code)+'},location.origin)})</script><iframe src="/dashboard.html"></iframe>',
+    }));
     const loaded = dashboard.waitForResponse(r => r.url().endsWith("/api/backups"));
-    await dashboard.goto(bridge + "/dashboard.html");
+    await dashboard.goto(bridge + "/test-parent");
     const initial = await (await loaded).json();
     await dashboard.waitForLoadState("networkidle");
-    const headers = {"X-KonoAsset-Token": await dashboard.locator('meta[name="kap-api-token"]').getAttribute("content")};
-    const change = await dashboard.request.post(bridge + "/api/config", {
-      headers, data: {konoasset_data_dir: process.env.REVIEW_TARGET}
-    });
-    assert(change.ok());
-    const current = (await change.json()).libraryId;
+    const frame = dashboard.frames().find(f=>f.url().endsWith("/dashboard.html"));
+    const current = await switchLibrary();
     assert.notEqual(current, initial.libraryId);
     for (let i=0; i<12; i++) {
       const result = await dashboard.request.post(bridge+"/api/backups",{headers,data:{libraryId:current}});
       assert(result.ok());
     }
-    await dashboard.evaluate(() => { outfitSelectedAssetIds.add("stale"); });
+    await frame.evaluate(() => { outfitSelectedAssetIds.add("stale"); });
     let requests = 0;
     dashboard.on("request",r=>{if (r.url().endsWith("/api/backups/prune")) requests++;});
     dashboard.once("dialog", d=>d.accept());
     const conflict = dashboard.waitForResponse(r=>r.url().endsWith("/api/backups/prune"));
-    await dashboard.locator("#kap-prune-backups-btn").evaluate(el=>el.click());
+    await frame.locator("#kap-prune-backups-btn").evaluate(el=>el.click());
     assert.equal((await conflict).status(),409);
-    await dashboard.locator("dialog[open]").waitFor();
-    assert.equal(await dashboard.evaluate(()=>outfitSelectedAssetIds.size),0);
+    await frame.locator("dialog[open]").waitFor();
+    assert.equal(await frame.evaluate(()=>outfitSelectedAssetIds.size),0);
     const list = await dashboard.request.get(bridge+"/api/backups",{headers});
     assert.equal((await list.json()).items.length,12);
     assert.equal(requests,1);
     console.log("OK dashboard stale selection, no replay, 12 backups");
     console.log("OK noext, sandbox, hello settings, theme allowlist, disable, offline, reconnect");
   } finally { await browser.close(); }
-})().catch(e=>{console.error(e.message);process.exitCode=1;});
+});

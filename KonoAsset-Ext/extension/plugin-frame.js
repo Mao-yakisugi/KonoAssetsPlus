@@ -1,13 +1,24 @@
 // This script runs only in an opaque-origin sandbox.
 (() => {
   const nonce = document.currentScript.nonce;
+  // CSP と同じアプリオリジンおよびフレーム自身の配信元だけを許可する。
+  const parentOrigins = new Set((document.currentScript.dataset?.parentOrigins || "").split(" ").filter(Boolean));
+  if (/^http:\/\/(?:127\.0\.0\.1|localhost)(?::[0-9]+)?$/.test(location.origin)) {
+    parentOrigins.add(location.origin);
+  }
   const rawHash = (typeof location !== "undefined" && location && typeof location.hash === "string") ? location.hash : "";
   const expectedToken = decodeURIComponent(rawHash.replace(/^#/, ""));
+  if (rawHash && typeof history !== "undefined" && history && typeof history.replaceState === "function") {
+    try {
+      history.replaceState(null, "", `${location.pathname || ""}${location.search || ""}`);
+    } catch {}
+  }
   let activePort = null;
   const onInitMessage = async event => {
-    if (event.source !== parent || !event.ports[0]) return;
+    if (window.parent === window || event.source !== window.parent) return;
+    if (!parentOrigins.has(event.origin) || !event.ports?.[0]) return;
     if (!event.data || typeof event.data !== "object") return;
-    if (!expectedToken || typeof event.data.handshakeToken !== "string" || event.data.handshakeToken !== expectedToken) return;
+    if (!expectedToken) return;
     if (activePort) {
       try { activePort.close(); } catch {}
     }
@@ -124,6 +135,7 @@
     const style = document.createElement("style");
     style.textContent = css;
     document.head.append(style);
+    port.postMessage({op:"ready", handshakeToken: expectedToken});
     if (css && hasPermission.call(allowedPermissions, "theme")) {
       const style = getComputedStyle(document.documentElement);
       const values = {};
@@ -140,7 +152,6 @@
     document.body.append(script);
     try {
       await Promise.all(panels);
-      port.postMessage({op:"ready"});
     } catch (err) {
       port.postMessage({op:"error",message:String(err)});
     }

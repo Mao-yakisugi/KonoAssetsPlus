@@ -1,7 +1,7 @@
 //! アセット健全性チェック & 導入前プレビュー共用安全解析コア（完全読み取り専用）。
 //! 既存依存クレート（`flate2`, `serde_json`, `zip`）のみを使用し、展開書き込みは行わない。
 
-use crate::assets::{allowed, local, string, values};
+use crate::assets::{archive, local, string, values};
 use crate::protection::check_path;
 use crate::{Context, store};
 use anyhow::Result;
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 pub const MAX_UNCOMPRESSED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -725,13 +725,57 @@ pub fn preview_path(path: &Path) -> Value {
     }
 }
 
-pub(crate) fn preview_route(ctx: &Context, body: &Value) -> (u16, Value) {
+pub(crate) enum AssetInspection<'a> {
+    Preview {
+        dirs: Vec<PathBuf>,
+        body: &'a Value,
+    },
+    HealthCheck {
+        library_root: PathBuf,
+        body: Option<&'a Value>,
+    },
+}
+
+// 認可時の保存先を固定し、Context を借用せずにロック外で検査する。
+pub(crate) fn prepare_inspection<'a>(
+    ctx: &Context,
+    path: &str,
+    body: Option<&'a Value>,
+) -> Option<AssetInspection<'a>> {
+    match (path, body) {
+        ("/api/assets/preview-archive", Some(body)) => {
+            let mut dirs = archive::allowed_dirs(ctx);
+            if !dirs.contains(&ctx.library_root) {
+                dirs.push(ctx.library_root.clone());
+            }
+            Some(AssetInspection::Preview { dirs, body })
+        }
+        ("/api/assets/health-check", body) => Some(AssetInspection::HealthCheck {
+            library_root: ctx.library_root.clone(),
+            body,
+        }),
+        _ => None,
+    }
+}
+
+impl AssetInspection<'_> {
+    pub(crate) fn run(self) -> Result<(u16, Value)> {
+        #[cfg(test)]
+        crate::stopped_tests::on_inspection();
+        match self {
+            Self::Preview { dirs, body } => Ok(preview_route(&dirs, body)),
+            Self::HealthCheck { library_root, body } => health_check_route(&library_root, body),
+        }
+    }
+}
+
+fn preview_route(dirs: &[PathBuf], body: &Value) -> (u16, Value) {
     let raw = string(&body["path"]).trim();
     if raw.is_empty() {
         return (400, json!({"ok":false,"error":"Missing 'path'"}));
     }
     let target = local(raw);
-    if !allowed(ctx, &target) && check_path(&ctx.library_root, &target).is_err() {
+    if !archive::allowed_in(dirs, &target) {
         return (
             403,
             json!({"ok":false,"error":"Path is outside allowed directories"}),
@@ -740,7 +784,7 @@ pub(crate) fn preview_route(ctx: &Context, body: &Value) -> (u16, Value) {
     (200, preview_path(&target))
 }
 
-pub(crate) fn health_check_route(ctx: &Context, body: Option<&Value>) -> Result<(u16, Value)> {
+fn health_check_route(library_root: &Path, body: Option<&Value>) -> Result<(u16, Value)> {
     let filter_ids: Option<BTreeSet<String>> = body
         .and_then(|b| b.get("assetIds"))
         .map(|v| {
@@ -753,8 +797,8 @@ pub(crate) fn health_check_route(ctx: &Context, body: Option<&Value>) -> Result<
         })
         .filter(|s: &BTreeSet<String>| !s.is_empty());
 
-    let assets = store::list_all_assets(&ctx.library_root)?;
-    let data_root = ctx.library_root.join("data");
+    let assets = store::list_all_assets(library_root)?;
+    let data_root = library_root.join("data");
     let mut results = Vec::new();
     let mut healthy_count = 0u64;
     let mut warning_count = 0u64;
@@ -814,6 +858,63 @@ pub(crate) fn health_check_route(ctx: &Context, body: Option<&Value>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::prepare_inspection;
+
+    use crate::stopped_tests::inspection_context;
+
+    #[test]
+    fn health_check_reads_the_approved_library_after_context_changes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("first");
+        let mut ctx = inspection_context(&root);
+        let body = json!({"assetIds": ["keep"]});
+        let check = prepare_inspection(&ctx, "/api/assets/health-check", Some(&body)).unwrap();
+        let all = prepare_inspection(&ctx, "/api/assets/health-check", None).unwrap();
+        ctx.library_root = temp.path().join("second");
+
+        // 準備後に作ったメタデータを実行時に読み、別の保存先には切り替えない。
+        fs::create_dir_all(root.join("metadata"))?;
+        fs::write(
+            root.join("metadata/avatars.json"),
+            r#"{"version":3,"data":[{"id":"keep"},{"id":"skip"}]}"#,
+        )?;
+        let (status, report) = check.run()?;
+        assert_eq!(status, 200);
+        assert_eq!(report["summary"]["total"], 1);
+        assert_eq!(report["items"][0]["id"], "keep");
+        assert_eq!(all.run()?.1["summary"]["total"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn archive_preview_uses_only_the_original_allowed_dirs() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        let mut ctx = inspection_context(&first);
+        let path = "/api/assets/preview-archive";
+        let allowed = json!({"path": first.join("avatar.fbx")});
+        let outside = json!({"path": second.join("avatar.fbx")});
+        let preview = prepare_inspection(&ctx, path, Some(&allowed)).unwrap();
+        let denied = prepare_inspection(&ctx, path, Some(&outside)).unwrap();
+        assert!(prepare_inspection(&ctx, path, None).is_none());
+        assert_eq!(
+            prepare_inspection(&ctx, path, Some(&json!({})))
+                .unwrap()
+                .run()?
+                .0,
+            400
+        );
+        ctx.library_root = second;
+
+        fs::create_dir(&first)?;
+        fs::write(first.join("avatar.fbx"), b"fbx")?;
+        let (status, report) = preview.run()?;
+        assert_eq!(status, 200);
+        assert_eq!(report["kind"], "file");
+        assert_eq!(denied.run()?.0, 403);
+        Ok(())
+    }
 
     #[test]
     fn detects_path_traversal_and_reserved_names() {

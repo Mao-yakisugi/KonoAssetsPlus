@@ -33,7 +33,7 @@ impl Plugin {
             .map_err(|e| anyhow::anyhow!("Failed to launch native plugin '{id}': {e}"))?;
         let backend = &spec["backend"];
         let transport = backend["transport"].as_str().unwrap_or("none");
-        let rpc = Arc::new(Rpc::connect(&mut process.child, transport == "stdio"));
+        let rpc = Arc::new(Rpc::connect(&mut process.child, transport == "stdio")?);
         let preview = backend["commandPreview"].as_str().unwrap_or("");
         rpc.logs.add(
             "sys",
@@ -110,6 +110,7 @@ struct State {
     plugins: BTreeMap<String, Plugin>,
     failures: BTreeMap<String, Vec<Instant>>,
     limit: usize,
+    stop_generation: u64,
 }
 
 impl State {
@@ -135,25 +136,6 @@ impl State {
             "Plugin '{id}' failed 3 times within 60s (circuit breaker open)"
         );
         Ok(())
-    }
-
-    fn launch(&mut self, id: &str, port: u16, spec: &Value) -> Result<Value> {
-        if let Some(plugin) = self.plugins.get_mut(id)
-            && plugin.running()
-        {
-            return Ok(plugin.status());
-        }
-        self.check(id)?;
-        let result = Plugin::launch(id, port, spec).and_then(|mut plugin| {
-            let result = plugin.initialize(id, spec).map(|_| plugin.status());
-            // Keep error status and the final log lines even if initialization failed.
-            self.plugins.insert(id.to_owned(), plugin);
-            result
-        });
-        if result.is_err() {
-            self.recent_failures(id).push(Instant::now());
-        }
-        result
     }
 
     fn failed_call(&mut self, id: &str, rpc: &Arc<Rpc>, err: &str) {
@@ -184,6 +166,19 @@ impl State {
     }
 }
 
+#[must_use]
+pub(crate) struct PendingStops(BTreeMap<String, Plugin>);
+
+impl PendingStops {
+    pub(crate) fn finish(self) {
+        #[cfg(test)]
+        crate::library_io::pause_for_test("native-stop");
+        for mut plugin in self.0.into_values() {
+            plugin.stop();
+        }
+    }
+}
+
 pub struct Manager {
     port: u16,
     state: Arc<Mutex<State>>,
@@ -197,6 +192,7 @@ impl Manager {
                 plugins: BTreeMap::new(),
                 failures: BTreeMap::new(),
                 limit: 5,
+                stop_generation: 0,
             })),
         }
     }
@@ -214,9 +210,53 @@ impl Manager {
     }
 
     pub fn start(&self, dir: &Path, id: &str, allow: bool) -> Result<Value> {
-        let mut state = self.lock_state();
+        // Re-verify manifest/files on disk outside the process-manager lock.
         let spec = super::verified(dir, id, allow)?;
-        state.launch(id, self.port, &spec)
+        self.launch_spec(id, &spec)
+    }
+
+    fn launch_spec(&self, id: &str, spec: &Value) -> Result<Value> {
+        let generation = {
+            let mut state = self.lock_state();
+            if let Some(plugin) = state.plugins.get_mut(id)
+                && plugin.running()
+            {
+                return Ok(plugin.status());
+            }
+            state.check(id)?;
+            state.stop_generation
+        };
+        // Spawn and wait for MCP initialization without holding the manager lock,
+        // so emergency kill-switch / stop_all calls are never blocked.
+        let launched = Plugin::launch(id, self.port, spec).map(|mut plugin| {
+            let init = plugin.initialize(id, spec).map(|_| plugin.status());
+            (plugin, init)
+        });
+        let mut state = self.lock_state();
+        match launched {
+            Ok((mut plugin, init)) => {
+                if generation != state.stop_generation {
+                    drop(state);
+                    plugin.stop();
+                    bail!("停止要求によりプラグイン起動を中止しました");
+                }
+                if let Some(existing) = state.plugins.get_mut(id)
+                    && existing.running()
+                {
+                    plugin.stop();
+                    return Ok(existing.status());
+                }
+                if init.is_err() {
+                    state.recent_failures(id).push(Instant::now());
+                }
+                state.plugins.insert(id.to_owned(), plugin);
+                init
+            }
+            Err(e) => {
+                state.recent_failures(id).push(Instant::now());
+                Err(e)
+            }
+        }
     }
 
     pub fn stop(&self, id: &str) -> Value {
@@ -229,10 +269,15 @@ impl Manager {
         json!({"ok":true,"id":id,"stopped":stopped,"running":false})
     }
 
+    // 起動中の処理も失効させ、待機対象を切り離す。以後の新しい起動は停止対象に含めない。
+    pub(crate) fn detach_all(&self) -> PendingStops {
+        let mut state = self.lock_state();
+        state.stop_generation = state.stop_generation.wrapping_add(1);
+        PendingStops(std::mem::take(&mut state.plugins))
+    }
+
     pub fn stop_all(&self) {
-        for plugin in self.lock_state().plugins.values_mut() {
-            plugin.stop();
-        }
+        self.detach_all().finish();
     }
 
     pub fn status(&self) -> Value {
@@ -299,8 +344,7 @@ impl Manager {
             if let Err(err) = &result
                 && let Some(state) = state.upgrade()
             {
-                Self::lock_unpoisoned(&state)
-                    .failed_call(&id, &rpc, &err.to_string());
+                Self::lock_unpoisoned(&state).failed_call(&id, &rpc, &err.to_string());
             }
             result
         })

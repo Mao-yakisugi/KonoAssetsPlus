@@ -3,7 +3,7 @@
 # KonoAsset-Ext / KonoAsset+Plus 拡張ブリッジ (v0.1.0-beta.2)
 
 本家 KonoAsset 本体を一切改造せず、後から追加・併用でき、不要になれば削除しても本家がそのまま動き続ける非破壊設計の拡張ツールです。
-`KonoAsset-Ext` (`v0.1.0-beta.2`) では Windows 向けに **Python 不要の単一バイナリ（Rust 製 `KonoAsset-Bridge.exe`）** を採用し、本家 KonoAsset / `KonoAsset+Plus` およびブラウザ拡張（Chrome / Edge Manifest V3）と安全に連携します（Python 製ネイティブプラグインを利用する場合のみ Python 3 が必要です。開発・互換テスト用の `backend/*.py` はリポジトリ内に維持しています）。
+`KonoAsset-Ext` (`v0.1.0-beta.2`) では Windows 向けに **Python 不要の単一バイナリ（Rust 製 `KonoAsset-Bridge.exe`）** を採用し、本家 KonoAsset / `KonoAsset+Plus` およびブラウザ拡張（Chrome / Edge Manifest V3）と安全に連携します（Python 製ネイティブプラグインを利用する場合のみ Python 3 が必要です。旧 Python バックエンド `backend/` はセキュリティドリフト・誤起動リスク排除のため撤去済みです）。
 
 ## 主な機能
 1. **バックアップ＆復元**
@@ -29,11 +29,11 @@ cd KonoAsset-Ext
 
 ## バイナリのビルド・同期方針
 - `KonoAsset-Ext/KonoAsset-Bridge.exe` およびリポジトリルートの `KonoAsset+Plus.exe` は `.gitignore` により Git 追跡対象外としています。
-- Rust ソース変更後に `KonoAsset-Bridge.exe` を最新化する際は、`powershell -File KonoAsset-Ext\rust-bridge\sync_bridge.ps1` を実行してリリースビルド・配置・SHA-256 照合を行ってください（`KonoAsset-Ext/backend/` は配布バンドルには含めず、互換テスト・照合テスト用の参照実装としてのみ維持しています）。
+- Rust ソース変更後に `KonoAsset-Bridge.exe` を最新化する際は、`powershell -File KonoAsset-Ext\rust-bridge\sync_bridge.ps1` を実行してリリースビルド・配置・SHA-256 照合を行ってください。
 
 ## 自動テストの実行
 公式テストデータ（`sample1`）を一時ディレクトリへコピーして検証するため、元データは一切変更しません。
 ```bash
-cd KonoAsset-Ext
-python -B -m unittest discover -s tests -v
+cd KonoAsset-Ext/rust-bridge
+cargo test --locked
 ```

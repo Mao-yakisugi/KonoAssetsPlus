@@ -11,7 +11,7 @@
   "popup.bridge": "ローカルブリッジ",
   "popup.connected": "接続OK",
   "popup.disconnected": "ローカルブリッジ未起動",
-  "popup.startHint": "Start_Bridge.bat または python3 -m backend.server を起動してください",
+  "popup.startHint": "Start_Windows.bat または KonoAsset-Bridge.exe を起動してください",
   "popup.konoasset": "KonoAsset本体",
   "popup.runningLocked": "起動中（書込ロック）",
   "popup.stoppedWritable": "未起動（書込OK）",

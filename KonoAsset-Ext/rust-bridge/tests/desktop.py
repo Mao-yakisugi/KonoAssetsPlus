@@ -26,38 +26,20 @@ def stable(value, root, port):
 
 def compare(root, running, request):
     with paired(root, running, request) as api:
-        manager = api.py_ctx.hotkey_manager
-        manager._enum_windows = lambda: []
-        manager._get_foreground = lambda: 0
-        manager._focus_window = lambda *_: False
-
-        def strip_rust_ext_fields(value):
-            if isinstance(value, dict) and isinstance(value.get("browserExtension"), dict):
-                value = dict(value)
-                ext = dict(value["browserExtension"])
-                ext.pop("onlineWindowSec", None)
-                ext.pop("recentlySeen", None)
-                value["browserExtension"] = ext
-            return value
-
-        def check(endpoint, body=None, status=200, headers=None, rs_status=None):
+        def check(endpoint, body=None, status=200, headers=None):
             results = []
             for base, port, call in [(api.py_root, api.py_port, api.py),
                                      (api.rs_root, api.rs_port, api.rs)]:
                 data = body(base) if callable(body) else body
                 code, value = call(endpoint, data, headers)
                 st = stable(value, base, port)
-                if call == api.rs:
-                    st = strip_rust_ext_fields(st)
                 results.append((code, st))
-            expected_rs = status if rs_status is None else rs_status
-            assert results[0][0] == status and results[1][0] == expected_rs, (endpoint, results)
+            assert results[0][0] == status and results[1][0] == status, (endpoint, results)
             assert results[0][1] == results[1][1], (endpoint, results)
             return results[1][1]
 
         # 配布時の実行ファイル横と同じパスで有無を判定する。
         setup = "/api/extension/setup-info"
-        api.py_ctx.extension_dir = Path(api.rs(setup)[1]["extensionDir"])
         info = check(setup)
         check(setup, status=401, headers={})
         check("/api/extension/ping", {"version": " 1.0+foo<", "browser": "Fire!fox"})
@@ -101,8 +83,9 @@ def compare(root, running, request):
             (wearable / "jacket.fbx").write_bytes(b"jacket")
 
         check("/api/unity/projects", {"projects": "bad"}, 400)
+        check("/api/unity/projects", lambda base: {"projects": [{"path": str(base / "Missing")}]}, 400)
         check("/api/unity/projects", lambda base: {"projects": [
-            {"name": "", "path": str(base / "Project")}, {}, {"path": str(base / "Missing")}]})
+            {"name": "", "path": str(base / "Project")}, {}]})
         assert check("/api/unity/projects")["items"][0]["isValidUnityProject"]
         check("/api/licenses/bulk", {"assetIds": [api.avatar], "license": {
             "allow_modify": "ok", "require_credit": "required", "notes": "出典"}})

@@ -35,23 +35,7 @@ def compare(root, running, request):
         '<meta property="og:title" content="帽子 &amp; 靴 - VTYLE Shop">'
         '<meta name="description" content="Avatar用">', encoding="utf-8")
 
-    def fake_open(req, timeout):
-        url = urlsplit(req.full_url)
-        if url.path == "/image.png":
-            name = "image.png"
-        elif url.hostname == "booth.pm":
-            name = "booth-" + url.path.split("/")[-1]
-        else:
-            name = "vtyle-" + url.path.split("/")[-1] + ".html"
-        assert (fixtures / name).is_file(), name
-        response = io.BytesIO((fixtures / name).read_bytes())
-        response.headers = {"Content-Type": "image/png"}
-        return response
-
-    with ExitStack() as stack:
-        for name in ("booth_importer", "vtyle_importer", "update_checker"):
-            stack.enter_context(patch(f"backend.{name}.urlopen", fake_open))
-        api = stack.enter_context(paired(root, running, request))
+    with paired(root, running, request) as api:
         run(api, product, publish)
 
 

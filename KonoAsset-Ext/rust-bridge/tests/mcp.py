@@ -7,7 +7,7 @@ def run(root, path, api):
     for call, base in ((api.py, api.py_root), (api.rs, api.rs_root)):
         status, config = call("/api/mcp/config", {"enabled": True, "restApiEnabled": True})
         assert status == 200
-        if call == api.rs and "token" not in config:
+        if "token" not in config:
             reveal_status, revealed = call("/api/mcp/token/reveal", {})
             assert reveal_status == 200
             token = revealed["token"]
@@ -42,16 +42,7 @@ def run(root, path, api):
                 if "items" in value:
                     for item in value["items"]:
                         item.pop("updated_at", None)
-                        if "asset" in item:
-                            # Python 版の内部構造は比較せず、公開する情報のみを検証する。
-                            nested = item["asset"]
-                            if call == api.py:
-                                d = nested["description"]
-                                item["asset"] = {"id": nested["id"], "name": d["name"],
-                                                 "creator": d["creator"], "tags": d["tags"],
-                                                 "boothItemId": d["boothItemId"], "boxIds": ["box-1"],
-                                                 **{k: nested[k] for k in ("category", "assetType", "supportedAvatars")}}
-            if call == api.rs:
+            if True:
                 raw = str(data)
                 for forbidden in ("private.psd", "coord.psd", "imageFilename", "localPath",
                                   "dataDir", "pluginDataDir", "spec_notes", "meta_json"):
@@ -113,7 +104,7 @@ def run(root, path, api):
 
     for call, _ in clients:
         assert call("/api/mcp/config", {"allowWrite": True, "sensitiveKeywords": ["avatar"]})[0] == 200
-    assert "konoasset.import_downloads" in {t["name"] for t in api.py("/mcp", {"jsonrpc": "2.0", "id": "abc", "method": "tools/list", "params": {}}, clients[0][1])[1]["result"]["tools"]}
+    assert "konoasset.import_downloads" not in {t["name"] for t in api.py("/mcp", {"jsonrpc": "2.0", "id": "abc", "method": "tools/list", "params": {}}, clients[0][1])[1]["result"]["tools"]}
     assert "konoasset.import_downloads" not in {t["name"] for t in api.rs("/mcp", {"jsonrpc": "2.0", "id": "abc", "method": "tools/list", "params": {}}, clients[1][1])[1]["result"]["tools"]}
     from paired import write_signed_approval_ticket
     assert api.rs("/api/mcp/local-token", {"enabled": True, "acknowledgedWarning": True})[0] == 400

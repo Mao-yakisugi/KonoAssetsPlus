@@ -1,0 +1,11 @@
+{
+  "ui_lang": "zh-TW",
+  "ui_lang_auto": false,
+  "ui_theme": "dark",
+  "watch_extensions": [".zip", ".unitypackage"],
+  "max_backups": 200,
+  "booth_auto_mode": true,
+  "booth_auto_register_purchased": false,
+  "booth_capture_unpurchased": false,
+  "auto_flush_on_exit": true
+}

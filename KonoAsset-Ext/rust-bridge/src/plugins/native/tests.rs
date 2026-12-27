@@ -41,7 +41,7 @@ fn stop_interrupts_calls_and_failures_belong_to_one_process() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut process = Process::spawn(&mut cmd).unwrap();
-        let rpc = Arc::new(Rpc::connect(&mut process.child, true));
+        let rpc = Arc::new(Rpc::connect(&mut process.child, true).unwrap());
         let plugin = Plugin {
             process,
             rpc,
@@ -102,10 +102,10 @@ fn stop_interrupts_calls_and_failures_belong_to_one_process() {
 #[test]
 fn failures_are_isolated_and_expire() {
     let manager = Manager::new(1234);
-    let mut state = manager.state.lock().unwrap();
     for _ in 0..3 {
-        assert!(state.launch("bad", 1234, &Value::Null).is_err());
+        assert!(manager.launch_spec("bad", &Value::Null).is_err());
     }
+    let mut state = manager.state.lock().unwrap();
     assert!(
         state
             .check("bad")

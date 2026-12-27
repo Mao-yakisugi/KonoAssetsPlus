@@ -47,19 +47,43 @@ fn backups(dir: &Path, metadata: &Path, id: &str) -> Result<usize> {
         .count())
 }
 
+pub(crate) struct StatsSnapshot {
+    id: String,
+    library_root: std::path::PathBuf,
+    backups_dir: std::path::PathBuf,
+    environment: &'static str,
+    konoasset_data_dir: std::path::PathBuf,
+    unity_projects: usize,
+    counts: [i64; 6],
+}
+
+pub(crate) fn compute_stats(snap: StatsSnapshot) -> Result<Value> {
+    let (mut total, mut missing) = (0_usize, 0_usize);
+    store::visit_assets_ref(&snap.library_root, |kind, asset| {
+        total += 1;
+        missing += usize::from(unclassified(kind, asset));
+    })?;
+    Ok(json!({
+        "ok": true, "version": VERSION,
+        "environment": snap.environment,
+        "konoassetRunning": store::is_konoasset_running(),
+        "konoassetDataDir": snap.konoasset_data_dir,
+        "counts": {
+            "assets": total,
+            "unclassified": missing,
+            "backups": backups(&snap.backups_dir, &snap.library_root.join("metadata"), &snap.id)?,
+            "watchQueuePending": snap.counts[0], "watchQueueDuplicate": snap.counts[1],
+            "boothCrawlTotal": snap.counts[2], "licensedAssets": snap.counts[3],
+            "unityProjects": snap.unity_projects,
+            "outfits": snap.counts[4], "updatesAvailable": snap.counts[5],
+        }
+    }))
+}
+
 impl Context {
-    pub fn stats(&self) -> Result<Value> {
+    pub(crate) fn stats_snapshot(&self) -> Result<StatsSnapshot> {
         let id = self.library_id.as_deref().context("ライブラリ未接続")?;
         let db = self.db.as_ref().context("SQLite未接続")?;
-        let (mut total, mut missing) = (0_usize, 0_usize);
-        store::visit_assets_ref(&self.library_root, |kind, asset| {
-            total += 1;
-            missing += usize::from(unclassified(kind, asset));
-        })?;
-        let dir = config::plugin(&self.config)
-            .join("libraries")
-            .join(id)
-            .join("backups");
         // 同じスナップショットで件数だけを取得し、大きな JSON 列の展開を避ける。
         let counts = db.query_row(
             "SELECT COUNT(*) FILTER (WHERE status='pending'),
@@ -78,20 +102,21 @@ impl Context {
                 Ok(counts)
             },
         )?;
-        Ok(json!({
-            "ok": true, "version": VERSION,
-            "environment": config::environment(&self.config),
-            "konoassetRunning": store::is_konoasset_running(),
-            "konoassetDataDir": config::root(&self.config),
-            "counts": {
-                "assets": total,
-                "unclassified": missing,
-                "backups": backups(&dir, &self.library_root.join("metadata"), id)?,
-                "watchQueuePending": counts[0], "watchQueueDuplicate": counts[1],
-                "boothCrawlTotal": counts[2], "licensedAssets": counts[3],
-                "unityProjects": self.config["unity_projects"].as_array().map_or(0, Vec::len),
-                "outfits": counts[4], "updatesAvailable": counts[5],
-            }
-        }))
+        Ok(StatsSnapshot {
+            id: id.to_owned(),
+            library_root: self.library_root.clone(),
+            backups_dir: config::plugin(&self.config)
+                .join("libraries")
+                .join(id)
+                .join("backups"),
+            environment: config::environment(&self.config),
+            konoasset_data_dir: config::root(&self.config),
+            unity_projects: self.config["unity_projects"].as_array().map_or(0, Vec::len),
+            counts,
+        })
+    }
+
+    pub fn stats(&self) -> Result<Value> {
+        compute_stats(self.stats_snapshot()?)
     }
 }

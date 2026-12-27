@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 
 mod assets;
@@ -20,6 +20,10 @@ mod mcp;
 mod migration;
 mod plugins;
 pub use mcp::stdio::run as mcp_stdio;
+
+pub fn set_parent_approval_secret(secret: String) -> bool {
+    mcp::set_parent_approval_secret(secret)
+}
 pub mod protection;
 mod stats;
 #[cfg(test)]
@@ -30,6 +34,8 @@ mod web;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub type App = Arc<Mutex<Context>>;
+
+mod library_io;
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false)
@@ -70,6 +76,34 @@ pub fn resolve(path: &Path) -> Result<PathBuf> {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct ReadSnapshot {
+    pub config: Value,
+    pub library_id: Option<String>,
+    pub managed: bool,
+    pub library_root: PathBuf,
+}
+
+impl ReadSnapshot {
+    pub fn connection_config(&self) -> Value {
+        let matches = self.library_id.as_ref().is_some_and(|id| {
+            config::verify_target(&self.config, &self.library_root).is_ok()
+                && (!self.managed || identity::selection().is_ok_and(|s| s.is_some()))
+                && identity::identify(
+                    &config::root(&self.config),
+                    &config::plugin(&self.config),
+                    config::environment(&self.config),
+                )
+                .is_ok_and(|now| now == *id)
+        });
+        json!({
+            "environment": config::environment(&self.config),
+            "libraryId": self.library_id,
+            "targetMatch": matches,
+        })
+    }
+}
+
 pub struct Context {
     pub config: Value,
     pub library_id: Option<String>,
@@ -80,6 +114,7 @@ pub struct Context {
     desktop: desktop::Desktop,
     watch_cache: downloads::Cache,
     settings_changed: tokio::sync::watch::Sender<()>,
+    read_snapshot: Arc<RwLock<ReadSnapshot>>,
 }
 
 impl Context {
@@ -98,7 +133,7 @@ impl Context {
     }
 
     fn check_identity(&self) -> Result<()> {
-        if self.config["port"] != 18322 && (self.managed || identity::managed_files()) {
+        if !config::is_test_port(&self.config) && (self.managed || identity::managed_files()) {
             ensure!(
                 identity::selection()?.is_some(),
                 "Plus本体の保存先と共有承認を確認してください"
@@ -127,11 +162,12 @@ impl Context {
             std::io::Error::new(std::io::ErrorKind::NotFound, "保存先に再接続してください")
         );
         config::verify_target(&self.config, &self.library_root)?;
-        protection::permit_write(running, allow)
+        // 呼び出し側の指定にかかわらず、保存直前の設定で許可を再確認する。
+        let effective_allow = allow && self.config["allow_write_while_running"] == true;
+        protection::permit_write(running, effective_allow)
     }
 
-    // allow_if_running が true なら共有保存先 (share_original == true) でも稼働中の書き込みを許可する。
-    // ただしプロセス状態が不明 (None) または allow_if_running == false の場合は拒否する。
+    // 共有保存先でも稼働中の書き込みは設定と処理側の両方が許可した場合に限る。
     pub(crate) fn check_import_with(&self, allow_if_running: bool) -> Result<()> {
         self.check_write(allow_if_running)
     }
@@ -141,9 +177,31 @@ impl Context {
         self.check_import_with(false)
     }
 
+    pub fn read_snapshot(&self) -> Arc<RwLock<ReadSnapshot>> {
+        Arc::clone(&self.read_snapshot)
+    }
+
+    pub(crate) fn sync_read_snapshot(&self) {
+        let mut guard = self
+            .read_snapshot
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.config = self.config.clone();
+        guard.library_id = self.library_id.clone();
+        guard.managed = self.managed;
+        guard.library_root = self.library_root.clone();
+    }
+
     pub fn open(path: PathBuf) -> Result<Self> {
+        let cfg = config::load(&path)?;
+        let read_snapshot = Arc::new(RwLock::new(ReadSnapshot {
+            config: cfg.clone(),
+            library_id: None,
+            managed: false,
+            library_root: PathBuf::new(),
+        }));
         let mut ctx = Self {
-            config: config::load(&path)?,
+            config: cfg,
             path,
             library_id: None,
             managed: false,
@@ -152,17 +210,19 @@ impl Context {
             watch_cache: Default::default(),
             settings_changed: tokio::sync::watch::channel(()).0,
             library_root: PathBuf::new(),
+            read_snapshot,
         };
         // 保存先が一時的に切断されていても、起動確認と再接続を受け付ける。
         if let Err(err) = ctx.snapshot() {
             eprintln!("[konoasset-ext] library unavailable: {err}");
         }
+        ctx.sync_read_snapshot();
         Ok(ctx)
     }
 
     // 本体が選択を変更したときだけ新しい設定一式を作る。
     fn approved_change(&mut self) -> Result<Option<Value>> {
-        if self.config["port"] == 18322 || !(self.managed || identity::managed_files()) {
+        if config::is_test_port(&self.config) || !(self.managed || identity::managed_files()) {
             return Ok(None);
         }
         self.managed = true;
@@ -194,6 +254,7 @@ impl Context {
         self.library_id = Some(id);
         self.library_root = root;
         self.config = cfg;
+        self.sync_read_snapshot();
         self.settings_changed.send_replace(());
         Ok(())
     }
@@ -258,6 +319,7 @@ impl Context {
         if candidate != self.config {
             config::save(&self.path, &candidate)?;
             self.config = candidate;
+            self.sync_read_snapshot();
             self.settings_changed.send_replace(());
         }
         Ok(())
@@ -306,9 +368,18 @@ mod allow_write_while_running_tests {
     fn resolve_never_overrides_disabled_config_with_body_true() {
         let cfg_on = json!({"allow_write_while_running": true});
         let cfg_off = json!({"allow_write_while_running": false});
-        assert!(!resolve_allow_if_running(&cfg_off, &json!({"allowIfRunning": true})));
-        assert!(resolve_allow_if_running(&cfg_on, &json!({"allowIfRunning": true})));
-        assert!(!resolve_allow_if_running(&cfg_on, &json!({"allowIfRunning": false})));
+        assert!(!resolve_allow_if_running(
+            &cfg_off,
+            &json!({"allowIfRunning": true})
+        ));
+        assert!(resolve_allow_if_running(
+            &cfg_on,
+            &json!({"allowIfRunning": true})
+        ));
+        assert!(!resolve_allow_if_running(
+            &cfg_on,
+            &json!({"allowIfRunning": false})
+        ));
     }
 
     #[test]
@@ -316,10 +387,16 @@ mod allow_write_while_running_tests {
         let cfg_on = json!({"allow_write_while_running": true});
         let cfg_off = json!({"allow_write_while_running": false});
         assert!(resolve_allow_if_running(&cfg_on, &json!({})));
-        assert!(resolve_allow_if_running(&cfg_on, &json!({"allowIfRunning": null})));
+        assert!(resolve_allow_if_running(
+            &cfg_on,
+            &json!({"allowIfRunning": null})
+        ));
         assert!(resolve_allow_if_running(&cfg_on, &Value::Null));
         assert!(!resolve_allow_if_running(&cfg_off, &json!({})));
-        assert!(!resolve_allow_if_running(&cfg_off, &json!({"allowIfRunning": null})));
+        assert!(!resolve_allow_if_running(
+            &cfg_off,
+            &json!({"allowIfRunning": null})
+        ));
         assert!(!resolve_allow_if_running(&json!({}), &json!({})));
     }
 
@@ -327,8 +404,14 @@ mod allow_write_while_running_tests {
     fn resolve_ignores_non_bool_values_and_uses_config() {
         let cfg_off = json!({"allow_write_while_running": false});
         let cfg_on = json!({"allow_write_while_running": true});
-        assert!(!resolve_allow_if_running(&cfg_off, &json!({"allowIfRunning": "true"})));
-        assert!(resolve_allow_if_running(&cfg_on, &json!({"allowIfRunning": "false"})));
+        assert!(!resolve_allow_if_running(
+            &cfg_off,
+            &json!({"allowIfRunning": "true"})
+        ));
+        assert!(resolve_allow_if_running(
+            &cfg_on,
+            &json!({"allowIfRunning": "false"})
+        ));
     }
 
     #[test]
@@ -339,5 +422,42 @@ mod allow_write_while_running_tests {
         assert!(protection::permit_write(None, false).is_err());
         assert!(protection::permit_write(Some(false), false).is_ok());
         assert!(protection::permit_write(Some(false), true).is_ok());
+    }
+
+    #[test]
+    fn m01_test_port_helper_matches_18322_in_test_builds() {
+        assert!(config::is_test_port_num(config::TEST_PORT));
+        assert!(!config::is_test_port_num(18321));
+        assert!(config::is_test_port(&json!({"port": 18322})));
+        assert!(!config::is_test_port(&json!({"port": 18321})));
+    }
+
+    #[test]
+    fn l02_read_snapshot_does_not_block_while_context_mutex_is_held() {
+        let snap = Arc::new(RwLock::new(ReadSnapshot {
+            config: json!({"port": 18321, "share_original": false}),
+            library_id: Some("lib-1".to_string()),
+            managed: false,
+            library_root: PathBuf::new(),
+        }));
+        let ctx = Context {
+            config: json!({"port": 18321, "share_original": false}),
+            library_id: Some("lib-1".to_string()),
+            managed: false,
+            path: PathBuf::new(),
+            db: None,
+            library_root: PathBuf::new(),
+            desktop: Default::default(),
+            watch_cache: Default::default(),
+            settings_changed: tokio::sync::watch::channel(()).0,
+            read_snapshot: Arc::clone(&snap),
+        };
+        let app: App = Arc::new(Mutex::new(ctx));
+        let _held = app.lock().unwrap();
+        let guard = snap
+            .try_read()
+            .expect("read_snapshot must not block on Mutex<Context>");
+        assert_eq!(guard.library_id.as_deref(), Some("lib-1"));
+        assert_eq!(config::environment(&guard.config), "PLUS");
     }
 }

@@ -22,10 +22,10 @@ pub(crate) fn local(value: &str) -> PathBuf {
     PathBuf::from(if s.is_empty() { "." } else { s })
 }
 
-pub(crate) fn allowed(ctx: &Context, path: &Path) -> bool {
+pub(crate) fn allowed_dirs(ctx: &Context) -> Vec<PathBuf> {
     let plugin = config::plugin(&ctx.config);
     let mut dirs = vec![plugin];
-    if ctx.config["port"] == 18322 {
+    if config::is_test_port(&ctx.config) {
         dirs.push(ctx.library_root.clone());
     } else {
         if let Some(home) = std::env::home_dir() {
@@ -39,7 +39,15 @@ pub(crate) fn allowed(ctx: &Context, path: &Path) -> bool {
                 .map(local),
         );
     }
+    dirs
+}
+
+pub(crate) fn allowed_in(dirs: &[PathBuf], path: &Path) -> bool {
     dirs.iter().any(|dir| check_path(dir, path).is_ok())
+}
+
+pub(crate) fn allowed(ctx: &Context, path: &Path) -> bool {
+    allowed_in(&allowed_dirs(ctx), path)
 }
 
 pub(crate) fn hash(path: &Path) -> Result<String> {
@@ -48,7 +56,7 @@ pub(crate) fn hash(path: &Path) -> Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-pub(crate) fn copy_unique(src: &Path, dir: &Path) -> Result<PathBuf> {
+fn destinations<'a>(src: &'a Path, dir: &'a Path) -> Result<impl Iterator<Item = PathBuf> + 'a> {
     let name = src
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("Invalid source file name"))?;
@@ -60,13 +68,18 @@ pub(crate) fn copy_unique(src: &Path, dir: &Path) -> Result<PathBuf> {
         .extension()
         .map(|s| format!(".{}", s.to_string_lossy()))
         .unwrap_or_default();
-    let mut input = fs::File::open(src)?;
-    for i in 0..100000 {
-        let path = if i == 0 {
+    Ok((0..100000).map(move |i| {
+        if i == 0 {
             dir.join(name)
         } else {
             dir.join(format!("{stem} ({i}){suffix}"))
-        };
+        }
+    }))
+}
+
+pub(crate) fn copy_unique(src: &Path, dir: &Path) -> Result<PathBuf> {
+    let mut input = fs::File::open(src)?;
+    for path in destinations(src, dir)? {
         let mut output = match fs::File::create_new(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -83,19 +96,31 @@ pub(crate) fn copy_unique(src: &Path, dir: &Path) -> Result<PathBuf> {
     bail!("保存先の同名ファイルが多すぎます")
 }
 
+fn file_stamp(path: &Path) -> Result<(u64, std::time::SystemTime)> {
+    let metadata = path.metadata()?;
+    Ok((metadata.len(), metadata.modified()?))
+}
+
 // コピー先を第三者が変更した場合は、巻き戻しでもそのファイルを削除しない。
-fn finish_move(
+fn finish_move<G>(
     root: &Path,
     src: &Path,
     dest: &Path,
     sha: &str,
-    recheck: impl FnOnce() -> Result<()>,
+    recheck: impl FnOnce() -> Result<G>,
 ) -> Result<()> {
     let remove = || -> Result<()> {
-        recheck()?;
         check_path(root, dest)?;
+        let before = (file_stamp(src)?, file_stamp(dest)?);
         ensure!(
             hash(dest)? == sha && hash(src)? == sha,
+            "Source changed during copy"
+        );
+        let _guard = recheck()?;
+        check_path(root, dest)?;
+        // ロック再取得を待っている間に差し替わった原本を削除しない。
+        ensure!(
+            before == (file_stamp(src)?, file_stamp(dest)?),
             "Source changed during copy"
         );
         fs::remove_file(src)?;
@@ -110,9 +135,46 @@ fn finish_move(
     Ok(())
 }
 
-pub(super) fn write(ctx: &Context, id: &str, body: &Value) -> Result<(u16, Value)> {
+fn publish(mut file: tempfile::NamedTempFile, src: &Path, dir: &Path) -> Result<PathBuf> {
+    for path in destinations(src, dir)? {
+        match file.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => file = e.file,
+            Err(e) => return Err(e.error.into()),
+        }
+    }
+    bail!("保存先の同名ファイルが多すぎます")
+}
+
+fn stage_copy(
+    root: &Path,
+    src: &Path,
+    mut file: tempfile::NamedTempFile,
+) -> Result<(tempfile::NamedTempFile, u64, String)> {
+    let before = file_stamp(src)?;
+    let size = io::copy(&mut fs::File::open(src)?, &mut file)?;
+    file.as_file().sync_all()?;
+    ensure!(
+        size == before.0 && before == file_stamp(src)?,
+        "Source changed during copy"
+    );
+    check_path(root, file.path())?;
+    let sha = hash(file.path())?;
+    Ok((file, size, sha))
+}
+
+pub(super) fn write(
+    app: &crate::App,
+    ctx: std::sync::MutexGuard<'_, Context>,
+    id: &str,
+    body: &Value,
+) -> Result<(u16, Value)> {
     let src = local(string(&body["srcPath"]));
-    if !allowed(ctx, &src) {
+    let root = ctx.library_root.clone();
+    let library_id = ctx.library_id.clone();
+    let dirs = allowed_dirs(&ctx);
+    drop(ctx);
+    if !allowed_in(&dirs, &src) {
         return Ok((
             403,
             json!({"error":"srcPath is outside allowed directories"}),
@@ -127,30 +189,44 @@ pub(super) fn write(ctx: &Context, id: &str, body: &Value) -> Result<(u16, Value
     if id.is_empty()
         || id.contains(['/', '\\', ':'])
         || matches!(id, "." | "..")
-        || !store::list_all_assets(&ctx.library_root)?
-            .iter()
-            .any(|a| a["id"] == id)
+        || !store::list_all_assets(&root)?.iter().any(|a| a["id"] == id)
     {
         return Ok((
             404,
             json!({"error":format!("Asset not found in KonoAsset: {id}")}),
         ));
     }
-    ctx.check_write(false)?;
-    let dir = ctx.library_root.join("data").join(id).join("_originals");
-    check_path(&ctx.library_root, &dir)?;
-    fs::create_dir_all(&dir)?;
-    check_path(&ctx.library_root, &dir)?;
-    let sha = hash(&src)?;
-    let size = src.metadata()?.len();
-    let dest = copy_unique(&src, &dir)?;
+    let dir = root.join("data").join(id).join("_originals");
+    let recheck = || {
+        let ctx = app
+            .lock()
+            .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+        ensure!(
+            ctx.library_root == root && ctx.library_id == library_id,
+            "ライブラリが変更されました"
+        );
+        ctx.check_write(false)?;
+        ensure!(allowed(&ctx, &src), "Source changed during copy");
+        check_path(&root, &dir)?;
+        Ok(ctx)
+    };
+    // 未完成の原本が一覧に現れないよう、同じボリューム上で一時保存する。
+    let file = {
+        let _guard = recheck()?;
+        fs::create_dir_all(&dir)?;
+        check_path(&root, &dir)?;
+        tempfile::NamedTempFile::new_in(&root)?
+    };
+    let (file, size, sha) = stage_copy(&root, &src, file)?;
+    let dest = {
+        let _guard = recheck()?;
+        check_path(&root, file.path())?;
+        publish(file, &src, &dir)?
+    };
     let moved = flag(body, "move", false);
     if moved {
-        finish_move(&ctx.library_root, &src, &dest, &sha, || {
-            ctx.check_write(false)?;
-            ensure!(allowed(ctx, &src), "Source changed during copy");
-            Ok(())
-        })?;
+        ensure!(allowed_in(&dirs, &src), "Source changed during copy");
+        finish_move(&root, &src, &dest, &sha, recheck)?;
     }
     let file_name = dest
         .file_name()
@@ -174,6 +250,23 @@ mod tests {
         let b = copy_unique(&a, d.path())?;
         assert_eq!(b.file_name().unwrap(), "a.b (1).zip");
         assert_eq!(hash(&a)?, hash(&b)?);
+        Ok(())
+    }
+
+    #[test]
+    fn move_keeps_source_changed_while_waiting_for_context() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let src = root.join("source.zip");
+        fs::write(&src, b"first")?;
+        let dest = copy_unique(&src, root)?;
+        let result = finish_move(root, &src, &dest, &hash(&src)?, || {
+            fs::write(&src, b"new contents")?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&src)?, b"new contents");
+        assert!(!dest.exists());
         Ok(())
     }
 

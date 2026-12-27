@@ -7,16 +7,16 @@ let syncInFlight = null;
 let lastSyncAt = 0;
 let checkedThisWake = false;
 
-async function syncBridgePort({ force = false } = {}) {
+async function syncBridgePort({ force = false, bypassCooldown = false } = {}) {
   const now = Date.now();
   if (syncInFlight) return syncInFlight;
-  if (!force && checkedThisWake && now - lastSyncAt < SYNC_COOLDOWN_MS) {
+  if (!force && !bypassCooldown && checkedThisWake && now - lastSyncAt < SYNC_COOLDOWN_MS) {
     const port = await PORT_SYNC.getStoredPort();
     return { port, healthy: false, switched: false, source: "cooldown" };
   }
   syncInFlight = (async () => {
     try {
-      const res = await PORT_SYNC.resolveBridgePort();
+      const res = await PORT_SYNC.resolveBridgePort({ force: Boolean(force) });
       lastSyncAt = Date.now();
       checkedThisWake = true;
       return res;
@@ -77,7 +77,7 @@ async function fetchBridgeWithResync(path, options = {}) {
 
   async function pingBridgePresence({ forceSync = false } = {}) {
     try {
-      if (forceSync) await syncBridgePort({ force: true });
+      if (forceSync) await syncBridgePort({ force: false, bypassCooldown: true });
       const { api_token } = await chrome.storage.local.get({ api_token: "" });
       const manifest = chrome.runtime?.getManifest ? chrome.runtime.getManifest() : {};
       const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
@@ -164,10 +164,18 @@ async function fetchBridgeWithResync(path, options = {}) {
   });
 })();
 
+function canForcePortSync(sender) {
+  const root = chrome.runtime.getURL("");
+  return (sender.url === root + "popup.html" || sender.url === root + "dashboard.html")
+    && (sender.frameId === undefined || sender.frameId === 0)
+    && (!sender.tab || sender.tab.url === sender.url);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.id !== chrome.runtime.id || !msg) return;
   if (msg.type === "SYNC_BRIDGE_PORT") {
-    syncBridgePort({ force: Boolean(msg.force) })
+    if (msg.force && (msg.force !== true || !canForcePortSync(sender))) return;
+    syncBridgePort({ force: msg.force === true })
       .then((res) => respond(res))
       .catch(() => respond({ port: PORT_SYNC.DEFAULT_PORT, healthy: false, switched: false, source: "error" }));
     return true;

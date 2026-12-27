@@ -70,6 +70,8 @@ def run(root, path, api):
     compare("/api/outfits/test/credits", status=404)
 
     compare("/api/backups")
+    for call in (api.py, api.rs):
+        assert call("/api/config", {"allow_write_while_running": True})[0] == 200
     compare("/api/backups/missing/restore", {"allowIfRunning": True}, 404)
     compare("/api/backups/missing/restore", {"mode": "full"}, 400)
     compare("/api/backups/delete", {"backup_id": "../escape"}, 404)

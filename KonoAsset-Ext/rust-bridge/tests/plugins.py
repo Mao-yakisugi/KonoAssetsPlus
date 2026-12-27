@@ -121,7 +121,8 @@ def exercise(call, base, port):
     (folder / "ui").mkdir(parents=True)
     for name, content in files.items():
         (folder / name).write_text(content, encoding="utf-8")
-    result = check("/install/folder", {"folderPath": str(folder.parent), "overwrite": True}, 201)
+    check("/install/folder", {"folderPath": str(folder.parent), "overwrite": True}, 403)
+    result = check("/install/zip", {**payload, "overwrite": True}, 201)
     assert result["overwritten"] and result["enabled"]
     assert check(PLUGIN + "/uninstall", {})["keptStorage"]
     assert check("/orphaned-storage")["count"] == 1

@@ -1,7 +1,7 @@
 use super::{item_id, safe_name, text};
 use crate::{
     Context,
-    protection::{check_path, validate},
+    protection::{check_path, library_lock, validate},
     store::ASSET_TYPE_FILES,
 };
 use anyhow::{Context as _, Result, bail, ensure};
@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 use tempfile::NamedTempFile;
@@ -38,16 +38,18 @@ fn metadata_files(ctx: &Context) -> Result<Files> {
     files_in(&ctx.library_root, &ctx.library_root.join("metadata"))
 }
 
-fn belongs(ctx: &Context, item: &Value) -> bool {
+fn belongs_to(library_root: &Path, library_id: Option<&str>, item: &Value) -> bool {
     match item.get("libraryId") {
-        Some(id) => id
-            .as_str()
-            .is_some_and(|s| Some(s) == ctx.library_id.as_deref()),
+        Some(id) => id.as_str().is_some_and(|s| Some(s) == library_id),
         // 旧形式の保存先は解決済み絶対パス。外部から与えられたパスにはアクセスしない。
         None => item["sourceMetadataDir"]
             .as_str()
-            .is_some_and(|s| Path::new(s) == ctx.library_root.join("metadata")),
+            .is_some_and(|s| Path::new(s) == library_root.join("metadata")),
     }
+}
+
+fn belongs(ctx: &Context, item: &Value) -> bool {
+    belongs_to(&ctx.library_root, ctx.library_id.as_deref(), item)
 }
 
 fn read_manifest(base: &Path, id: &str) -> Result<Option<Value>> {
@@ -60,18 +62,63 @@ fn read_manifest(base: &Path, id: &str) -> Result<Option<Value>> {
     Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
 }
 
+pub(super) struct ListJob {
+    library_root: PathBuf,
+    library_id: Option<String>,
+    plugin_root: PathBuf,
+    base: PathBuf,
+}
+
+pub(super) fn prepare_list(ctx: &Context) -> Result<ListJob> {
+    Ok(ListJob {
+        library_root: ctx.library_root.clone(),
+        library_id: ctx.library_id.clone(),
+        plugin_root: crate::config::plugin(&ctx.config),
+        base: ctx.backups_dir()?,
+    })
+}
+
+impl ListJob {
+    pub(super) fn run(self) -> Result<Value> {
+        // Context を解放してから作成・削除・復旧と同じロックを取り、保存先を再検証する。
+        let lock = library_lock(&self.library_root)?;
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        check_path(&self.plugin_root, &self.base)?;
+        let items = scan(
+            &self.base,
+            &self.library_root,
+            self.library_id.as_deref(),
+            true,
+        )?;
+        Ok(json!({"libraryId":self.library_id,"items":items}))
+    }
+}
+
 fn list(ctx: &Context, preview: bool) -> Result<Vec<Value>> {
-    let base = ctx.backups_dir()?;
+    scan(
+        &ctx.backups_dir()?,
+        &ctx.library_root,
+        ctx.library_id.as_deref(),
+        preview,
+    )
+}
+
+fn scan(
+    base: &Path,
+    library_root: &Path,
+    library_id: Option<&str>,
+    preview: bool,
+) -> Result<Vec<Value>> {
     if !base.try_exists()? {
         return Ok(Vec::new());
     }
     let existing = if preview {
-        metadata_files(ctx)?
+        files_in(library_root, &library_root.join("metadata"))?
     } else {
         vec![]
     };
     let mut result = Vec::new();
-    for entry in fs::read_dir(&base)? {
+    for entry in fs::read_dir(base)? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;
@@ -79,10 +126,10 @@ fn list(ctx: &Context, preview: bool) -> Result<Vec<Value>> {
         let Ok(id) = entry.file_name().into_string() else {
             continue;
         };
-        let Ok(Some(mut item)) = read_manifest(&base, &id) else {
+        let Ok(Some(mut item)) = read_manifest(base, &id) else {
             continue;
         };
-        if item["id"] != id || !belongs(ctx, &item) {
+        if item["id"] != id || !belongs_to(library_root, library_id, &item) {
             continue;
         }
         let Some(files) = item["files"].as_array() else {
@@ -174,6 +221,16 @@ fn reserve(base: &Path, reason: &str) -> Result<(DateTime<Utc>, String)> {
     }
 }
 
+fn effective_max_backups(config: &Value) -> i64 {
+    config["max_backups"]
+        .as_i64()
+        .unwrap_or(crate::config::DEFAULT_MAX_BACKUPS)
+        .clamp(
+            crate::config::MIN_MAX_BACKUPS,
+            crate::config::MAX_MAX_BACKUPS,
+        )
+}
+
 /// 呼び出し側がライブラリのロックを保持する。manifest は全ファイルの保存後に公開する。
 pub(crate) fn create_backup(ctx: &Context, reason: &str, auto_prune: bool) -> Result<Value> {
     ctx.check_identity()?;
@@ -200,8 +257,8 @@ pub(crate) fn create_backup(ctx: &Context, reason: &str, auto_prune: bool) -> Re
     serde_json::to_writer_pretty(&mut tmp, &manifest)?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(dir.join("manifest.json"))?;
-    let limit = ctx.config["max_backups"].as_i64().unwrap_or(30);
-    if auto_prune && limit > 0 {
+    let limit = effective_max_backups(&ctx.config);
+    if auto_prune {
         prune(ctx, limit)?;
     }
     Ok(manifest)
@@ -308,14 +365,14 @@ fn apply(
 }
 
 fn restore(ctx: &Context, id: &str, body: &Value) -> Result<(u16, Value)> {
-    restore_with_running(ctx, id, body, crate::store::is_konoasset_running())
+    restore_with_running(ctx, id, body, crate::store::is_konoasset_running)
 }
 
 fn restore_with_running(
     ctx: &Context,
     id: &str,
     body: &Value,
-    running: Option<bool>,
+    mut is_running: impl FnMut() -> Option<bool>,
 ) -> Result<(u16, Value)> {
     let mode = body.get("mode").map_or(Some("partial"), Value::as_str);
     let full = mode == Some("full");
@@ -325,7 +382,7 @@ fn restore_with_running(
         "メタデータ完全復元には除去予定ファイルの確認が必要です"
     );
     let allow_if_running = crate::resolve_allow_if_running(&ctx.config, body);
-    ctx.check_write_with_running(running, allow_if_running)?;
+    ctx.check_write_with_running(is_running(), allow_if_running)?;
     ensure!(
         matches!(mode, Some("partial" | "full")),
         "Invalid restore mode"
@@ -358,7 +415,7 @@ fn restore_with_running(
     let (existing, before) = snapshots(&base, &safety, false)?;
     let removed = removed(existing)?;
     changes.extend(removed.iter().map(|&name| (name, None)));
-    ctx.check_write_with_running(running, allow_if_running)?;
+    ctx.check_write_with_running(is_running(), allow_if_running)?;
     apply(
         root,
         changes,
@@ -378,10 +435,6 @@ pub(super) fn route(
     body: Option<&Value>,
 ) -> Result<Option<(u16, Value)>> {
     let result = match (path, body) {
-        ("/api/backups", None) => (
-            200,
-            json!({"libraryId":ctx.library_id,"items":list(ctx,true)?}),
-        ),
         ("/api/backups", Some(data)) => {
             let reason = text(&data["reason"]);
             (
@@ -426,6 +479,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backup_list_scans_the_original_library_after_context_release() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("library");
+        let metadata = root.join("metadata");
+        let ctx = Context {
+            config: json!({"plugin_data_dir":temp.path().join("plugin")}),
+            library_root: root,
+            library_id: Some("original".into()),
+            path: temp.path().join("config.json"),
+            managed: false,
+            db: None,
+            desktop: Default::default(),
+            watch_cache: Default::default(),
+            settings_changed: tokio::sync::watch::channel(()).0,
+            read_snapshot: Default::default(),
+        };
+        let base = ctx.backups_dir()?;
+        let job = prepare_list(&ctx)?;
+        drop(ctx);
+
+        // 一覧の準備後に作成したファイルも走査し、旧形式の保存先判定とプレビューを維持する。
+        fs::create_dir_all(&metadata)?;
+        fs::write(metadata.join("avatars.json"), b"{}")?;
+        for manifest in [
+            json!({"id":"01","sourceMetadataDir":metadata,"files":[]}),
+            json!({"id":"02","libraryId":"original","files":["avatars.json"]}),
+            json!({"id":"03","libraryId":"other","sourceMetadataDir":metadata,"files":[]}),
+        ] {
+            let dir = base.join(manifest["id"].as_str().unwrap());
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("manifest.json"), serde_json::to_vec(&manifest)?)?;
+        }
+        assert_eq!(
+            job.run()?,
+            json!({"libraryId":"original","items":[
+                {"id":"02","libraryId":"original","files":["avatars.json"],"removedFiles":[]},
+                {"id":"01","sourceMetadataDir":metadata,"files":[],"removedFiles":["avatars.json"]}
+            ]})
+        );
+        Ok(())
+    }
+
+    #[test]
     fn restore_rolls_back_only_its_changes() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -450,6 +546,52 @@ mod tests {
         assert!(!dir.join(b).exists());
         assert_eq!(fs::read(dir.join(c))?, b"external");
         assert_eq!(fs::read_dir(&dir)?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn find04_effective_max_backups_clamps_and_prunes() -> Result<()> {
+        assert_eq!(effective_max_backups(&json!({"max_backups": 0})), 1);
+        assert_eq!(effective_max_backups(&json!({"max_backups": -5})), 1);
+        assert_eq!(effective_max_backups(&json!({"max_backups": 1})), 1);
+        assert_eq!(effective_max_backups(&json!({"max_backups": 200})), 200);
+        assert_eq!(effective_max_backups(&json!({"max_backups": 999})), 200);
+        assert_eq!(
+            effective_max_backups(&json!({})),
+            crate::config::DEFAULT_MAX_BACKUPS
+        );
+
+        for bad_limit in [0_i64, -5_i64] {
+            let temp = tempfile::tempdir()?;
+            let lib = temp.path().join("konoasset_data");
+            let plugin = temp.path().join("plugin_data");
+            fs::create_dir_all(lib.join("metadata"))?;
+            fs::create_dir_all(&plugin)?;
+            fs::write(
+                lib.join("metadata").join("avatars.json"),
+                br#"{"version":2,"data":[]}"#,
+            )?;
+            let cfg_path = temp.path().join("config.json");
+            fs::write(
+                &cfg_path,
+                serde_json::to_vec_pretty(&json!({
+                    "port": 18329,
+                    "konoasset_data_dir": lib.to_string_lossy(),
+                    "plugin_data_dir": plugin.to_string_lossy(),
+                    "max_backups": bad_limit,
+                }))?,
+            )?;
+            let ctx = Context::open(cfg_path)?;
+            create_backup(&ctx, "first", true)?;
+            create_backup(&ctx, "second", true)?;
+            create_backup(&ctx, "third", true)?;
+            let remaining = list(&ctx, false)?;
+            assert_eq!(
+                remaining.len(),
+                1,
+                "max_backups={bad_limit} must clamp to 1 and auto-prune"
+            );
+        }
         Ok(())
     }
 
@@ -483,8 +625,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn restore_denies_allow_if_running_body_when_config_disables_it() -> Result<()> {
+    fn with_restore_backup(test: impl FnOnce(&Context, &str) -> Result<()>) -> Result<()> {
         let _lock = crate::config::TEST_ROOT_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -530,17 +671,104 @@ mod tests {
         let backup = create_backup(&ctx, "test", true)?;
         let id = backup["id"].as_str().context("missing backup id")?;
 
-        let err = restore_with_running(
-            &ctx,
-            id,
-            &json!({"mode": "partial", "allowIfRunning": true}),
-            Some(true),
-        )
-        .unwrap_err();
-        assert!(
-            err.downcast_ref::<crate::protection::Running>().is_some(),
-            "expected Running error, got: {err}"
-        );
+        test(&ctx, id)
+    }
+
+    #[test]
+    fn restore_denies_allow_if_running_body_when_config_disables_it() -> Result<()> {
+        with_restore_backup(|ctx, id| {
+            let err = restore_with_running(
+                ctx,
+                id,
+                &json!({"mode": "partial", "allowIfRunning": true}),
+                || Some(true),
+            )
+            .unwrap_err();
+            assert!(
+                err.downcast_ref::<crate::protection::Running>().is_some(),
+                "expected Running error, got: {err}"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn restore_rechecks_running_before_apply() -> Result<()> {
+        with_restore_backup(|ctx, id| {
+            let path = ctx.library_root.join("metadata/avatars.json");
+            let current = r#"{"version":3,"data":[]} "#;
+            fs::write(&path, current)?;
+            let mut checks = [false, true].into_iter();
+            let err = restore_with_running(ctx, id, &json!({"mode": "partial"}), || {
+                Some(checks.next().expect("unexpected running check"))
+            })
+            .unwrap_err();
+            assert!(checks.next().is_none());
+            assert!(err.downcast_ref::<crate::protection::Running>().is_some());
+            assert_eq!(fs::read_to_string(path)?, current);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn backups_delete_requires_exact_id_and_rejects_prefix_or_traversal() -> Result<()> {
+        let _lock = crate::config::TEST_ROOT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir()?;
+        let prev = std::env::var_os("KONOASSET_TEST_ROOT");
+        unsafe {
+            std::env::set_var("KONOASSET_TEST_ROOT", temp.path());
+        }
+        struct Guard(Option<std::ffi::OsString>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("KONOASSET_TEST_ROOT", v),
+                        None => std::env::remove_var("KONOASSET_TEST_ROOT"),
+                    }
+                }
+            }
+        }
+        let _guard = Guard(prev);
+
+        let lib = temp.path().join("test_konoasset_data");
+        let plugin = temp.path().join("plugin_data_test");
+        fs::create_dir_all(lib.join("metadata"))?;
+        fs::create_dir_all(&plugin)?;
+        fs::write(
+            lib.join("metadata").join("avatars.json"),
+            r#"{"version":3,"data":[]}"#,
+        )?;
+        let cfg_path = temp.path().join("config.json");
+        fs::write(
+            &cfg_path,
+            serde_json::to_vec_pretty(&json!({
+                "konoasset_data_dir": lib,
+                "plugin_data_dir": plugin,
+                "port": 18322,
+                "watch_dirs": [],
+                "unity_projects": []
+            }))?,
+        )?;
+        let ctx = Context::open(cfg_path)?;
+        let backup = create_backup(&ctx, "exact_test", true)?;
+        let id = backup["id"].as_str().context("missing backup id")?.to_owned();
+        let prefix: String = id.chars().take(6).collect();
+
+        for rejected in [prefix.as_str(), "../escape", "a/b", ""] {
+            let (status, _) = route(&ctx, "/api/backups/delete", Some(&json!({"backup_id": rejected})))?
+                .context("delete route")?;
+            assert_eq!(status, 404, "expected 404 for non-exact backup_id={rejected}");
+        }
+        assert_eq!(list(&ctx, false)?.len(), 1);
+
+        let (status, res) = route(&ctx, "/api/backups/delete", Some(&json!({"backup_id": id})))?
+            .context("delete route")?;
+        assert_eq!(status, 200);
+        assert_eq!(res["ok"], true);
+        assert!(list(&ctx, false)?.is_empty());
         Ok(())
     }
 }

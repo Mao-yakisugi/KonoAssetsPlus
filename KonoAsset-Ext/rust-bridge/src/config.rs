@@ -14,9 +14,22 @@ use tempfile::Builder;
 
 use crate::resolve;
 
+#[path = "../../../shared/bridge_security/ports.rs"]
+mod ports;
+pub(crate) use ports::DEFAULT_BRIDGE_PORT;
+pub use ports::RESERVED_TEST_PORT as TEST_PORT;
+#[cfg(windows)]
+#[path = "../../../shared/bridge_security/safe_path.rs"]
+mod safe_path;
+#[path = "../../../shared/bridge_security/secrets.rs"]
+pub(crate) mod secrets;
 pub(crate) mod shortcuts;
 #[cfg(test)]
 mod tests;
+
+pub(crate) const MIN_MAX_BACKUPS: i64 = 1;
+pub(crate) const MAX_MAX_BACKUPS: i64 = 200;
+pub(crate) const DEFAULT_MAX_BACKUPS: i64 = 30;
 
 pub(crate) fn defaults() -> Value {
     json!({
@@ -34,7 +47,7 @@ pub(crate) fn defaults() -> Value {
         "ui_lang": "ja",
         "ui_lang_auto": true,
         "host": "127.0.0.1",
-        "port": 18321,
+        "port": DEFAULT_BRIDGE_PORT,
         "share_original": false,
         "max_backups": 30,
         "watch_interval_sec": 5.0,
@@ -155,12 +168,18 @@ pub(crate) fn validate_allowed_origin(origin: &str) -> Result<String> {
             && !origin.ends_with('/')
             && !origin.chars().any(|c| c.is_whitespace() || c.is_control())
             && !origin.contains(['*', '@', '?', '#']),
-        concat!("不正なオリジン形式です: {}（例: http", "://localhost:3000）"),
+        concat!(
+            "不正なオリジン形式です: {}（例: http",
+            "://localhost:3000）"
+        ),
         origin
     );
     let uri: Uri = origin.parse().with_context(|| {
         format!(
-            concat!("不正なオリジン形式です: {}（例: http", "://localhost:3000）"),
+            concat!(
+                "不正なオリジン形式です: {}（例: http",
+                "://localhost:3000）"
+            ),
             origin
         )
     })?;
@@ -187,9 +206,12 @@ pub(crate) fn validate_allowed_origin(origin: &str) -> Result<String> {
         !host.is_empty() && !host.contains('*') && !authority.as_str().contains('@'),
         "不正なホスト名です: {origin}"
     );
-    if let Some(port) = authority.port_u16() {
-        ensure!(port > 0, "不正なポート番号です: {origin}");
-    }
+    let port = authority.port_u16();
+    // port_u16() は未指定と解析不能を区別しない。不正なポートを省略形に変換しない。
+    ensure!(
+        port != Some(0) && (port.is_some() || authority.as_str().eq_ignore_ascii_case(&host)),
+        "不正なポート番号です: {origin}"
+    );
     match scheme.as_str() {
         "http" | "https" => {
             ensure!(
@@ -200,7 +222,10 @@ pub(crate) fn validate_allowed_origin(origin: &str) -> Result<String> {
         "tauri" => {
             ensure!(
                 host == "localhost" && authority.port_u16().is_none(),
-                concat!("tauri:// オリジンは tauri", "://localhost のみ許可されます: {}"),
+                concat!(
+                    "tauri:// オリジンは tauri",
+                    "://localhost のみ許可されます: {}"
+                ),
                 origin
             );
         }
@@ -218,7 +243,10 @@ pub(crate) fn validate_allowed_origin(origin: &str) -> Result<String> {
         }
         _ => {}
     }
-    Ok(origin.to_owned())
+    match (scheme.as_str(), port) {
+        ("http", Some(80)) | ("https", Some(443)) | (_, None) => Ok(format!("{scheme}://{host}")),
+        (_, Some(port)) => Ok(format!("{scheme}://{host}:{port}")),
+    }
 }
 
 fn is_valid_extension_id_entry(raw: &str) -> bool {
@@ -305,27 +333,34 @@ pub fn load(path: &Path) -> Result<Value> {
     if !cfg["bundled_plugins_seeded_ids"].is_array() {
         cfg["bundled_plugins_seeded_ids"] = json!([]);
     }
-    validate_string_allowlist(&cfg, "allowed_origins", |s| {
-        validate_allowed_origin(s).is_ok()
-    })?;
+    for item in cfg["allowed_origins"]
+        .as_array_mut()
+        .context("allowed_origins は文字列配列である必要があります")?
+    {
+        let raw = item
+            .as_str()
+            .context("allowed_origins の要素は文字列である必要があります")?;
+        *item = Value::String(validate_allowed_origin(raw)?);
+    }
     validate_string_allowlist(&cfg, "allowed_extension_ids", is_valid_extension_id_entry)?;
     validate_string_allowlist(
         &cfg,
         "mcp_trusted_native_readonly_tools",
         is_valid_mcp_tool_name,
     )?;
+    #[cfg(any(test, debug_assertions, feature = "test-mode"))]
     if parent(path)
         .file_name()
         .is_some_and(|s| s == "plugin_data_test")
     {
-        cfg["port"] = json!(18322);
+        cfg["port"] = json!(TEST_PORT);
     }
     ensure!(
         cfg["port"].as_u64().is_some_and(|n| n <= u16::MAX as u64),
         "不正なポートです"
     );
     ensure!(cfg["share_original"].is_boolean(), "Invalid sharing mode");
-    if cfg["port"] == 18322 {
+    if is_test_port(&cfg) {
         verify_target(&cfg, &root(&cfg))?;
     }
 
@@ -390,225 +425,56 @@ fn create_restricted_temp_file(path: &Path) -> std::io::Result<File> {
 }
 
 #[cfg(unix)]
-fn restrict_file_to_current_user(file: &File) -> std::io::Result<()> {
+pub(crate) fn restrict_file_to_current_user(file: &File) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     file.set_permissions(fs::Permissions::from_mode(0o600))
 }
 
 #[cfg(not(any(windows, unix)))]
-fn restrict_file_to_current_user(_file: &File) -> std::io::Result<()> {
+pub(crate) fn restrict_file_to_current_user(_file: &File) -> std::io::Result<()> {
     Ok(())
 }
 
 #[cfg(windows)]
-mod win_acl {
-    use std::ffi::c_void;
-    use std::fs::File;
-    use std::os::windows::io::AsRawHandle;
-    use std::ptr;
-
-    const TOKEN_QUERY: u32 = 0x0008;
-    const TOKEN_USER_CLASS: u32 = 1;
-    pub(super) const SDDL_REVISION_1: u32 = 1;
-    pub(super) const SE_FILE_OBJECT: u32 = 1;
-    pub(super) const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
-    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
-    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
-
-    #[repr(C)]
-    struct SidAndAttributes {
-        sid: *mut c_void,
-        _attributes: u32,
-    }
-
-    #[repr(C)]
-    struct TokenUser {
-        user: SidAndAttributes,
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> *mut c_void;
-        fn CloseHandle(handle: *mut c_void) -> i32;
-        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
-    }
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn OpenProcessToken(
-            process_handle: *mut c_void,
-            desired_access: u32,
-            token_handle: *mut *mut c_void,
-        ) -> i32;
-        fn GetTokenInformation(
-            token_handle: *mut c_void,
-            token_information_class: u32,
-            token_information: *mut c_void,
-            token_information_length: u32,
-            return_length: *mut u32,
-        ) -> i32;
-        fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
-        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            string_security_descriptor: *const u16,
-            string_sd_revision: u32,
-            security_descriptor: *mut *mut c_void,
-            security_descriptor_size: *mut u32,
-        ) -> i32;
-        fn GetSecurityDescriptorDacl(
-            p_security_descriptor: *mut c_void,
-            lpb_dacl_present: *mut i32,
-            p_dacl: *mut *mut c_void,
-            lpb_dacl_defaulted: *mut i32,
-        ) -> i32;
-        fn SetSecurityInfo(
-            handle: *mut c_void,
-            object_type: u32,
-            security_info: u32,
-            psid_owner: *mut c_void,
-            psid_group: *mut c_void,
-            p_dacl: *mut c_void,
-            p_sacl: *mut c_void,
-        ) -> u32;
-    }
-
-    struct HandleGuard(*mut c_void);
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: `self.0` is an owned Win32 HANDLE returned by `OpenProcessToken`.
-                unsafe { CloseHandle(self.0) };
-            }
-        }
-    }
-
-    pub(super) struct LocalMemGuard(pub(super) *mut c_void);
-    impl Drop for LocalMemGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: `self.0` is an owned buffer allocated by Win32 (`LocalAlloc`).
-                unsafe { LocalFree(self.0) };
-            }
-        }
-    }
-
-    pub(super) fn current_user_sid_string() -> std::io::Result<String> {
-        let mut token: *mut c_void = ptr::null_mut();
-        // SAFETY: Valid pseudo-handle from `GetCurrentProcess`, valid out-pointer.
-        let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
-        if opened == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let _token_guard = HandleGuard(token);
-
-        let mut needed: u32 = 0;
-        // SAFETY: Probing required buffer size with null buffer and length 0.
-        let probe = unsafe {
-            GetTokenInformation(token, TOKEN_USER_CLASS, ptr::null_mut(), 0, &mut needed)
-        };
-        if probe == 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER) || needed == 0 {
-                return Err(err);
-            }
-        } else if needed == 0 {
-            return Err(std::io::Error::other("GetTokenInformation returned 0 bytes"));
-        }
-
-        let mut buf = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
-        let buf_len = (buf.len() * std::mem::size_of::<usize>()) as u32;
-        // SAFETY: `buf` is aligned to `usize`, writable, and at least `needed` bytes long.
-        let ok = unsafe {
-            GetTokenInformation(
-                token,
-                TOKEN_USER_CLASS,
-                buf.as_mut_ptr().cast::<c_void>(),
-                buf_len,
-                &mut needed,
-            )
-        };
-        if ok == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-
-        // SAFETY: `GetTokenInformation(TokenUser)` initialized a `TokenUser` at the start of `buf`.
-        let user_sid = unsafe { (&*buf.as_ptr().cast::<TokenUser>()).user.sid };
-        let mut sid_str_ptr: *mut u16 = ptr::null_mut();
-        // SAFETY: `user_sid` points into `buf` which stays alive for this call.
-        if unsafe { ConvertSidToStringSidW(user_sid, &mut sid_str_ptr) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let _sid_guard = LocalMemGuard(sid_str_ptr.cast::<c_void>());
-
-        // SAFETY: `ConvertSidToStringSidW` returns a NUL-terminated UTF-16 string.
-        let sid_str = unsafe {
-            let mut len = 0usize;
-            while *sid_str_ptr.add(len) != 0 {
-                len += 1;
-            }
-            String::from_utf16_lossy(std::slice::from_raw_parts(sid_str_ptr, len))
-        };
-        Ok(sid_str)
-    }
-
-    pub(super) fn restrict_file_to_current_user(file: &File) -> std::io::Result<()> {
-        let user_sid = current_user_sid_string()?;
-        let sddl_utf16: Vec<u16> = format!("D:P(A;;FA;;;{user_sid})(A;;FA;;;SY)\0")
-            .encode_utf16()
-            .collect();
-
-        let mut sd: *mut c_void = ptr::null_mut();
-        // SAFETY: `sddl_utf16` is NUL-terminated UTF-16 and `sd` is a valid out-pointer.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl_utf16.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let _sd_guard = LocalMemGuard(sd);
-
-        let mut dacl_present: i32 = 0;
-        let mut dacl_defaulted: i32 = 0;
-        let mut dacl: *mut c_void = ptr::null_mut();
-        // SAFETY: `sd` is a valid security descriptor owned by `_sd_guard`.
-        let got_dacl = unsafe {
-            GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted)
-        };
-        if got_dacl == 0 || dacl_present == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-
-        // SAFETY: `file` is open with `WRITE_DAC` and `dacl` remains valid via `_sd_guard`.
-        let status = unsafe {
-            SetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                dacl,
-                ptr::null_mut(),
-            )
-        };
-        if status != 0 {
-            return Err(std::io::Error::from_raw_os_error(status as i32));
-        }
-        Ok(())
-    }
-}
+#[path = "../../../shared/bridge_security/win_acl.rs"]
+mod win_acl;
 
 #[cfg(windows)]
-fn restrict_file_to_current_user(file: &File) -> std::io::Result<()> {
+pub(crate) fn restrict_file_to_current_user(file: &File) -> std::io::Result<()> {
     win_acl::restrict_file_to_current_user(file)
 }
 
+/// テスト専用マジックポート（18322）判定。
+/// リリースビルド（`not(any(test, debug_assertions, feature = "test-mode"))`）では常に `false` を返す。
+#[inline]
+pub fn is_test_port_num(port: u16) -> bool {
+    #[cfg(any(test, debug_assertions, feature = "test-mode"))]
+    {
+        port == TEST_PORT
+    }
+    #[cfg(not(any(test, debug_assertions, feature = "test-mode")))]
+    {
+        let _ = port;
+        false
+    }
+}
+
+#[inline]
+pub fn is_test_port(cfg: &Value) -> bool {
+    #[cfg(any(test, debug_assertions, feature = "test-mode"))]
+    {
+        cfg["port"].as_u64() == Some(u64::from(TEST_PORT))
+    }
+    #[cfg(not(any(test, debug_assertions, feature = "test-mode")))]
+    {
+        let _ = cfg;
+        false
+    }
+}
+
 pub(crate) fn check_project_path(cfg: &Value, patch: &Value) -> Result<()> {
-    if cfg["port"] == 18322
+    if is_test_port(cfg)
         && let Some(path) = patch["projectPath"].as_str().filter(|s| !s.is_empty())
     {
         let project = resolve(Path::new(path))?;
@@ -647,7 +513,9 @@ pub fn patch(cfg: &Value, patch: &Value) -> Result<(Value, bool)> {
             "unity_projects" => value
                 .as_array()
                 .is_some_and(|items| items.iter().all(|item| item["path"].is_string())),
-            "max_backups" => value.is_i64(),
+            "max_backups" => value
+                .as_i64()
+                .is_some_and(|n| (MIN_MAX_BACKUPS..=MAX_MAX_BACKUPS).contains(&n)),
             "share_original"
             | "booth_auto_mode"
             | "booth_auto_register_purchased"
@@ -659,7 +527,31 @@ pub fn patch(cfg: &Value, patch: &Value) -> Result<(Value, bool)> {
         };
         ensure!(valid, "設定項目 {key} の形式が不正です");
         if matches!(key.as_str(), "plugin_data_dir" | "konoasset_data_dir") && cfg[key] != *value {
-            validate_dir_path(key, value.as_str().unwrap_or_default(), key == "plugin_data_dir")?;
+            validate_dir_path(
+                key,
+                value.as_str().unwrap_or_default(),
+                key == "plugin_data_dir",
+            )?;
+        }
+        if key == "watch_dirs"
+            && cfg[key] != *value
+            && let Some(items) = value.as_array()
+        {
+            for item in items {
+                validate_dir_path("watch_dirs", item.as_str().unwrap_or_default(), false)?;
+            }
+        }
+        if key == "unity_projects"
+            && cfg[key] != *value
+            && let Some(items) = value.as_array()
+        {
+            for item in items {
+                validate_dir_path(
+                    "unity_projects[].path",
+                    item["path"].as_str().unwrap_or_default(),
+                    false,
+                )?;
+            }
         }
         if matches!(
             key.as_str(),
@@ -681,16 +573,30 @@ pub fn patch(cfg: &Value, patch: &Value) -> Result<(Value, bool)> {
             "保存先には絶対パスを指定してください"
         );
     }
-    if next["port"] == 18322 {
+    if is_test_port(&next) {
         verify_target(&next, &root(&next))?;
     }
     Ok((next, rebuild))
 }
 
+// 追加設定や入れ子のオブジェクトにも認証情報が残らないようにする。
+fn strip_secrets(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|key, _| {
+                !secrets::is_secret_field(key) && !secrets::contains_credential(key)
+            });
+            fields.values_mut().for_each(strip_secrets);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_secrets),
+        Value::String(s) if secrets::contains_credential(s) => *value = Value::Null,
+        _ => {}
+    }
+}
+
 pub fn public(cfg: &Value) -> Value {
     let mut data = cfg.clone();
     if let Some(fields) = data.as_object_mut() {
-        fields.remove("api_token");
         for key in ["mcp_token", "mcp_local_full_token"] {
             let configured = fields
                 .remove(key)
@@ -698,11 +604,12 @@ pub fn public(cfg: &Value) -> Value {
             fields.insert(format!("{key}_configured"), json!(configured));
         }
     }
+    strip_secrets(&mut data);
     data
 }
 
 pub fn environment(cfg: &Value) -> &'static str {
-    if cfg["port"] == 18322 {
+    if is_test_port(cfg) {
         "TEST"
     } else if cfg["share_original"] == true {
         "SHARED"
@@ -729,6 +636,7 @@ fn preference_path(file: &Path) -> Result<PathBuf> {
     ))
 }
 
+#[cfg(any(test, debug_assertions, feature = "test-mode"))]
 fn verify_test(cfg: &Value, target: &Path, base: &Path) -> Result<()> {
     let base = resolve(base)?;
     let data = base.join("test_konoasset_data");
@@ -756,7 +664,8 @@ fn verify_test(cfg: &Value, target: &Path, base: &Path) -> Result<()> {
 }
 
 pub fn verify_target(cfg: &Value, target: &Path) -> Result<()> {
-    if cfg["port"] == 18322 {
+    #[cfg(any(test, debug_assertions, feature = "test-mode"))]
+    if is_test_port(cfg) {
         let base =
             env::var_os("KONOASSET_TEST_ROOT").context("KONOASSET_TEST_ROOT が未設定です")?;
         return verify_test(cfg, target, Path::new(&base));
@@ -812,23 +721,53 @@ pub(crate) static TEST_ROOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new((
 fn validate_dir_path(key: &str, raw: &str, check_writable: bool) -> Result<()> {
     let raw = raw.trim();
     ensure!(!raw.is_empty(), "{key} を空にはできません");
+
     let p = Path::new(raw);
-    ensure!(p.is_absolute(), "{key} には絶対パスを指定してください");
-    ensure!(
-        !p.components()
-            .any(|c| matches!(c, std::path::Component::ParentDir)),
-        "{key} に '..' は指定できません"
-    );
-    ensure!(p.is_dir(), "{key} には既存のディレクトリを指定してください");
-    if check_writable {
-        let probe = p.join(format!(".kap-write-probe-{}", std::process::id()));
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&probe)
-            .with_context(|| format!("{key} に書き込み権限がありません"))?;
-        let _ = fs::remove_file(&probe);
+    #[cfg(windows)]
+    safe_path::validate_local_safe_dir(p).map_err(|e| {
+        anyhow::anyhow!("{key} に安全なローカルドライブの絶対パスを指定してください ({e})")
+    })?;
+    #[cfg(not(windows))]
+    {
+        ensure!(p.is_absolute(), "{key} には絶対パスを指定してください");
+        ensure!(
+            !p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "{key} に '..' は指定できません"
+        );
     }
+
+    // is_dir() でリンクを辿る前に、親鎖を含めたシンボリックリンク／リパースポイントを拒否する
+    let root = p
+        .ancestors()
+        .last()
+        .with_context(|| format!("{key} のルートディレクトリを取得できません"))?;
+    crate::protection::check_path(root, p).with_context(|| {
+        format!("{key} に危険なパス（シンボリックリンク／リパースポイント等）は指定できません")
+    })?;
+
+    ensure!(p.is_dir(), "{key} には既存のディレクトリを指定してください");
+
+    #[cfg(windows)]
+    {
+        let canonical =
+            dunce::canonicalize(p).with_context(|| format!("{key} の正規化に失敗しました"))?;
+        ensure!(
+            matches!(
+                canonical.components().next(),
+                Some(std::path::Component::Prefix(prefix))
+                    if matches!(prefix.kind(), std::path::Prefix::Disk(_))
+            ),
+            "{key} の実体パスがローカルドライブではありません"
+        );
+    }
+
+    if check_writable {
+        // SEC-03: PID 固定名を廃止し、ランダム名＋自動削除 RAII の NamedTempFile を使用する
+        tempfile::NamedTempFile::new_in(p)
+            .with_context(|| format!("{key} に書き込み権限がありません"))?;
+    }
+
     Ok(())
 }
 
@@ -856,6 +795,182 @@ mod plugin_data_dir_tests {
             assert!(patch(&cfg, &json!({ key: missing_dir.to_string_lossy() })).is_err());
             assert!(patch(&cfg, &json!({ key: valid_dir.to_string_lossy() })).is_ok());
         }
+    }
+
+    #[test]
+    fn validate_dir_path_accepts_tempdir_and_leaves_no_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        validate_dir_path("plugin_data_dir", dir.path().to_str().unwrap(), true).unwrap();
+        let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert!(
+            entries.is_empty(),
+            "write probe left stray files: {entries:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn validate_dir_path_rejects_unc_and_device_paths() {
+        for bad in [
+            r"\\server\share\dir",
+            "//server/share/dir",
+            r"\\?\UNC\server\share\dir",
+            r"\\.\C:\Windows",
+            r"\\?\C:\Windows",
+        ] {
+            assert!(
+                validate_dir_path("plugin_data_dir", bad, false).is_err(),
+                "should reject {bad}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn validate_dir_path_rejects_junction() {
+        let base = tempfile::tempdir().unwrap();
+        let target = base.path().join("target");
+        let link = base.path().join("junction");
+        fs::create_dir(&target).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/d",
+                "/c",
+                "mklink",
+                "/j",
+                link.to_str().unwrap(),
+                target.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /j failed");
+        let res = validate_dir_path("plugin_data_dir", link.to_str().unwrap(), false);
+        let child_res = validate_dir_path(
+            "plugin_data_dir",
+            link.join("nested").to_str().unwrap(),
+            false,
+        );
+        let _ = fs::remove_dir(&link);
+        assert!(res.is_err(), "junction must be rejected");
+        assert!(child_res.is_err(), "child under junction must be rejected");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_dir_path_rejects_symlink() {
+        let base = tempfile::tempdir().unwrap();
+        let target = base.path().join("target");
+        let link = base.path().join("symlink");
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let res = validate_dir_path("plugin_data_dir", link.to_str().unwrap(), false);
+        assert!(res.is_err(), "symlink must be rejected");
+    }
+
+    #[test]
+    fn patch_validates_watch_dirs_and_unity_projects_on_production_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base_dir = tmp.path().to_string_lossy().to_string();
+        let valid_watch = tmp.path().join("watch");
+        let valid_unity = tmp.path().join("unity");
+        fs::create_dir_all(&valid_watch).unwrap();
+        fs::create_dir_all(&valid_unity).unwrap();
+
+        let cfg = json!({
+            "port": 18321,
+            "konoasset_data_dir": base_dir,
+            "plugin_data_dir": base_dir,
+            "watch_dirs": [],
+            "unity_projects": [],
+        });
+
+        let parent_dir = tmp.path().join("..").join("escape");
+        let missing_dir = tmp.path().join("does_not_exist");
+
+        for bad in [
+            "",
+            "relative/dir",
+            parent_dir.to_string_lossy().as_ref(),
+            missing_dir.to_string_lossy().as_ref(),
+        ] {
+            assert!(
+                patch(&cfg, &json!({ "watch_dirs": [bad] })).is_err(),
+                "watch_dirs should reject {bad}"
+            );
+            assert!(
+                patch(
+                    &cfg,
+                    &json!({ "unity_projects": [{ "name": "P", "path": bad }] })
+                )
+                .is_err(),
+                "unity_projects should reject {bad}"
+            );
+        }
+
+        #[cfg(windows)]
+        for bad in [
+            r"\\server\share\dir",
+            "//server/share/dir",
+            r"\\?\UNC\server\share\dir",
+            r"\\.\C:\Windows",
+            r"\\?\C:\Windows",
+        ] {
+            assert!(
+                patch(&cfg, &json!({ "watch_dirs": [bad] })).is_err(),
+                "watch_dirs should reject UNC/device path {bad}"
+            );
+            assert!(
+                patch(
+                    &cfg,
+                    &json!({ "unity_projects": [{ "name": "P", "path": bad }] })
+                )
+                .is_err(),
+                "unity_projects should reject UNC/device path {bad}"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let target = tmp.path().join("jtarget");
+            let link = tmp.path().join("jlink");
+            fs::create_dir_all(&target).unwrap();
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/d",
+                    "/c",
+                    "mklink",
+                    "/j",
+                    link.to_str().unwrap(),
+                    target.to_str().unwrap(),
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /j failed");
+            let watch_res = patch(&cfg, &json!({ "watch_dirs": [link.to_string_lossy()] }));
+            let unity_res = patch(
+                &cfg,
+                &json!({ "unity_projects": [{ "name": "J", "path": link.to_string_lossy() }] }),
+            );
+            let _ = fs::remove_dir(&link);
+            assert!(watch_res.is_err(), "watch_dirs must reject junction");
+            assert!(unity_res.is_err(), "unity_projects must reject junction");
+        }
+
+        assert!(
+            patch(
+                &cfg,
+                &json!({ "watch_dirs": [valid_watch.to_string_lossy()] })
+            )
+            .is_ok()
+        );
+        assert!(
+            patch(
+                &cfg,
+                &json!({ "unity_projects": [{ "name": "Main", "path": valid_unity.to_string_lossy() }] })
+            )
+            .is_ok()
+        );
+        assert!(patch(&cfg, &json!({ "watch_dirs": [], "unity_projects": [] })).is_ok());
     }
 
     #[test]
@@ -916,10 +1031,10 @@ mod plugin_data_dir_tests {
 }
 
 #[cfg(all(test, windows))]
-mod dacl_tests {
+pub(crate) mod dacl_tests {
+    pub(crate) use super::win_acl::current_user_sid_string;
     use super::win_acl::{
         DACL_SECURITY_INFORMATION, LocalMemGuard, SDDL_REVISION_1, SE_FILE_OBJECT,
-        current_user_sid_string,
     };
     use super::*;
     use std::ffi::c_void;
@@ -948,7 +1063,7 @@ mod dacl_tests {
         ) -> i32;
     }
 
-    fn read_dacl_sddl(path: &Path) -> String {
+    pub(crate) fn read_dacl_sddl(path: &Path) -> String {
         const READ_CONTROL: u32 = 0x0002_0000;
         let file = OpenOptions::new()
             .access_mode(READ_CONTROL)

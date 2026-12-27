@@ -1,48 +1,23 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-pub(super) fn valid_key(value: &str, max: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max
-        && value.bytes().enumerate().all(|(i, c)| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || i > 0 && matches!(c, b'_' | b'-')
-        })
-}
+#[path = "../../../../shared/bridge_security/plugin_id.rs"]
+mod plugin_id;
+pub(super) use plugin_id::valid_key;
 
 pub(super) fn id(value: &str) -> Result<&str> {
-    let s = value.trim();
-    ensure!(
-        s.len() >= 2 && valid_key(s, 49) && safe_name(s),
-        "Invalid plugin id: '{s}' (must match ^[a-z0-9][a-z0-9_-]{{1,48}}$)"
-    );
-    Ok(s)
-}
-
-fn safe_name(s: &str) -> bool {
-    let first = s
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_lowercase();
-    !s.is_empty()
-        && !s.ends_with(['.', ' '])
-        && !s.contains([':', '\\', '\0', '/'])
-        && !matches!(
-            first.as_str(),
-            "con" | "nul" | "prn" | "aux" | "conin$" | "conout$"
+    plugin_id::validate(value).with_context(|| {
+        format!(
+            "Invalid plugin id: '{}' (must match ^[a-z0-9][a-z0-9_-]{{1,48}}$)",
+            value.trim()
         )
-        && !["com", "lpt"].iter().any(|p| {
-            first.strip_prefix(p).is_some_and(|n| {
-                n.len() == 1 && n.as_bytes()[0].is_ascii_digit() || matches!(n, "¹" | "²" | "³")
-            })
-        })
+    })
 }
 
 pub(super) fn relative(name: &str) -> Result<&str> {
     let rel = name.trim();
     ensure!(
-        rel.split('/').all(safe_name),
+        rel.split('/').all(plugin_id::safe_name),
         "Path traversal or invalid segment: '{name}'"
     );
     Ok(rel)

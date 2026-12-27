@@ -1,9 +1,8 @@
-const { chromium } = require("playwright");
+require("./ui-bridge.js")(__filename, async ({ chromium, port, connect }) => {
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 
-const port = process.env.REVIEW_PORT;
 const bridge = "http://127.0.0.1:" + port;
 const origin = "http://tauri.localhost";
 const shotDir = process.env.SHOT_DIR || "";
@@ -16,7 +15,6 @@ async function saveShot(page, name) {
   await page.screenshot({ path: path.join(shotDir, name), fullPage: false });
 }
 
-(async () => {
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   try {
     // ------------------------------------------------------------------
@@ -25,6 +23,7 @@ async function saveShot(page, name) {
     const prefCtx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
     await prefCtx.grantPermissions(["local-network-access"], { origin });
     const prefPage = await prefCtx.newPage();
+    await connect(prefPage);
     prefPage.on("dialog", (d) => d.accept());
     const cssFile = fs.readdirSync("dist/assets").find((f) => f.endsWith(".css"));
     const appCss = cssFile ? read(path.join("dist/assets", cssFile)) : "";
@@ -145,6 +144,7 @@ async function saveShot(page, name) {
     const topCtx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
     await topCtx.grantPermissions(["local-network-access"], { origin });
     const topPage = await topCtx.newPage();
+    await connect(topPage);
     topPage.on("dialog", (d) => d.accept());
 
     const mockAssets = [
@@ -384,7 +384,4 @@ async function saveShot(page, name) {
   } finally {
     await browser.close();
   }
-})().catch((err) => {
-  console.error(err);
-  process.exit(1);
 });

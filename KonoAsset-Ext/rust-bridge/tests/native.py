@@ -59,27 +59,24 @@ def package():
     return {"zipBase64": base64.b64encode(data.getvalue()).decode("ascii")}
 
 
-def exercise(call, root, port, archive, use_native_ticket=False):
+def exercise(call, root, port, archive):
     def request(path, body=None, expected=200, headers=None):
         status, value = call(path, body, headers)
         assert status == expected, (path, status, value)
         return value
 
     request("/api/mcp/config", {"enabled": True, "allowWrite": True})
-    if use_native_ticket:
-        from paired import write_signed_approval_ticket
-        # 承認チケットなしでは有効化できないことを確認
-        request("/api/mcp/local-token", {"enabled": True, "acknowledgedWarning": True}, 400)
-        ticket_token = "test-native-approval-ticket"
-        write_signed_approval_ticket(root / "plugin", ticket_token)
-        request("/api/mcp/local-token", {
-            "enabled": True,
-            "acknowledgedWarning": True,
-            "approvalToken": ticket_token,
-        })
-        token = request("/api/mcp/local-token/reveal", {})["localFullToken"]
-    else:
-        token = request("/api/mcp/local-token", {"enabled": True, "acknowledgedWarning": True})["localFullToken"]
+    from paired import write_signed_approval_ticket
+    # 承認チケットなしでは有効化できないことを確認（Python / Rust 双方で同一仕様）
+    request("/api/mcp/local-token", {"enabled": True, "acknowledgedWarning": True}, 400)
+    ticket_token = "test-native-approval-ticket"
+    write_signed_approval_ticket(root / "plugin", ticket_token)
+    request("/api/mcp/local-token", {
+        "enabled": True,
+        "acknowledgedWarning": True,
+        "approvalToken": ticket_token,
+    })
+    token = request("/api/mcp/local-token/reveal", {})["localFullToken"]
 
     def mcp(method, params=None):
         msg = {"jsonrpc": "2.0", "id": 37, "method": method, "params": params or {}}
@@ -120,11 +117,11 @@ def exercise(call, root, port, archive, use_native_ticket=False):
 def run(root, path, api):
     archive = package()
     try:
-        expected = exercise(api.py, api.py_root, api.py_port, archive, use_native_ticket=False)
-        actual = exercise(api.rs, api.rs_root, api.rs_port, archive, use_native_ticket=True)
+        expected = exercise(api.py, api.py_root, api.py_port, archive)
+        actual = exercise(api.rs, api.rs_root, api.rs_port, archive)
         assert expected == actual, (expected, actual)
     finally:
-        api.py_ctx.stop_all_native_plugins()
+        api.py("/api/plugins/native-policy", {"allowNativePlugins": False})
     if shutil.which("node"):
         exercise_node(api)
 

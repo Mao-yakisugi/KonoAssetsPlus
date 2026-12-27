@@ -220,7 +220,23 @@ impl Staged<'_> {
         Ok(name)
     }
 
-    fn thumbnail_with_fallback(&mut self, bid: i64, url: &str) -> Result<Option<String>> {
+    fn registration_thumbnail(
+        &mut self,
+        id: Option<i64>,
+        item: &Value,
+        prefetched: Option<&ThumbCache>,
+    ) -> Result<Option<String>> {
+        let Some(bid) = id else {
+            return Ok(None);
+        };
+        if let Some(thumbs) = prefetched {
+            return thumbs
+                .get(&bid)
+                .and_then(Option::as_ref)
+                .map(|(ext, bytes)| self.save_image_bytes(ext, bytes))
+                .transpose();
+        }
+        let url = string(&item["thumbnail_url"]).trim();
         let Some((ext, bytes)) = fetch_thumbnail_with_fallback(bid, url) else {
             return Ok(None);
         };
@@ -297,17 +313,7 @@ pub(super) fn booth_items_unlocked(
     )
 }
 
-pub(super) fn booth_items_unlocked_with<F>(
-    app: &crate::App,
-    opts: &Value,
-    ids: &[i64],
-    captured: &[Value],
-    allow_if_running: bool,
-    mut thumb_fetcher: F,
-) -> Result<Value>
-where
-    F: FnMut(i64, &str) -> Option<(&'static str, Vec<u8>)>,
-{
+fn registration_kind(opts: &Value) -> Result<&str> {
     let kind = if flag(opts, "assetType", false) {
         string(&opts["assetType"])
     } else {
@@ -319,6 +325,28 @@ where
             .any(|(name, _)| *name == kind),
         "Unknown assetType: {kind}"
     );
+    Ok(kind)
+}
+
+fn existing_booth_ids(assets: &[Value]) -> HashSet<i64> {
+    assets
+        .iter()
+        .filter_map(|a| a["description"]["boothItemId"].as_i64())
+        .collect()
+}
+
+pub(super) fn booth_items_unlocked_with<F>(
+    app: &crate::App,
+    opts: &Value,
+    ids: &[i64],
+    captured: &[Value],
+    allow_if_running: bool,
+    mut thumb_fetcher: F,
+) -> Result<Value>
+where
+    F: FnMut(i64, &str) -> Option<(&'static str, Vec<u8>)>,
+{
+    registration_kind(opts)?;
     let skip_existing = flag(opts, "skipExisting", true);
     let (expected_library_id, thumb_targets): (Option<String>, Vec<(i64, String)>) = {
         let ctx = app
@@ -326,10 +354,7 @@ where
             .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
         ctx.check_import_with(allow_if_running)?;
         let by_id = load_booth_items_by_id(&ctx, captured)?;
-        let mut existing_ids: HashSet<i64> = store::list_all_assets(&ctx.library_root)?
-            .iter()
-            .filter_map(|a| a["description"]["boothItemId"].as_i64())
-            .collect();
+        let mut existing_ids = existing_booth_ids(&store::list_all_assets(&ctx.library_root)?);
         let mut queued = HashSet::new();
         let mut targets = Vec::new();
         for id in ids {
@@ -379,17 +404,7 @@ pub(super) fn vtyle_unlocked_with<F>(
 where
     F: FnMut(&str) -> Result<Value>,
 {
-    let kind = if flag(body, "assetType", false) {
-        string(&body["assetType"])
-    } else {
-        "AvatarWearable"
-    };
-    ensure!(
-        store::ASSET_TYPE_FILES
-            .iter()
-            .any(|(name, _)| *name == kind),
-        "Unknown assetType: {kind}"
-    );
+    registration_kind(body)?;
     let (expected_library_id, allow_if_running) = {
         let ctx = app
             .lock()
@@ -472,51 +487,200 @@ fn memo(item: &Value, url: &str, vtyle: bool) -> String {
     lines.join("\n")
 }
 
-fn register_with_thumbs<'a>(
-    ctx: &Context,
-    opts: &Value,
-    items: impl IntoIterator<Item = &'a Value>,
-    prefetched_thumbs: Option<&ThumbCache>,
-    vtyle: bool,
-    allow_if_running: bool,
-) -> Result<Value> {
-    let kind = if flag(opts, "assetType", false) {
-        string(&opts["assetType"])
-    } else {
-        "AvatarWearable"
-    };
-    ensure!(
-        store::ASSET_TYPE_FILES
-            .iter()
-            .any(|(name, _)| *name == kind),
-        "Unknown assetType: {kind}"
-    );
-    let root = &ctx.library_root;
-    let plugin = config::plugin(&ctx.config);
-    let rules = assets::load_rules(&plugin)?;
-    let groups = assets::load_groups(&plugin)?;
-    let all = store::list_all_assets(root)?;
-    let known: Vec<_> = all
-        .iter()
-        .filter(|a| a["assetType"] == "Avatar")
-        .map(|a| string(&a["description"]["name"]).trim())
-        .collect();
-    let mut existing_ids: HashSet<_> = all
-        .iter()
-        .filter_map(|a| a["description"]["boothItemId"].as_i64())
-        .collect();
-    let mut existing_urls = HashSet::new();
-    if vtyle {
-        let extra = assets::list_extras(ctx.conn()?)?;
-        for a in &all {
-            existing_urls.insert(
-                string(&extra[string(&a["id"])]["booth_shop_url"])
-                    .trim_end_matches('/')
-                    .to_owned(),
-            );
+struct Product<'a> {
+    item: &'a Value,
+    id: Option<i64>,
+    url: String,
+    fallback: String,
+    creator_default: &'static str,
+    hint: &'a str,
+    raw_tags: Value,
+}
+
+impl Product<'_> {
+    fn entry(
+        &self,
+        record: &Value,
+        category: &str,
+        auto: &Value,
+        expand: bool,
+        adult: bool,
+    ) -> Value {
+        let item = self.item;
+        let (source, avatars) = if self.id.is_some() {
+            ("booth", json!(record::avatars(auto, expand)))
+        } else {
+            ("vtyle", json!(values(&auto["effectiveAvatars"])))
+        };
+        let mut entry = json!({
+            "id": record["id"],
+            "url": self.url,
+            "name": record["description"]["name"],
+            "category": category,
+            "genreChain": values(&auto["genreChain"]),
+            "detectedAvatars": avatars,
+            "meta": record::meta(&item["meta"], source, &item["price"])
+        });
+        if let Some(id) = self.id {
+            entry["boothItemId"] = json!(id);
+            entry["isAdult"] = json!(adult);
+            entry["license"] = resolve_booth_license(item, string(&item["description"]));
         }
+        entry
     }
-    let expand = vtyle || flag(opts, "expandSharedBodies", true);
+}
+
+#[derive(Default)]
+struct RegistrationBatch {
+    existing_ids: HashSet<i64>,
+    existing_urls: HashSet<String>,
+    added: Vec<Value>,
+    skipped: Vec<Value>,
+    registered: Vec<i64>,
+    restricted: HashSet<String>,
+}
+
+impl RegistrationBatch {
+    fn new(ctx: &Context, all: &[Value], vtyle: bool) -> Result<Self> {
+        let existing_ids = existing_booth_ids(all);
+        let mut existing_urls = HashSet::new();
+        if vtyle {
+            let extra = assets::list_extras(ctx.conn()?)?;
+            for a in all {
+                existing_urls.insert(
+                    string(&extra[string(&a["id"])]["booth_shop_url"])
+                        .trim_end_matches('/')
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(Self {
+            existing_ids,
+            existing_urls,
+            ..Self::default()
+        })
+    }
+
+    fn select<'a>(
+        &mut self,
+        item: &'a Value,
+        opts: &Value,
+        vtyle: bool,
+    ) -> Result<Option<Product<'a>>> {
+        if vtyle {
+            let url = vtyle_url(item);
+            if !url.is_empty() && !self.existing_urls.insert(url.clone()) {
+                self.skipped.push(json!(url));
+                return Ok(None);
+            }
+            return Ok(Some(Product {
+                item,
+                id: None,
+                url,
+                fallback: format!("VTYLE Product {}", field(item, "productId")),
+                creator_default: "VTYLE Shop",
+                hint: string(&item["categoryHint"]),
+                raw_tags: item["tags"].clone(),
+            }));
+        }
+        let Some(bid) = item["booth_item_id"].as_i64() else {
+            anyhow::bail!("Missing booth_item_id for BOOTH registration item");
+        };
+        let skip = !self.existing_ids.insert(bid) && flag(opts, "skipExisting", true);
+        if !skip || item["status"] == "pending" {
+            self.registered.push(bid);
+        }
+        if skip {
+            self.skipped.push(json!(bid));
+            return Ok(None);
+        }
+        Ok(Some(Product {
+            item,
+            id: Some(bid),
+            url: normalize_url(string(&item["url"]), Some(bid)),
+            fallback: format!("BOOTH Item {bid}"),
+            creator_default: "Unknown",
+            hint: string(&item["category_hint"]),
+            raw_tags: serde_json::from_str(string(&item["booth_tags"]))
+                .unwrap_or_else(|_| json!([])),
+        }))
+    }
+
+    fn commit(
+        self,
+        files: &mut Staged<'_>,
+        kind: &str,
+        raw: &store::Snapshot,
+        vtyle: bool,
+    ) -> Result<Value> {
+        let Self {
+            added,
+            skipped,
+            registered,
+            restricted,
+            ..
+        } = self;
+        let ctx = files.ctx;
+        let allow_if_running = files.allow_if_running;
+        ctx.check_import_with(allow_if_running)?;
+        let tx = ctx.conn()?.unchecked_transaction()?;
+        for bid in registered {
+            tx.execute(
+                "UPDATE booth_crawl_list SET status='registered' WHERE booth_item_id=?",
+                [bid],
+            )?;
+        }
+        for entry in &added {
+            let aid = string(&entry["id"]);
+            files.create_folder(aid)?;
+            let adult = restricted.contains(aid);
+            assets::upsert_extra(
+                &tx,
+                aid,
+                &json!({"booth_shop_url":entry["url"],"meta":entry["meta"],"is_adult":adult}),
+            )?;
+            if entry["license"].is_object() {
+                assets::upsert_license(&tx, aid, &entry["license"])?;
+            }
+            if adult {
+                mark_adult(&tx, aid)?;
+            }
+        }
+        let backup = if !added.is_empty() {
+            ctx.save_raw(
+                kind,
+                raw,
+                if vtyle {
+                    "vtyle_register"
+                } else {
+                    "booth_bulk_register"
+                },
+                allow_if_running,
+                true,
+            )?
+        } else {
+            Value::Null
+        };
+        if let Err(e) = tx.commit() {
+            if !added.is_empty() {
+                files.committed = true;
+                ctx.rollback_raw(kind, raw, allow_if_running)?;
+                files.committed = false;
+            }
+            return Err(e.into());
+        }
+        files.committed = true;
+        let mut result = json!({"registeredCount":added.len(),"skippedExistingCount":skipped.len(),"added":added,"backup":backup});
+        result[if vtyle {
+            "skippedUrls"
+        } else {
+            "skippedBoothItemIds"
+        }] = json!(skipped);
+        Ok(result)
+    }
+}
+
+fn default_tags(opts: &Value, vtyle: bool) -> Vec<String> {
     let mut defaults = vec![];
     if vtyle {
         defaults.push("shop:VTYLE".to_owned());
@@ -527,6 +691,40 @@ fn register_with_thumbs<'a>(
             .filter_map(Value::as_str)
             .map(str::to_owned),
     );
+    defaults
+}
+
+fn item_text<'a>(item: &'a Value, key: &str, fallback: &'a str) -> &'a str {
+    if flag(item, key, false) {
+        string(&item[key])
+    } else {
+        fallback
+    }
+    .trim()
+}
+
+fn register_with_thumbs<'a>(
+    ctx: &Context,
+    opts: &Value,
+    items: impl IntoIterator<Item = &'a Value>,
+    prefetched_thumbs: Option<&ThumbCache>,
+    vtyle: bool,
+    allow_if_running: bool,
+) -> Result<Value> {
+    let kind = registration_kind(opts)?;
+    let root = &ctx.library_root;
+    let plugin = config::plugin(&ctx.config);
+    let rules = assets::load_rules(&plugin)?;
+    let groups = assets::load_groups(&plugin)?;
+    let all = store::list_all_assets(root)?;
+    let known: Vec<_> = all
+        .iter()
+        .filter(|a| a["assetType"] == "Avatar")
+        .map(|a| string(&a["description"]["name"]).trim())
+        .collect();
+    let mut batch = RegistrationBatch::new(ctx, &all, vtyle)?;
+    let expand = vtyle || flag(opts, "expandSharedBodies", true);
+    let defaults = default_tags(opts, vtyle);
     let mut raw = store::load_raw(root, kind)?;
     let now = chrono::Utc::now().timestamp_millis();
     let mut files = Staged {
@@ -536,65 +734,18 @@ fn register_with_thumbs<'a>(
         images: vec![],
         committed: false,
     };
-    let mut added = vec![];
-    let mut skipped = vec![];
-    let mut registered = vec![];
-    let mut restricted = HashSet::new();
     let filter = Filter::new(&Value::Null);
     let custom = Filter::new(&ctx.config);
     for item in items {
-        let id = item["booth_item_id"].as_i64().filter(|_| !vtyle);
-        let (url, fallback, creator_default, hint, raw_tags) = if vtyle {
-            let url = vtyle_url(item);
-            if !url.is_empty() && !existing_urls.insert(url.clone()) {
-                skipped.push(json!(url));
-                continue;
-            }
-            (
-                url,
-                format!("VTYLE Product {}", field(item, "productId")),
-                "VTYLE Shop",
-                string(&item["categoryHint"]),
-                item["tags"].clone(),
-            )
-        } else {
-            let Some(bid) = id else {
-                anyhow::bail!("Missing booth_item_id for BOOTH registration item");
-            };
-            if !existing_ids.insert(bid) && flag(opts, "skipExisting", true) {
-                skipped.push(json!(bid));
-                if item["status"] == "pending" {
-                    registered.push(bid)
-                }
-                continue;
-            }
-            registered.push(bid);
-            let tags =
-                serde_json::from_str(string(&item["booth_tags"])).unwrap_or_else(|_| json!([]));
-            (
-                normalize_url(string(&item["url"]), id),
-                format!("BOOTH Item {bid}"),
-                "Unknown",
-                string(&item["category_hint"]),
-                tags,
-            )
+        let Some(product) = batch.select(item, opts, vtyle)? else {
+            continue;
         };
-        let name = if flag(item, "title", false) {
-            string(&item["title"])
-        } else {
-            &fallback
-        }
-        .trim();
-        let creator = if flag(item, "creator", false) {
-            string(&item["creator"])
-        } else {
-            creator_default
-        }
-        .trim();
+        let name = item_text(item, "title", &product.fallback);
+        let creator = item_text(item, "creator", product.creator_default);
         let desc = string(&item["description"]);
         let auto = if vtyle || flag(opts, "autoCategorize", true) {
-            let pseudo = json!({"id":"","assetType":kind,"category":hint,"description":{
-                "name":name,"creator":creator,"tags":raw_tags,"memo":if vtyle&&!desc.is_empty(){desc}else{url.as_str()}
+            let pseudo = json!({"id":"","assetType":kind,"category":product.hint,"description":{
+                "name":name,"creator":creator,"tags":product.raw_tags,"memo":if vtyle&&!desc.is_empty(){desc}else{product.url.as_str()}
             }});
             assets::suggest_import(&pseudo, &rules, &known, &groups)
         } else {
@@ -603,7 +754,7 @@ fn register_with_thumbs<'a>(
         let category = [
             string(&opts["defaultCategory"]),
             string(&auto["suggestedCategory"]),
-            if vtyle { "" } else { hint },
+            if vtyle { "" } else { product.hint },
         ]
         .into_iter()
         .find(|v| !v.is_empty())
@@ -611,22 +762,13 @@ fn register_with_thumbs<'a>(
         .trim();
         let mut tags = defaults.clone();
         if !vtyle {
-            tags.extend(clean(&raw_tags))
+            tags.extend(clean(&product.raw_tags))
         }
-        let image = if vtyle {
-            None
-        } else if let Some(thumbs) = prefetched_thumbs {
-            match id.and_then(|bid| thumbs.get(&bid)).and_then(Option::as_ref) {
-                Some((ext, bytes)) => Some(files.save_image_bytes(ext, bytes)?),
-                None => None,
-            }
-        } else {
-            files.thumbnail_with_fallback(id.unwrap_or(0), string(&item["thumbnail_url"]).trim())?
-        };
+        let image = files.registration_thumbnail(product.id, item, prefetched_thumbs)?;
         let record = record(
             kind,
-            json!({"name":name,"creator":creator,"tags":tags,"memo":memo(item,&url,vtyle),
-            "createdAt":now,"imageFilename":image,"boothItemId":id}),
+            json!({"name":name,"creator":creator,"tags":tags,"memo":memo(item,&product.url,vtyle),
+            "createdAt":now,"imageFilename":image,"boothItemId":product.id}),
             category,
             &auto,
             expand,
@@ -638,80 +780,17 @@ fn register_with_thumbs<'a>(
             || filter.sensitive(&check_text)
             || custom.sensitive(&check_text);
         if adult {
-            restricted.insert(aid.to_owned());
+            batch.restricted.insert(aid.to_owned());
         }
-        let mut entry = json!({"id":aid,"url":url,"name":name,"category":category,
-            "genreChain":values(&auto["genreChain"]),"detectedAvatars":record::avatars(&auto,expand),
-            "meta":record::meta(&item["meta"],if vtyle{"vtyle"}else{"booth"},&item["price"])});
-        if vtyle {
-            entry["detectedAvatars"] = json!(values(&auto["effectiveAvatars"]));
-        } else {
-            entry["boothItemId"] = json!(id);
-            entry["isAdult"] = json!(adult);
-            entry["license"] = resolve_booth_license(item, desc);
-        }
+        let entry = product.entry(&record, category, &auto, expand, adult);
         raw.data["data"]
             .as_array_mut()
             .ok_or_else(|| anyhow::anyhow!("Asset metadata data field is not an array"))?
             .push(record);
-        added.push(entry);
+        batch.added.push(entry);
     }
 
-    ctx.check_import_with(allow_if_running)?;
-    let tx = ctx.conn()?.unchecked_transaction()?;
-    for bid in registered {
-        tx.execute(
-            "UPDATE booth_crawl_list SET status='registered' WHERE booth_item_id=?",
-            [bid],
-        )?;
-    }
-    for entry in &added {
-        let aid = string(&entry["id"]);
-        files.create_folder(aid)?;
-        let adult = restricted.contains(aid);
-        assets::upsert_extra(
-            &tx,
-            aid,
-            &json!({"booth_shop_url":entry["url"],"meta":entry["meta"],"is_adult":adult}),
-        )?;
-        if entry["license"].is_object() {
-            assets::upsert_license(&tx, aid, &entry["license"])?;
-        }
-        if adult {
-            mark_adult(&tx, aid)?;
-        }
-    }
-    let backup = if !added.is_empty() {
-        ctx.save_raw(
-            kind,
-            &raw,
-            if vtyle {
-                "vtyle_register"
-            } else {
-                "booth_bulk_register"
-            },
-            allow_if_running,
-            true,
-        )?
-    } else {
-        Value::Null
-    };
-    if let Err(e) = tx.commit() {
-        if !added.is_empty() {
-            files.committed = true;
-            ctx.rollback_raw(kind, &raw, allow_if_running)?;
-            files.committed = false;
-        }
-        return Err(e.into());
-    }
-    files.committed = true;
-    let mut result = json!({"registeredCount":added.len(),"skippedExistingCount":skipped.len(),"added":added,"backup":backup});
-    result[if vtyle {
-        "skippedUrls"
-    } else {
-        "skippedBoothItemIds"
-    }] = json!(skipped);
-    Ok(result)
+    batch.commit(&mut files, kind, &raw, vtyle)
 }
 
 fn resolve_booth_license(item: &Value, desc: &str) -> Value {
@@ -1229,20 +1308,107 @@ mod tests {
         );
     }
 
-    #[test]
-    fn backfill_thumbnails_fills_missing_and_skips_existing() -> Result<()> {
-        struct TestRootGuard(Option<std::ffi::OsString>);
-        impl Drop for TestRootGuard {
-            fn drop(&mut self) {
-                unsafe {
-                    match &self.0 {
-                        Some(prev) => std::env::set_var("KONOASSET_TEST_ROOT", prev),
-                        None => std::env::remove_var("KONOASSET_TEST_ROOT"),
-                    }
+    struct TestRootGuard(Option<std::ffi::OsString>);
+    impl Drop for TestRootGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("KONOASSET_TEST_ROOT", prev),
+                    None => std::env::remove_var("KONOASSET_TEST_ROOT"),
                 }
             }
         }
+    }
 
+    #[test]
+    fn product_entry_keeps_vtyle_avatar_order_and_deduplicates_booth() -> Result<()> {
+        let mut batch = RegistrationBatch::default();
+        let item = json!({"productId":"77", "booth_item_id":17});
+        let record = json!({"id":"asset", "description":{"name":"Sample"}});
+        let auto = json!({"effectiveAvatars":["B","A","B"], "detectedAvatars":["C"]});
+        let vtyle = batch.select(&item, &Value::Null, true)?.unwrap();
+        let booth = batch.select(&item, &Value::Null, false)?.unwrap();
+        let entry = |p: &Product, expand| p.entry(&record, "", &auto, expand, false);
+        assert_eq!(
+            entry(&vtyle, true)["detectedAvatars"],
+            json!(["B", "A", "B"])
+        );
+        assert_eq!(entry(&booth, true)["detectedAvatars"], json!(["A", "B"]));
+        assert_eq!(entry(&booth, false)["detectedAvatars"], json!(["C"]));
+        Ok(())
+    }
+
+    #[test]
+    fn registration_skips_duplicates_and_marks_only_pending_duplicates() -> Result<()> {
+        let _lock = crate::config::TEST_ROOT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir()?;
+        let _guard = TestRootGuard(std::env::var_os("KONOASSET_TEST_ROOT"));
+        unsafe {
+            std::env::set_var("KONOASSET_TEST_ROOT", dir.path());
+        }
+        let lib = dir.path().join("test_konoasset_data");
+        let plugin = dir.path().join("plugin_data_test");
+        fs::create_dir_all(lib.join("metadata"))?;
+        fs::create_dir_all(&plugin)?;
+        let cfg = dir.path().join("config.json");
+        fs::write(
+            &cfg,
+            serde_json::to_vec(&json!({
+                "konoasset_data_dir":lib, "plugin_data_dir":plugin, "port":18322,
+                "watch_dirs":[], "unity_projects":[], "allow_write_while_running":true
+            }))?,
+        )?;
+        let ctx = Context::open(cfg)?;
+        let items = [
+            json!({"booth_item_id":17,"status":"pending"}),
+            json!({"booth_item_id":18,"status":"queued"}),
+        ];
+        let cache = ThumbCache::new();
+        let register = || register_with_thumbs(&ctx, &json!({}), &items, Some(&cache), false, true);
+        let first = register()?;
+        assert_eq!(first["registeredCount"], 2);
+        assert_eq!(first["added"][0]["name"], "BOOTH Item 17");
+        ctx.conn()?.execute(
+            "INSERT INTO booth_crawl_list(booth_item_id,url,status,added_at) VALUES(17,'','pending',''),(18,'','queued','')",
+            [],
+        )?;
+        assert_eq!(
+            register()?,
+            json!({
+                "registeredCount":0,"skippedExistingCount":2,"added":[],"backup":null,
+                "skippedBoothItemIds":[17,18]
+            })
+        );
+        let status = |id: i64| {
+            ctx.conn()?
+                .query_row(
+                    "SELECT status FROM booth_crawl_list WHERE booth_item_id=?",
+                    [id],
+                    |r| r.get::<_, String>(0),
+                )
+                .map_err(anyhow::Error::from)
+        };
+        assert_eq!(status(17)?, "registered");
+        assert_eq!(status(18)?, "queued");
+
+        let vtyle = [
+            json!({"productId":"77"}),
+            json!({"url":"https://shop.vtyle.com/products/77/?v=1"}),
+        ];
+        let result = register_with_thumbs(&ctx, &json!({}), &vtyle, None, true, true)?;
+        assert_eq!(result["registeredCount"], 1);
+        assert_eq!(result["added"][0]["name"], "VTYLE Product 77");
+        assert_eq!(
+            result["skippedUrls"],
+            json!(["https://shop.vtyle.com/products/77"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_thumbnails_fills_missing_and_skips_existing() -> Result<()> {
         let _lock = crate::config::TEST_ROOT_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -1396,19 +1562,6 @@ mod tests {
     #[test]
     fn unlocked_external_io_releases_context_mutex_for_lightweight_apis() -> Result<()> {
         use std::sync::{Arc, Barrier, Mutex};
-
-        struct TestRootGuard(Option<std::ffi::OsString>);
-        impl Drop for TestRootGuard {
-            fn drop(&mut self) {
-                unsafe {
-                    if let Some(prev) = self.0.take() {
-                        std::env::set_var("KONOASSET_TEST_ROOT", prev);
-                    } else {
-                        std::env::remove_var("KONOASSET_TEST_ROOT");
-                    }
-                }
-            }
-        }
 
         let _lock = crate::config::TEST_ROOT_LOCK
             .lock()

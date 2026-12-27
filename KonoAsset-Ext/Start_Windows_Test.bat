@@ -32,8 +32,6 @@ set "KONOASSET_EXT_DATA_DIR=%TEST_PLUGIN_DIR%"
 set "BRIDGE_EXE="
 if exist "%~dp0KonoAsset-Bridge.exe" (
     set "BRIDGE_EXE=%~dp0KonoAsset-Bridge.exe"
-) else if exist "%~dp0rust-bridge\KonoAsset-Bridge.exe" (
-    set "BRIDGE_EXE=%~dp0rust-bridge\KonoAsset-Bridge.exe"
 )
 
 if defined BRIDGE_EXE goto RUN_RUST

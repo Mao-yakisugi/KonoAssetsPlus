@@ -6,6 +6,11 @@ use crate::store;
 use anyhow::ensure;
 use std::collections::{HashMap, HashSet};
 
+// 既存の編集 API は、取り込みと異なりリクエスト側にも明示的な許可が必要。
+fn allow_running_edit(ctx: &Context, body: &Value) -> bool {
+    body["allowIfRunning"] == true && crate::resolve_allow_if_running(&ctx.config, body)
+}
+
 fn update(
     ctx: &Context,
     reason: &str,
@@ -191,7 +196,7 @@ pub(super) fn bulk(ctx: &Context, body: &Value, apply: bool) -> Result<Value> {
     let backup = update(
         ctx,
         reason,
-        flag(body, "allowIfRunning", false),
+        allow_running_edit(ctx, body),
         dry,
         |kind, item| {
             let id = string(&item["id"]);
@@ -219,37 +224,48 @@ pub(super) fn licenses(ctx: &Context, body: &Value) -> Result<Value> {
     let (license, tags) = validate_license(&body["license"])?;
     let mut items = vec![];
     let mut ids = HashSet::new();
-    for id in values(&body["assetIds"]).iter().filter_map(Value::as_str) {
-        items.push(upsert_license(ctx.conn()?, id, &license)?);
+    let mut asset_ids = values(&body["assetIds"])
+        .iter()
+        .filter_map(Value::as_str)
+        .peekable();
+    let allow = allow_running_edit(ctx, body);
+    // タグ同期が拒否された場合にライセンスだけが SQLite に残らないようにする。
+    let sync_tx = if asset_ids.peek().is_some() && flag(body, "syncToKonoAssetTags", false) {
+        ctx.check_write(allow)?;
+        Some(ctx.conn()?.unchecked_transaction()?)
+    } else {
+        None
+    };
+    for id in asset_ids {
+        let db = match &sync_tx {
+            Some(tx) => &**tx,
+            None => ctx.conn()?,
+        };
+        items.push(upsert_license(db, id, &license)?);
         ids.insert(id);
     }
     let mut synced = 0;
     let mut backup = Value::Null;
-    if !ids.is_empty() && flag(body, "syncToKonoAssetTags", false) {
-        backup = update(
-            ctx,
-            "license_tag_sync",
-            flag(body, "allowIfRunning", false),
-            false,
-            |_, item| {
-                if !ids.contains(string(&item["id"])) {
-                    return false;
-                }
-                let old = values(&item["description"]["tags"]);
-                let mut merged: Vec<_> = old
-                    .iter()
-                    .filter(|t| !string(t).starts_with("lic:"))
-                    .cloned()
-                    .collect();
-                merged.extend(tags.iter().cloned().map(Value::String));
-                if old == merged {
-                    return false;
-                }
-                item["description"]["tags"] = Value::Array(merged);
-                synced += 1;
-                true
-            },
-        )?;
+    if let Some(tx) = sync_tx {
+        backup = update(ctx, "license_tag_sync", allow, false, |_, item| {
+            if !ids.contains(string(&item["id"])) {
+                return false;
+            }
+            let old = values(&item["description"]["tags"]);
+            let mut merged: Vec<_> = old
+                .iter()
+                .filter(|t| !string(t).starts_with("lic:"))
+                .cloned()
+                .collect();
+            merged.extend(tags.iter().cloned().map(Value::String));
+            if old == merged {
+                return false;
+            }
+            item["description"]["tags"] = Value::Array(merged);
+            synced += 1;
+            true
+        })?;
+        tx.commit()?;
     }
     Ok(json!({"savedCount":items.len(),"syncedTagCount":synced,"backup":backup,"items":items}))
 }

@@ -1,4 +1,4 @@
-"""一時フォルダー内だけで Python 版と Rust 実行ファイルを照合する。"""
+"""一時フォルダー内だけで純 Rust バイナリ KonoAsset-Bridge.exe を検証する。"""
 import json
 import os
 import re
@@ -16,25 +16,18 @@ from queue import Queue
 from tempfile import TemporaryDirectory
 
 EXT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(EXT))
-from backend.config import PluginConfig
-from backend.hash_index import SidecarDB
-from backend.server import create_server
+from paired import write_config
 
 EXE, CASE = sys.argv[1:3]
-MOCK_STOPPED = sys.argv[3:] == ["--mock-stopped"]
-if MOCK_STOPPED:
-    from backend import konoasset_store, server
-    konoasset_store.is_konoasset_running = server.is_konoasset_running = lambda: False
+MOCK_MODE = sys.argv[3:]
+os.environ.pop("KAP_MOCK_RUNNING", None)
+os.environ.pop("KAP_MOCK_STOPPED", None)
+if MOCK_MODE == ["--mock-stopped"]:
     os.environ["KAP_MOCK_STOPPED"] = "1"
+elif MOCK_MODE == ["--mock-running"]:
+    os.environ["KAP_MOCK_RUNNING"] = "1"
 else:
-    os.environ.pop("KAP_MOCK_STOPPED", None)
-    if CASE in {"assets", "storage", "booth", "downloads"}:
-        # 並列実行中の tasklist の一時的な失敗で同一試験内の前提が変動しないようにする。
-        # 起動を確認した場合だけ稼働状態を固定。停止・判定不能時は実装の再検査を維持する。
-        from backend import konoasset_store
-        if konoasset_store.is_konoasset_running() is True:
-            konoasset_store.is_konoasset_running = lambda: True
+    assert not MOCK_MODE, MOCK_MODE
 CLIENT = {"Origin": "http://tauri.localhost"}
 AUTH = {"X-KonoAsset-Token": "fixture"}
 HEADERS = {
@@ -90,16 +83,19 @@ def command(path):
 
 
 @contextmanager
-def running(path, env=None, watch=False):
+def running(path, env=None, watch=False, approval_secret=None):
     args = command(path)
     if watch:
         args.remove("--no-watch")
-    if MOCK_STOPPED:
+    if MOCK_MODE:
         env = dict(os.environ if env is None else env, KAP_TEST_CONFIG=str(path),
                    KAP_TEST_WATCH="1" if watch else "0")
         args = [EXE, "--exact", "stopped_tests::serve", "--nocapture", "--quiet"]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as proc:
         try:
+            if approval_secret and not MOCK_MODE:
+                proc.stdin.write(f"KAP_APPROVAL_SECRET={approval_secret}\n".encode("utf-8"))
+                proc.stdin.flush()
             lines = Queue()
             def startup():
                 for line in proc.stdout:
@@ -129,88 +125,72 @@ def http(root, path):
         {"description": {"tags": []}}
     ]}).encode()
     (meta / "avatars.json").write_bytes(original)
-    server, ctx = create_server(path, EXT / "extension", port=0)
-    initial = path.read_bytes()
-    with ctx.db._connect() as db:
-        db.executescript("""
-            INSERT INTO asset_licenses (asset_id, updated_at) VALUES ('existing', 't');
-            INSERT INTO booth_crawl_list (booth_item_id, url, added_at, status, list_type)
-                VALUES (1, 'fixture', 't', 'pending', 'purchased');
-            INSERT INTO watch_queue(file_path,file_name,sha256,file_size,status,detected_at)
-                VALUES ('p','p','a',1,'duplicate','t'),('q','q','b',2,'pending','t');
-            INSERT INTO booth_update_checks(booth_item_id,signature,last_checked_at,has_update)
-                VALUES (1,'s','t',1);
-            INSERT INTO outfits(id,name,updated_at) VALUES ('o','name','t');
-        """)
-    backup = ctx.config.backups_path / "one"
-    backup.mkdir(parents=True)
-    (backup / "manifest.json").write_text(json.dumps({"id": "one", "libraryId": ctx.library_id}))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    with running(path) as init_port:
+        init_cfg = request(init_port, "/api/config", AUTH)[2]
+        library_id = init_cfg["libraryId"]
+    lib_dir = path.parent / "libraries" / library_id
+    db_path = lib_dir / "sidecar.sqlite3"
+    conn = sqlite3.connect(db_path)
     try:
-        cases = [
-            ("/api/health",), ("/api/health", {"Host": "invalid.test"}),
-            ("/api/health", {"Origin": "https://invalid.test"}),
-            ("/api/config", CLIENT, "OPTIONS"),
-            ("/api/config", {"Origin": "null"}, "OPTIONS"),
-            ("/api/config", {}), ("/api/config", AUTH | CLIENT),
-            ("/api/config?view=connection", AUTH),
-            ("/api/stats", {"X-KonoAsset-Token": "wrong"}),
-            ("/api/stats", AUTH), ("/api/config", {}, {}),
-            ("/api/config", AUTH, {"libraryId": "stale"}),
-            ("/api/config", AUTH | {"X-KonoAsset-Library-Id": "stale"}),
-            ("/api/config", AUTH, {"ui_lang": "fr"}),
-            ("/api/config", AUTH, {"ui_lang": ""}),
-            ("/api/config", AUTH, {"ui_lang": "zh_Hant", "api_token": "ignored"}),
-            ("/api/config", AUTH, {"ui_theme": "dark", "max_backups": 6}),
-            ("/api/config", AUTH),
-        ]
-        cases += [(p, CLIENT) for p in [
-            "/dashboard.js", "/dashboard-health.js",
-            "/dashboard-storage.js", "/plugin-frame", "/i18n.js", "/locales/xx.json",
-            "/locales/../ja.json", *["/locales/" + f.name for f in (EXT / "extension/locales").glob("*.json")]
-        ]]
-        expected = [request(server.server_port, *case) for case in cases]
-        saved = json.loads(path.read_bytes())
-        # 反映前に戻し、Python が生成した DB と台帳をそのまま Rust に渡す。
-        path.write_bytes(initial)
-        with running(path) as port:
-            assert request(port, "/api/config", AUTH | {"Origin": "chrome-extension://fixture"})[0] == 403
-            for headers in (CLIENT, {}, {"Origin": "http://localhost:1420"}, {"Origin": "chrome-extension://fixture"}):
-                assert request(port, "/api/session", headers)[0] == 403
-            for page in ("/", "/dashboard.html"):
-                status, headers, body = request(port, page, CLIENT)
-                assert status == 200 and b"fixture" not in body
-                assert "frame-ancestors 'self'" in headers["content-security-policy"]
-            for case, reference in zip(cases, expected):
-                actual = request(port, *case)
-                # M-12: トークン欠落・不一致のみ Rust 側は 401 を返す（Origin/Host 拒否は 403）。
-                if (
-                    actual[0] == 401
-                    and reference[0] == 403
-                    and actual[2] == {"error": "Invalid or missing X-KonoAsset-Token"}
-                    and reference[2] == {"error": "Invalid or missing X-KonoAsset-Token"}
-                ):
-                    assert actual[1] == reference[1], (case, actual[1], reference[1])
-                elif (
-                    case[0] == "/locales/../ja.json"
-                    and actual[0] == 400
-                    and reference[0] == 400
-                    and actual[2] == {"error": "Invalid request path"}
-                    and reference[2] == {"error": "Invalid locale path"}
-                ):
-                    # Rust 側は全ルート共通のパストラバーサル検証で前段拒否するため 400 文言のみ異なる。
-                    assert actual[1] == reference[1], (case, actual[1], reference[1])
-                else:
-                    assert actual[:2] == reference[:2], (case, actual[:2], reference[:2])
-                    assert actual[2] == reference[2], (case, str(actual[2])[:450], str(reference[2])[:450])
-        assert json.loads(path.read_bytes()) == saved
-        assert (meta / "avatars.json").read_bytes() == original
-        assert "existing" in ctx.db.list_licenses()
+        with conn:
+            conn.executescript("""
+                INSERT INTO asset_licenses (asset_id, updated_at) VALUES ('existing', 't');
+                INSERT INTO booth_crawl_list (booth_item_id, url, added_at, status, list_type)
+                    VALUES (1, 'fixture', 't', 'pending', 'purchased');
+                INSERT INTO watch_queue(file_path,file_name,sha256,file_size,status,detected_at)
+                    VALUES ('p','p','a',1,'duplicate','t'),('q','q','b',2,'pending','t');
+                INSERT INTO booth_update_checks(booth_item_id,signature,last_checked_at,has_update)
+                    VALUES (1,'s','t',1);
+                INSERT INTO outfits(id,name,updated_at) VALUES ('o','name','t');
+            """)
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        conn.close()
+    backup = lib_dir / "backups" / "one"
+    backup.mkdir(parents=True, exist_ok=True)
+    (backup / "manifest.json").write_text(json.dumps({"id": "one", "libraryId": library_id}), encoding="utf-8")
+    with running(path) as port:
+        assert request(port, "/api/health")[0] == 200
+        assert request(port, "/api/health", {"Host": "invalid.test"})[0] == 403
+        assert request(port, "/api/health", {"Origin": "https://invalid.test"})[0] == 403
+        assert request(port, "/api/config", CLIENT, "OPTIONS")[0] == 204
+        assert request(port, "/api/config", {"Origin": "null"}, "OPTIONS")[0] == 403
+        assert request(port, "/api/config", {})[0] == 401
+        assert request(port, "/api/config", AUTH | CLIENT)[0] == 200
+        assert request(port, "/api/config?view=connection", AUTH)[0] == 200
+        assert request(port, "/api/stats", {"X-KonoAsset-Token": "wrong"})[0] == 401
+        stats_code, _, stats_body = request(port, "/api/stats", AUTH)
+        assert stats_code == 200 and stats_body["counts"]["assets"] == 2, stats_body
+        assert request(port, "/api/config", {}, {})[0] == 401
+        assert request(port, "/api/config", AUTH, {"libraryId": "stale"})[0] == 409
+        assert request(port, "/api/config", AUTH | {"X-KonoAsset-Library-Id": "stale"})[0] == 409
+        assert request(port, "/api/config", AUTH, {"ui_lang": "fr"})[0] == 400
+        assert request(port, "/api/config", AUTH, {"ui_lang": ""})[0] == 400
+        assert request(port, "/api/config", AUTH, {"ui_lang": "zh_Hant", "api_token": "ignored"})[0] == 200
+        assert request(port, "/api/config", AUTH, {"ui_theme": "dark", "max_backups": 6})[0] == 200
+        cfg_after = request(port, "/api/config", AUTH)[2]
+        assert cfg_after["ui_lang"] == "zh-TW" and cfg_after["ui_theme"] == "dark" and cfg_after["max_backups"] == 6, cfg_after
+        assert request(port, "/api/config", AUTH | {"Origin": "chrome-extension://fixture"})[0] == 403
+        for headers in (CLIENT, {}, {"Origin": "http://localhost:1420"}, {"Origin": "chrome-extension://fixture"}):
+            assert request(port, "/api/session", headers)[0] == 403
+        for page in ("/", "/dashboard.html"):
+            status, headers, body = request(port, page, CLIENT)
+            assert status == 200 and b"fixture" not in body
+            assert "frame-ancestors 'self'" in headers["content-security-policy"]
+        for static_path in ("/dashboard.js", "/dashboard-health.js", "/dashboard-storage.js", "/plugin-frame", "/i18n.js"):
+            assert request(port, static_path, CLIENT)[0] == 200, static_path
+        assert request(port, "/locales/xx.json", CLIENT)[0] == 404
+        assert request(port, "/locales/../ja.json", CLIENT)[0] == 400
+        for loc in (EXT / "extension/locales").glob("*.json"):
+            assert request(port, "/locales/" + loc.name, CLIENT)[0] == 200, loc.name
+    saved = json.loads(path.read_bytes())
+    assert saved["api_token"] == "fixture" and saved["ui_theme"] == "dark" and saved["max_backups"] == 6
+    assert (meta / "avatars.json").read_bytes() == original
+    conn = sqlite3.connect(db_path)
+    try:
+        rows = conn.execute("SELECT asset_id FROM asset_licenses WHERE asset_id = 'existing'").fetchall()
+        assert rows == [("existing",)], rows
+    finally:
+        conn.close()
 
 
 def managed(root, path):
@@ -245,9 +225,8 @@ def lifecycle(root, path):
         cfg = json.loads(path.read_bytes())
         assert cfg["require_auth_token"] is True and len(cfg["api_token"]) == 32
         if os.name == "nt":
-            # Python 版とも設定パス単位の Mutex を共有する。
-            with subprocess.Popen([sys.executable, "-B", "-m", "backend.server", *command(path)[1:]],
-                                  cwd=EXT, stdin=subprocess.PIPE) as other:
+            # 設定パス単位の Mutex により二重起動が即終了することを確認する。
+            with subprocess.Popen(command(path), stdin=subprocess.PIPE) as other:
                 try:
                     assert other.wait(timeout=5) == 0
                 finally:
@@ -268,25 +247,74 @@ def lifecycle(root, path):
             slow.sendall(("POST /api/config HTTP/1.1\r\nHost: localhost\r\nX-KonoAsset-Token: "
                           + cfg["api_token"] + "\r\nContent-Length: 42\r\n\r\n{").encode())
             assert request(port, "/api/health")[0] == 200
-    # 新規の Rust DB に Python 版の列・インデックスが揃っていることも確認する。
-    def schema(file):
-        conn = sqlite3.connect(file)
-        try:
-            return {(kind, name): conn.execute(
-                f"PRAGMA {'table_info' if kind == 'table' else 'index_info'}('{name}')"
-            ).fetchall() for kind, name in conn.execute(
-                "SELECT type, name FROM sqlite_master WHERE type IN ('table','index')"
-            )}
-        finally:
-            conn.close()
+    # 新規の Rust DB に必要なテーブル群が作成されていることを確認する。
+    db_files = list((path.parent / "libraries").glob("*/sidecar.sqlite3"))
+    if not db_files:
+        db_files = [path.parent / "sidecar.sqlite3"]
+    conn = sqlite3.connect(db_files[0])
+    try:
+        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for required in (
+            "asset_hashes", "asset_licenses", "asset_extras",
+            "boxes", "asset_boxes", "booth_crawl_list",
+            "watch_queue", "booth_update_checks", "outfits",
+        ):
+            assert required in names, (required, names)
+        assert conn.execute("SELECT COUNT(*) FROM asset_licenses").fetchone()[0] == 0
+    finally:
+        conn.close()
 
-    native = PluginConfig.load_or_default(path).db_path
-    reference = root / "python.sqlite3"
-    SidecarDB(reference)
-    tables = schema(native)
-    for key, definition in schema(reference).items():
-        assert tables.get(key) == definition, (key, tables.get(key), definition)
-    assert SidecarDB(native).list_licenses() == {}
+
+def running_edits(root):
+    os.environ["KONOASSET_TEST_ROOT"] = str(root)
+    data = root / "test_konoasset_data"
+    plugin = root / "plugin_data_test"
+    config = plugin / "config.json"
+    meta = data / "metadata/avatarWearables.json"
+    meta.parent.mkdir(parents=True)
+    aid = "11111111-1111-4111-8111-111111111111"
+    asset = {"id": aid, "category": "", "supportedAvatars": [], "description": {
+        "name": "Wear", "creator": "Test", "tags": [], "dependencies": [], "createdAt": 123,
+        "boothItemId": 1, "memo": "", "imageFilename": None}}
+    original = json.dumps({"version": 3, "data": [asset]}).encode()
+    meta.write_bytes(original)
+    edits = [
+        ("/api/assets/bulk-update", {"assetIds": [aid], "addTags": ["bulk"]}),
+        ("/api/categorize/apply", {"assignments": [{"assetId": aid, "category": "Wear"}]}),
+        ("/api/licenses/bulk", {"assetIds": [aid], "license": {"allow_modify": "ok"},
+                                "syncToKonoAssetTags": True}),
+    ]
+    for enabled in (False, True):
+        write_config(config, data, plugin, api_token="fixture", allow_write_while_running=enabled)
+        with running(config) as port:
+            assert request(port, "/api/stats", AUTH)[2]["konoassetRunning"] is True
+            library = request(port, "/api/config", AUTH)[2]["libraryId"]
+            auth = AUTH | {"X-KonoAsset-Library-Id": library}
+            blocked = [{}, *({"allowIfRunning": v} for v in (False, None, "true", "false", 1))]
+            if not enabled:
+                blocked.insert(0, {"allowIfRunning": True})
+            for path, body in edits:
+                for flags in blocked:
+                    status, _, result = request(port, path, auth, body | flags)
+                    assert status == 409 and "本体の停止" in result["error"], (path, flags, status, result)
+                    assert meta.read_bytes() == original
+                    assert not list((plugin / "libraries" / library / "backups").glob("*"))
+                    assert request(port, "/api/licenses", AUTH)[2]["items"] == {}
+            status, _, preview = request(port, edits[0][0], auth, edits[0][1] | {"dryRun": True})
+            assert status == 200 and preview["updatedCount"] == 1 and meta.read_bytes() == original
+            if enabled:
+                # タグ同期中にメタデータを読み込めない場合も、SQLite に部分保存しない。
+                meta.write_bytes(b'{"version":3,"data":null}')
+                status, _, result = request(port, edits[2][0], auth, edits[2][1] | {"allowIfRunning": True})
+                assert status == 400 and "Unsupported metadata" in result["error"], (status, result)
+                assert request(port, "/api/licenses", AUTH)[2]["items"] == {}
+                meta.write_bytes(original)
+                for path, body in edits:
+                    status, _, result = request(port, path, auth, body | {"allowIfRunning": True})
+                    assert status == 200 and result["backup"], (path, status, result)
+                assert request(port, "/api/licenses", AUTH)[2]["items"][aid]["allow_modify"] == "ok"
+                item = json.loads(meta.read_bytes())["data"][0]
+                assert item["category"] == "Wear" and item["description"]["tags"] == ["bulk", "lic:改変OK"]
 
 
 def isolation(root, path):
@@ -294,11 +322,24 @@ def isolation(root, path):
     folder = root / "plugin_data_test"
     folder.mkdir()
     path = folder / "config.json"
-    PluginConfig(str(root / "test_konoasset_data"), str(folder), api_token="fixture").save(path)
+    write_config(path, str(root / "test_konoasset_data"), str(folder), api_token="fixture")
     with running(path) as port:
         assert request(port, "/api/session", CLIENT)[0] == 403
         assert request(port, "/api/config", AUTH | CLIENT)[0] == 403
         assert request(port, "/api/config", AUTH)[2]["environment"] == "TEST"
+        install = "/api/plugins/install/folder"
+        source = folder / "source" / "sample-theme"
+        source.mkdir(parents=True)
+        manifest = json.dumps({"id": "sample-theme", "name": "Sample", "version": "1"})
+        (source / "manifest.json").write_text(manifest, encoding="utf-8")
+        outside = root / "outside"
+        outside.mkdir()
+        (outside / "manifest.json").write_text(manifest, encoding="utf-8")
+        assert request(port, install, AUTH, {"folderPath": str(outside)})[0] == 403
+        assert not (folder / "plugins/sample-theme").exists()
+        assert request(port, install, AUTH, {"folderPath": str(source.parent)})[0] == 201
+        assert (folder / "plugins/sample-theme/manifest.json").is_file()
+        assert request(port, install, AUTH, {"folderPath": str(source), "overwrite": True})[2]["overwritten"]
         assert request(port, "/api/config", AUTH, {"watch_dirs": [str(root)]})[0] == 400
         assert request(port, "/api/config", AUTH, {"projectPath": str(root)})[0] == 400
         library = request(port, "/api/config", AUTH)[2]["libraryId"]
@@ -324,6 +365,12 @@ def isolation(root, path):
 
 def settings(root, path):
     with running(path) as port:
+        fixture = EXT.parent / "shared/bridge_security/fixtures/user_settings.json"
+        exported = json.loads(fixture.read_bytes())
+        assert request(port, "/api/config", AUTH, exported)[0] == 200
+        cfg = request(port, "/api/config", AUTH)[2]
+        saved = json.loads(path.read_bytes())
+        assert all(saved[k] == cfg[k] == v for k, v in exported.items())
         with ThreadPoolExecutor(max_workers=4) as threads:
             changes = {"ui_lang": "ko", "ui_theme": "dark", "max_backups": 3, "auto_flush_on_exit": False}
             tasks = [threads.submit(request, port, "/api/config", AUTH, {k: v})
@@ -380,8 +427,8 @@ def auto_flush(root):
     data = root / "test_konoasset_data"
     (data / "metadata").mkdir(parents=True, exist_ok=True)
     (data / "metadata/avatarWearables.json").write_text('{"version":3,"data":[]}', encoding="utf-8")
-    PluginConfig(str(data), str(shared), api_token="fixture", share_original=True,
-                 booth_auto_register_purchased=True).save(shared_config)
+    write_config(shared_config, str(data), str(shared), api_token="fixture", share_original=True,
+                 booth_auto_register_purchased=True)
     with running(shared_config, dict(env, KONOASSET_TEST_ROOT=str(root)), watch=True) as port:
         cfg = request(port, "/api/config", AUTH)[2]
         auth = AUTH | {"X-KonoAsset-Library-Id": cfg["libraryId"]}
@@ -404,9 +451,11 @@ with TemporaryDirectory() as tmp:
     (root / "web").mkdir()
     os.environ.update(KAP_TEST_WEB_FIXTURES=str(root / "web"), KONOASSET_DISABLE_OS_OPEN="1")
     path = root / "plugin/config.json"
-    PluginConfig(str(root / "data"), str(path.parent), api_token="fixture",
-                 mcp_token="private", mcp_local_full_token="private-full").save(path)
-    if CASE == "auto_flush":
+    write_config(path, str(root / "data"), str(path.parent), api_token="fixture",
+                 mcp_token="private", mcp_local_full_token="private-full")
+    if CASE == "running_edits":
+        running_edits(root)
+    elif CASE == "auto_flush":
         auto_flush(root)
     elif CASE in {"booth", "desktop", "downloads"}:
         from importlib import import_module

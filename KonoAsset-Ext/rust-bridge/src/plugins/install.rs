@@ -40,14 +40,14 @@ struct Stage {
 }
 
 impl Stage {
-    fn add(&mut self, name: &str, reader: impl Read) -> Result<()> {
+    fn add(&mut self, name: &str, reader: impl Read) -> Result<Option<PathBuf>> {
         let normalized = name.replace('\\', "/");
         let rel = relative(&normalized)?;
         if rel
             .split('/')
             .any(|p| matches!(p, "__pycache__" | "__MACOSX"))
         {
-            return Ok(());
+            return Ok(None);
         }
         let path = self.root.path().join(rel);
         reject(&path, self.allow)?;
@@ -65,7 +65,7 @@ impl Stage {
             self.total <= MAX_BYTES,
             "Plugin exceeds max unpacked size (26214400 bytes)"
         );
-        Ok(())
+        Ok(Some(path))
     }
 
     fn zip(&mut self, body: &Value) -> Result<()> {
@@ -110,6 +110,15 @@ impl Stage {
         let name = text(&body["folderPath"]);
         ensure!(!name.is_empty(), "folderPath is required");
         let path = Path::new(name);
+        ensure!(
+            path.is_absolute(),
+            "Absolute source folder path is required"
+        );
+        let root = path
+            .ancestors()
+            .last()
+            .context("Invalid source folder root")?;
+        check_path(root, path)?;
         let meta = match path.symlink_metadata() {
             Ok(meta) => meta,
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -121,7 +130,6 @@ impl Stage {
         if !meta.is_dir() {
             return Err(missing(format!("Source folder not found: {name}")));
         }
-        check_path(path, path)?;
         let src = crate::resolve(path)?;
         validate_source_folder(&src)?;
         ensure!(
@@ -131,8 +139,9 @@ impl Stage {
         walk(&src, |rel, p| {
             if !hidden(rel) {
                 check_path(&src, p)?;
-                self.add(rel, fs::File::open(p)?)?;
-                fs::set_permissions(self.root.path().join(rel), p.metadata()?.permissions())?;
+                if let Some(dest) = self.add(rel, fs::File::open(p)?)? {
+                    fs::set_permissions(dest, p.metadata()?.permissions())?;
+                }
             }
             Ok(())
         })
@@ -565,14 +574,86 @@ fn validate_source_folder(src: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn folder_install_rejects_drive_root_system_dir_and_symlinks() -> Result<()> {
-        let mut stage = Stage {
+    fn stage() -> Result<Stage> {
+        Ok(Stage {
             root: tempfile::tempdir()?,
             count: 0,
             total: 0,
             allow: false,
-        };
+        })
+    }
+
+    #[test]
+    fn stage_reports_written_files_and_skips_metadata() -> Result<()> {
+        let mut stage = stage()?;
+        for name in ["__MACOSX/data.txt", "pkg/__pycache__/data.txt"] {
+            assert!(stage.add(name, &b"ignored"[..])?.is_none());
+            assert!(!stage.root.path().join(name).exists());
+        }
+        assert_eq!((stage.count, stage.total), (0, 0));
+        let dest = stage.add("pkg/data.txt", &b"ok"[..])?.unwrap();
+        assert_eq!(dest, stage.root.path().join("pkg/data.txt"));
+        assert_eq!(fs::read(dest)?, b"ok");
+        assert_eq!((stage.count, stage.total), (1, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn folder_copies_permissions_only_for_staged_files() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let file = source.path().join("manifest.json");
+        fs::write(&file, b"{}")?;
+        fs::create_dir(source.path().join("__MACOSX"))?;
+        fs::write(source.path().join("__MACOSX/metadata.txt"), b"ignored")?;
+        let original = file.metadata()?.permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&file, readonly)?;
+        let mut stage = stage()?;
+        let result = stage.folder(&json!({"folderPath":source.path()}));
+        fs::set_permissions(&file, original.clone())?;
+        result?;
+        let dest = stage.root.path().join("manifest.json");
+        let copied = dest.metadata()?.permissions();
+        fs::set_permissions(dest, original)?;
+        assert!(copied.readonly());
+        assert!(!stage.root.path().join("__MACOSX").exists());
+        assert_eq!(stage.count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn folder_install_rejects_linked_parent_before_staging() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let parent = tmp.path().join("parent");
+        let link = tmp.path().join("link");
+        fs::create_dir_all(parent.join("source"))?;
+        fs::write(parent.join("source/manifest.json"), b"{}")?;
+        #[cfg(windows)]
+        {
+            let result = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/j"])
+                .arg(&link)
+                .arg(&parent)
+                .output()?;
+            assert!(result.status.success(), "mklink /j failed: {result:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&parent, &link)?;
+        let mut stage = stage()?;
+        let result = stage.folder(&json!({"folderPath":link.join("source")}));
+        #[cfg(windows)]
+        fs::remove_dir(&link)?;
+        assert!(result.is_err());
+        assert_eq!(stage.count, 0);
+        stage.folder(&json!({"folderPath":parent.join("source")}))?;
+        assert_eq!(stage.count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn folder_install_rejects_drive_root_system_dir_and_symlinks() -> Result<()> {
+        let mut stage = stage()?;
         #[cfg(windows)]
         {
             assert!(stage.folder(&json!({"folderPath": "C:\\"})).is_err());

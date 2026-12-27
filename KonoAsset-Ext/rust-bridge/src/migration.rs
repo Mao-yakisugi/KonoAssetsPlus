@@ -129,10 +129,16 @@ fn preview(bundle: &Value, map: &Lookup) -> Value {
 }
 
 pub(crate) fn route(
-    ctx: &mut Context,
+    app: &crate::App,
+    mut job: crate::library_io::LibraryIo,
     path: &str,
     body: Option<&Value>,
+    committed: impl FnOnce(&mut Context),
 ) -> Result<Option<(u16, Value)>> {
+    if path == "/api/migration/export" {
+        job.open_reader()?;
+    }
+    let ctx = job.view();
     let result = match (path, body) {
         ("/api/migration/export", _) => {
             let map = Lookup::load(ctx)?;
@@ -141,6 +147,7 @@ pub(crate) fn route(
                 .unwrap_or(&Value::Null);
             let bundle = export::bundle(ctx, &map, prefs)?;
             let counts = preview(&bundle, &map);
+            job.current(app)?.check_identity()?;
             let mut out = json!({"ok":true,"preview":counts});
             out["bundle"] = bundle;
             out
@@ -166,9 +173,11 @@ pub(crate) fn route(
             );
             let map = Lookup::load(ctx)?;
             if path.ends_with("/preview") {
-                preview(value, &map)
+                let result = preview(value, &map);
+                job.current(app)?.check_identity()?;
+                result
             } else {
-                import::restore(ctx, value, &map, s(&input["mode"]))?
+                import::restore(app, &job, value, &map, s(&input["mode"]), committed)?
             }
         }
         _ => return Ok(None),

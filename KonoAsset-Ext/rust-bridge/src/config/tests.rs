@@ -154,15 +154,24 @@ fn changes_requiring_rebuild_and_invalid_patches() -> Result<()> {
     assert_eq!(environment(&updated), "SHARED");
     assert!(!patch(&updated, &json!({"share_original": true}))?.1);
     assert!(patch(&cfg, &json!({"max_backups": 4}))?.1);
+    assert!(patch(&cfg, &json!({"max_backups": 1}))?.1);
+    assert!(patch(&cfg, &json!({"max_backups": 200}))?.1);
     for invalid in [
         json!({"share_original": 1}),
         json!({"watch_dirs": [true]}),
         json!({"konoasset_data_dir": "relative"}),
         json!({"unity_projects": [{}]}),
         json!({"max_backups": "10"}),
+        json!({"max_backups": 0}),
+        json!({"max_backups": -1}),
+        json!({"max_backups": 201}),
+        json!({"max_backups": 10.5}),
         json!([]),
     ] {
-        assert!(patch(&cfg, &invalid).is_err());
+        assert!(
+            patch(&cfg, &invalid).is_err(),
+            "patch should reject invalid payload: {invalid}"
+        );
     }
     Ok(())
 }
@@ -211,11 +220,41 @@ fn load_validates_allowed_origins_and_rejects_unsafe_entries() -> Result<()> {
     let loaded = load(&path)?;
     assert_eq!(loaded["allowed_origins"], valid["allowed_origins"]);
 
+    let mut mixed = valid.clone();
+    mixed["allowed_origins"] = json!([
+        "HTTP://LOCALHOST:80",
+        "https://[::1]:443",
+        "http://LOCALHOST:03000",
+        "https://127.0.0.1:80",
+        "tauri://LOCALHOST"
+    ]);
+    fs::write(&path, serde_json::to_vec(&mixed)?)?;
+    let normalized = load(&path)?;
+    assert_eq!(
+        normalized["allowed_origins"],
+        json!([
+            concat!("http", "://localhost"),
+            "https://[::1]",
+            concat!("http", "://localhost:3000"),
+            "https://127.0.0.1:80",
+            "tauri://localhost"
+        ])
+    );
+    save(&path, &normalized)?;
+    assert_eq!(
+        load(&path)?["allowed_origins"],
+        normalized["allowed_origins"]
+    );
+
     for bad_origin in [
         concat!("https", "://evil.test"),
         concat!("http", "://192.168.1.10:3000"),
         "*",
         concat!("https", "://*.localhost"),
+        concat!("http", "://localhost:"),
+        concat!("http", "://localhost:65536"),
+        concat!("http", "://localhost:bad"),
+        "tauri://localhost:bad",
         concat!("http", "://user@localhost:3000"),
         concat!("http", "://localhost:3000/path"),
         concat!("http", "://localhost:3000/"),
@@ -239,4 +278,23 @@ fn load_validates_allowed_origins_and_rejects_unsafe_entries() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn public_config_recursively_removes_approval_and_session_credentials() {
+    let config = json!({
+        "api_token": "secret",
+        "approvalToken": "secret",
+        "PARENT_APPROVAL_SECRET": "secret",
+        "dashboard_session": "secret",
+        "extra": [{"sessionToken": "secret", "authorization": "secret", "X-KonoAsset-Token": "secret"}],
+        "session": "kap_dash_secret",
+        "mcp_local_full_token_enabled": true,
+        "mcp_local_full_token": "secret",
+    });
+    let data = public(&config);
+    assert!(!data.to_string().contains("secret"));
+    assert_eq!(data["extra"], json!([{}]));
+    assert_eq!(data["mcp_local_full_token_enabled"], true);
+    assert_eq!(data["mcp_local_full_token_configured"], true);
 }

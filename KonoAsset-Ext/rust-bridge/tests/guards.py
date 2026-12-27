@@ -33,11 +33,8 @@ def run(root, path, api):
         assert call("/api/outfits", {"name": "none"}, auth)[0] == 409
         assert call("/api/outfits", {"libraryId": "wrong", "name": "none"}, valid)[0] == 409
         assert call("/api/outfits", {"libraryId": api.library_id, "name": "ok", "id": "ok"}, auth)[0] == 200
-        if call == api.rs:
-            assert call("/api/boxes", {"name": "global"}, auth)[0] == 409
-            assert call("/api/boxes", {"name": "global"}, valid)[0] == 200
-        else:
-            assert call("/api/boxes", {"name": "global"}, auth)[0] == 200
+        assert call("/api/boxes", {"name": "global"}, auth)[0] == 409
+        assert call("/api/boxes", {"name": "global"}, valid)[0] == 200
         assert call("/api/migration/preview", {"bundle": {"format": "konoasset-plus-migration-v1"}}, auth)[0] == 200
         assert call("/api/backups/../restore", {"allowIfRunning": True})[0] == 400
 

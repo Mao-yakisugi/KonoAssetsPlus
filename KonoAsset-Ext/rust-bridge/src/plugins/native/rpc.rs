@@ -101,10 +101,10 @@ pub(super) struct Rpc {
 }
 
 impl Rpc {
-    pub fn connect(child: &mut Child, stdio: bool) -> Self {
-        let mut stdin = child.stdin.take().expect("piped child stdin");
-        let stdout = child.stdout.take().expect("piped child stdout");
-        let stderr = child.stderr.take().expect("piped child stderr");
+    pub fn connect(child: &mut Child, stdio: bool) -> Result<Self> {
+        let mut stdin = child.stdin.take().context("piped child stdin")?;
+        let stdout = child.stdout.take().context("piped child stdout")?;
+        let stderr = child.stderr.take().context("piped child stderr")?;
         let logs = Logs::default();
         let (input, queue) = mpsc::sync_channel::<Outgoing>(32);
         let responses = Arc::new(Mutex::new(Responses {
@@ -139,11 +139,11 @@ impl Rpc {
                 }
             }
         });
-        Self {
+        Ok(Self {
             logs,
             responses,
             next: AtomicU64::new(1),
-        }
+        })
     }
 
     pub fn close(&self) {

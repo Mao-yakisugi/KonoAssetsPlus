@@ -45,11 +45,7 @@ async function getApiToken() {
       chrome.storage.local.get({ api_token: "" }, (st) => resolve(String(st.api_token || "").trim()));
     });
   }
-  try {
-    return String(localStorage.getItem("kap_api_token") || "").trim();
-  } catch {
-    return "";
-  }
+  return "";
 }
 
 let displayedLibraryId;
@@ -378,11 +374,11 @@ if (i18n) {
   let syncRes = null;
   try {
     if (chrome?.runtime?.sendMessage) {
-      syncRes = await chrome.runtime.sendMessage({ type: "SYNC_BRIDGE_PORT", force: true });
+      syncRes = await chrome.runtime.sendMessage({ type: "SYNC_BRIDGE_PORT", force: false });
     }
   } catch {}
   if (!syncRes && window.KapPortSync) {
-    syncRes = await window.KapPortSync.resolveBridgePort();
+    syncRes = await window.KapPortSync.resolveBridgePort({ force: false });
   }
   if (syncRes && syncRes.port && normalizeBridgePort(syncRes.port)) {
     API_BASE = `http://127.0.0.1:${syncRes.port}`;

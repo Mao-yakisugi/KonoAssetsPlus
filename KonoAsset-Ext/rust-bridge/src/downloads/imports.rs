@@ -282,7 +282,7 @@ pub(super) fn import(ctx: &Context, body: &Value) -> Result<(u16, Value)> {
         };
         if !raw.is_empty()
             && ((archive && !permitted(ctx, &path))
-                || (ctx.config["port"] == 18322 && !allowed(ctx, &path)))
+                || (crate::config::is_test_port(&ctx.config) && !allowed(ctx, &path)))
         {
             return Ok((
                 400,
@@ -411,4 +411,83 @@ pub(super) fn import(ctx: &Context, body: &Value) -> Result<(u16, Value)> {
         json!({"importedCount":imported.len(),"createdNewCount":count,"archivedFilesCount":archived.len(),
         "items":imported,"archivedFiles":archived,"backup":backup}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_link_rejects_outside_paths_and_disallowed_extensions() -> Result<()> {
+        let _lock = crate::config::TEST_ROOT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir()?;
+        let prev = std::env::var_os("KONOASSET_TEST_ROOT");
+        unsafe {
+            std::env::set_var("KONOASSET_TEST_ROOT", temp.path());
+        }
+        struct Guard(Option<std::ffi::OsString>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("KONOASSET_TEST_ROOT", v),
+                        None => std::env::remove_var("KONOASSET_TEST_ROOT"),
+                    }
+                }
+            }
+        }
+        let _guard = Guard(prev);
+
+        let lib = temp.path().join("test_konoasset_data");
+        let plugin = temp.path().join("plugin_data_test");
+        let watch = plugin.join("watch_downloads");
+        fs::create_dir_all(lib.join("metadata"))?;
+        fs::create_dir_all(&plugin)?;
+        fs::create_dir_all(&watch)?;
+        let cfg_path = temp.path().join("config.json");
+        fs::write(
+            &cfg_path,
+            serde_json::to_vec_pretty(&json!({
+                "konoasset_data_dir": lib,
+                "plugin_data_dir": plugin,
+                "port": 18322,
+                "watch_dirs": [watch],
+                "unity_projects": []
+            }))?,
+        )?;
+        let ctx = Context::open(cfg_path)?;
+
+        // 1. 許可ディレクトリ外のファイルは 400 で拒否
+        let outside_dir = tempfile::tempdir()?;
+        let outside_zip = outside_dir.path().join("outside.zip");
+        fs::write(&outside_zip, b"outside-zip")?;
+        let (status, body) = auto_link(&ctx, &json!({"filename": outside_zip}))?;
+        assert_eq!(status, 400);
+        assert_eq!(body["ok"], false);
+
+        // 2. 許可ディレクトリ内でも実行可能拡張子 (.exe) は 400 で拒否
+        let inside_exe = watch.join("payload.exe");
+        fs::write(&inside_exe, b"MZ")?;
+        let (status_exe, body_exe) = auto_link(&ctx, &json!({"filename": inside_exe}))?;
+        assert_eq!(status_exe, 400);
+        assert_eq!(body_exe["ok"], false);
+
+        // 3. 許可ディレクトリ内の .zip は 200 で取り込まれる
+        let inside_zip = watch.join("item_12345.zip");
+        fs::write(&inside_zip, b"zipdata-ok")?;
+        let (status_ok, body_ok) = auto_link(
+            &ctx,
+            &json!({
+                "filename": inside_zip,
+                "referrer": concat!("https", "://example.booth.pm/items/12345"),
+                "mode": "copy"
+            }),
+        )?;
+        assert_eq!(status_ok, 200);
+        assert_eq!(body_ok["ok"], true);
+        assert_eq!(body_ok["entry"]["booth_id"], "12345");
+        Ok(())
+    }
 }

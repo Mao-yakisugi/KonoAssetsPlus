@@ -1,9 +1,8 @@
-"""両実装の書き出しと復元を交差させ、実際の SQLite と設定を検査する。"""
+"""書き出しと復元を交差させ、実際の SQLite と設定を検査する。"""
 import json
+import sqlite3
 from copy import deepcopy
 from datetime import datetime
-
-from backend.hash_index import SidecarDB
 
 
 def stable(value):
@@ -39,12 +38,9 @@ def run(root, path, api):
                     assert py[key].get(field) == rs[key].get(field), (field, str(py[key].get(field))[:250],
                                                                      str(rs[key].get(field))[:250])
             elif key == "securityNoteCode":
-                assert rs.get(key) == "migration_security_note_excluded"
+                assert py.get(key) == rs.get(key) == "migration_security_note_excluded"
             elif key == "preview":
-                py_preview = dict(py.get(key) or {})
-                rs_preview = dict(rs.get(key) or {})
-                rs_preview.pop("securityNoteCode", None)
-                assert py_preview == rs_preview, (key, py.get(key), rs.get(key))
+                assert py.get(key) == rs.get(key), (key, py.get(key), rs.get(key))
             else:
                 assert py.get(key) == rs.get(key), (key, py.get(key), rs.get(key))
         return [r[1] for r in results]
@@ -111,17 +107,30 @@ def run(root, path, api):
             assert "https://example.test" not in cfg.get("allowed_origins", [])
             assert call("/api/health", headers={"Origin": "https://example.test"})[0] == 403
             assert call("/api/outfits")[1]["items"][0]["asset_ids"] == [api.wearable]
-        assert restored[0]["restored"].pop("skippedBoxes") == 0
+        assert restored[0]["restored"]["skippedBoxes"] == 0
         assert restored[0] == restored[1], restored
         compare(export)
 
-    # Rust が書いた DB を Python から開き、同じファイルへの変更を Rust からも参照する。
-    db = SidecarDB(api.rs_root / "plugin/libraries" / api.library_id / "sidecar.sqlite3")
-    assert db.get_box_asset_ids("box-11") == [api.wearable]
-    assert db.get_asset_extra(api.wearable)["manual_fit"]
-    assert db.get_license(api.avatar)["require_credit"] == "required"
-    assert db.list_outfits()[0]["name"] == "一式"
-    db.add_assets_to_box("box-1", [api.avatar])
-    assert "box-1" in api.rs("/api/boxes")[1]["assetBoxMap"][api.avatar]
-    assert api.rs("/api/boxes/box-1/assets/remove", {"assetIds": [api.avatar]})[0] == 200
-    assert not db.get_box_asset_ids("box-1")
+    # Rust が書いた SQLite DB を直接開き、同じファイルへの変更が API 経由でも整合することを検証する。
+    db_path = api.rs_root / "plugin/libraries" / api.library_id / "sidecar.sqlite3"
+    conn = sqlite3.connect(db_path)
+    try:
+        box11 = [r[0] for r in conn.execute("SELECT asset_id FROM asset_boxes WHERE box_id = ?", ("box-11",))]
+        assert box11 == [api.wearable], box11
+        manual_fit = conn.execute("SELECT manual_fit FROM asset_extras WHERE asset_id = ?", (api.wearable,)).fetchone()
+        assert manual_fit and manual_fit[0], manual_fit
+        req_credit = conn.execute("SELECT require_credit FROM asset_licenses WHERE asset_id = ?", (api.avatar,)).fetchone()
+        assert req_credit and req_credit[0] == "required", req_credit
+        outfit_name = conn.execute("SELECT name FROM outfits ORDER BY updated_at DESC LIMIT 1").fetchone()
+        assert outfit_name and outfit_name[0] == "一式", outfit_name
+        with conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO asset_boxes (box_id, asset_id, added_at) VALUES (?, ?, '2026-01-01T00:00:00Z')",
+                ("box-1", api.avatar),
+            )
+        assert "box-1" in api.rs("/api/boxes")[1]["assetBoxMap"][api.avatar]
+        assert api.rs("/api/boxes/box-1/assets/remove", {"assetIds": [api.avatar]})[0] == 200
+        box1_after = conn.execute("SELECT asset_id FROM asset_boxes WHERE box_id = ?", ("box-1",)).fetchall()
+        assert not box1_after, box1_after
+    finally:
+        conn.close()
