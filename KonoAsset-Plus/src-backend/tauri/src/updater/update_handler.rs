@@ -561,18 +561,23 @@ mod tests {
     }
 
     #[test]
-    fn current_tauri_conf_placeholder_is_safely_not_configured() {
+    fn release_config_uses_the_plus_signing_key_and_manifest() {
         let conf: Value = serde_json::from_str(include_str!("../../tauri.conf.json"))
             .expect("tauri.conf.json must be valid JSON");
-        let updater = conf.pointer("/plugins/updater");
-        assert!(
-            updater.is_some(),
-            "tauri.conf.json should define centralized plugins.updater section"
+        assert_eq!(conf["bundle"]["createUpdaterArtifacts"], true);
+        let endpoints = configured_endpoints(conf.pointer("/plugins/updater"))
+            .expect("署名公開鍵と更新先を読み込めること");
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(
+            endpoints[0].as_str(),
+            "https://github.com/Mao-yakisugi/KonoAssetsPlus/releases/latest/download/latest.json"
         );
-        assert!(
-            configured_endpoints(updater).is_none(),
-            "placeholder tauri.conf.json updater config must safely resolve to None"
-        );
+    }
+
+    #[test]
+    fn manual_config_disables_update_checks() {
+        let manual = json!({"pubkey": "", "endpoints": []});
+        assert!(configured_endpoints(Some(&manual)).is_none());
     }
 
     #[test]

@@ -1,0 +1,754 @@
+use super::*;
+use super::{
+    approval::{
+        APPROVAL_SECRET, LOCAL_FULL_APPROVAL_FILE, clear_approval_secret, hmac_sha256_hex,
+        require_approval_secret, resolve_plugin_data_dir_from_config,
+        write_local_full_approval_ticket_with_secret, write_parent_stdin_handshake,
+    },
+    files::{
+        BRIDGE_EXE, BRIDGE_SUBDIR, GENERIC_WRITE, WRITE_DAC, config_path, port_file_matches,
+        read_configured_token_in_roots,
+    },
+    logs::{BRIDGE_LOG_FILE, append_bridge_log_line_with_cap},
+    ports::{pick_safe_launch_port, resolve_launch_port, validate_bridge_port},
+    safe_path::validate_local_safe_dir,
+    win_acl::{
+        DACL_SECURITY_INFORMATION, LocalMemGuard, SDDL_REVISION_1, SE_FILE_OBJECT,
+        current_user_sid_string, restrict_file_to_current_user,
+    },
+};
+use std::{
+    ffi::c_void,
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    net::TcpListener,
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    path::Path,
+    process::Command,
+};
+
+#[test]
+fn only_checks_declared_roots() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(BRIDGE_SUBDIR);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(BRIDGE_EXE), b"MZ").unwrap();
+    let nested = root.path().join("app");
+    fs::create_dir(&nested).unwrap();
+    assert!(find_bridge([nested.clone()]).is_none());
+    assert_eq!(
+        find_bridge([nested, root.path().to_owned()]).unwrap().dir,
+        dir
+    );
+}
+
+#[test]
+fn rejects_junctions_to_another_root() {
+    let root = tempfile::tempdir().unwrap();
+    let other = root.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join(BRIDGE_EXE), b"MZ").unwrap();
+    let app = tempfile::tempdir_in(root.path()).unwrap();
+    let link = app.path().join(BRIDGE_SUBDIR);
+    let result = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(find_bridge([app.path().to_owned()]).is_none());
+}
+
+#[test]
+fn reuses_existing_config_before_probing() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let local = Some(dir.join("local"));
+    let fallback = dir.join("local/bridge_data/config.json");
+    let portable = dir.join("plugin_data/config.json");
+    assert_eq!(config_path(dir, local.clone()).unwrap(), portable);
+    fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+    fs::write(&fallback, "{}").unwrap();
+    assert_eq!(config_path(dir, local.clone()).unwrap(), fallback);
+    fs::write(&portable, "{}").unwrap();
+    assert_eq!(config_path(dir, local).unwrap(), portable);
+}
+
+#[test]
+fn finds_standalone_bridge_exe_only() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(BRIDGE_SUBDIR);
+    fs::create_dir_all(dir.join("backend")).unwrap();
+    fs::write(dir.join("backend/server.py"), "").unwrap();
+    // Python ソースのみでは検出しない（純Rustバイナリ必須）
+    assert!(find_bridge([root.path().to_owned()]).is_none());
+    fs::write(dir.join(BRIDGE_EXE), b"MZ").unwrap();
+    let bridge = find_bridge([root.path().to_owned()]).unwrap();
+    assert_eq!(bridge.dir, dir);
+    assert_eq!(bridge.exe_path, dir.join(BRIDGE_EXE));
+}
+
+#[test]
+fn reports_missing_exe_cleanly() {
+    let empty = tempfile::tempdir().unwrap();
+    assert!(find_bridge([empty.path().to_owned()]).is_none());
+    let st = status(Some(empty.path().to_owned()), None);
+    assert_eq!(st.port, DEFAULT_BRIDGE_PORT);
+    if !st.running && !st.exe_found {
+        assert_eq!(st.error.as_deref(), Some("KonoAsset-Bridge.exe not found"));
+    }
+}
+
+#[test]
+fn validates_port_range_and_reserved_test_port() {
+    assert_eq!(validate_bridge_port(0), Err(BridgePortState::InvalidRange));
+    assert_eq!(validate_bridge_port(80), Err(BridgePortState::InvalidRange));
+    assert_eq!(
+        validate_bridge_port(1023),
+        Err(BridgePortState::InvalidRange)
+    );
+    assert!(validate_bridge_port(1024).is_ok());
+    assert!(validate_bridge_port(DEFAULT_BRIDGE_PORT).is_ok());
+    assert_eq!(
+        validate_bridge_port(RESERVED_TEST_PORT),
+        Err(BridgePortState::ReservedTestPort)
+    );
+    assert!(validate_bridge_port(65535).is_ok());
+}
+
+#[test]
+fn port_change_rejection_preserves_probe_details() {
+    use BridgePortState::*;
+    for (state, code) in [
+        (InvalidRange, Some("INVALID_RANGE")),
+        (ReservedTestPort, Some("RESERVED_TEST_PORT")),
+        (OccupiedByOther, Some("PORT_IN_USE")),
+        (OccupiedByBridge, None),
+        (Free, None),
+    ] {
+        let check = BridgePortCheckResult {
+            port: 45123,
+            state,
+            is_available: code.is_none(),
+            conflict_warning: code.map(|_| "warning".to_owned()),
+            suggested_port: code.map(|_| 45124),
+            bridge_version: None,
+        };
+        let expected = code.map(|code| SetBridgePortResult {
+            ok: false,
+            port: 45123,
+            previous_port: 45122,
+            error_code: Some(code.to_owned()),
+            conflict_warning: Some("warning".to_owned()),
+            suggested_port: Some(45124),
+            restarted: false,
+        });
+        assert_eq!(port_change_rejection(check, 45122), expected, "{state:?}");
+    }
+}
+
+#[test]
+fn write_configured_port_preserves_existing_keys_and_rejects_incomplete_config() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = root.path().join("plugin_data/config.json");
+    assert_eq!(configured_port(&cfg), DEFAULT_BRIDGE_PORT);
+
+    // 未存在の config.json に対して不完全な JSON を書き込まない
+    assert!(write_configured_port(&cfg, 19001).is_err());
+    assert!(!cfg.exists());
+
+    // 必須キー欠落の config.json は上書き拒否される
+    fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    fs::write(&cfg, r#"{"host":"127.0.0.1","port":18321}"#).unwrap();
+    assert!(write_configured_port(&cfg, 19001).is_err());
+    assert_eq!(configured_port(&cfg), 18321);
+
+    // 必須キーが揃っている場合のみ既存キーを保持して原子的に更新
+    fs::write(
+        &cfg,
+        r#"{"host":"127.0.0.1","port":18321,"konoasset_data_dir":"C:\\Data","plugin_data_dir":"C:\\PluginData","custom_flag":true}"#,
+    )
+    .unwrap();
+    write_configured_port(&cfg, 19002).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(saved["port"], 19002);
+    assert_eq!(saved["konoasset_data_dir"], "C:\\Data");
+    assert_eq!(saved["plugin_data_dir"], "C:\\PluginData");
+    assert_eq!(saved["custom_flag"], true);
+}
+
+#[test]
+fn detects_busy_port_and_suggests_free_port() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let busy_port = listener.local_addr().unwrap().port();
+    // 非HTTPプロセスを模擬（接続を受け入れて即切断）
+    let handle = std::thread::spawn(move || {
+        let _ = listener.accept();
+    });
+    let result = probe_bridge_port(busy_port);
+    let _ = handle.join();
+    assert_eq!(result.state, BridgePortState::OccupiedByOther);
+    assert!(!result.is_available);
+    assert!(result.conflict_warning.is_some());
+    let suggested = result.suggested_port.expect("should suggest free port");
+    assert_ne!(suggested, busy_port);
+    assert!(validate_bridge_port(suggested).is_ok());
+}
+
+#[test]
+fn health_probe_distinguishes_konoasset_from_other_http_server() {
+    // KonoAsset Bridge の /api/health 形式: {"ok":true,"service":"konoasset-bridge","version":"0.1.0-beta.2"}
+    let bridge_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let bridge_port = bridge_listener.local_addr().unwrap().port();
+    let h1 = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = bridge_listener.accept() {
+            let mut req = [0u8; 256];
+            let _ = stream.read(&mut req);
+            let body = r#"{"ok":true,"service":"konoasset-bridge","version":"0.1.0-beta.2"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    assert_eq!(
+        probe_konoasset_health(bridge_port).as_deref(),
+        Some("0.1.0-beta.2")
+    );
+    let _ = h1.join();
+
+    // 別アプリの /api/health ({"status":"ok"}) や service 不一致は誤認しない
+    for body in [
+        r#"{"status":"ok"}"#,
+        r#"{"ok":true,"version":"0.1.0-beta.2"}"#,
+        r#"{"ok":true,"service":"other-service","version":"1.0.0"}"#,
+    ] {
+        let other_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let other_port = other_listener.local_addr().unwrap().port();
+        let h2 = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = other_listener.accept() {
+                let mut req = [0u8; 256];
+                let _ = stream.read(&mut req);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        assert!(probe_konoasset_health(other_port).is_none(), "body={body}");
+        let _ = h2.join();
+    }
+}
+
+#[test]
+fn read_configured_token_uses_local_data_bridge_config() {
+    let root = tempfile::tempdir().unwrap();
+    let res = root.path().join("resources");
+    let bridge_dir = res.join(BRIDGE_SUBDIR);
+    fs::create_dir_all(&bridge_dir).unwrap();
+    fs::write(bridge_dir.join(BRIDGE_EXE), b"MZ").unwrap();
+
+    let local_data = root.path().join("local_data");
+    let cfg_dir = local_data.join("bridge_data");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::write(
+        cfg_dir.join("config.json"),
+        r#"{"api_token":"tok-readonly-test"}"#,
+    )
+    .unwrap();
+
+    assert_eq!(
+        read_configured_token_in_roots(vec![res], Some(local_data)).as_deref(),
+        Some("tok-readonly-test")
+    );
+}
+
+#[test]
+fn write_extension_port_file_writes_only_when_extension_dir_exists() {
+    let root = tempfile::tempdir().unwrap();
+    let bridge_dir = root.path().join(BRIDGE_SUBDIR);
+    fs::create_dir_all(&bridge_dir).unwrap();
+
+    // extension/ が無ければファイルもディレクトリも作らない
+    write_extension_port_file(&bridge_dir, 19005);
+    assert!(!bridge_dir.join("extension").exists());
+
+    // extension/ がある場合は bridge_port.json にポート番号を書き出す
+    let ext_dir = bridge_dir.join("extension");
+    fs::create_dir_all(&ext_dir).unwrap();
+    write_extension_port_file(&bridge_dir, 19005);
+    let text = fs::read_to_string(ext_dir.join("bridge_port.json")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["port"], 19005);
+}
+
+#[test]
+fn bridge_log_rotates_when_exceeding_cap() {
+    let root = tempfile::tempdir().unwrap();
+    let log_path = root.path().join("logs").join(BRIDGE_LOG_FILE);
+    for idx in 0..8 {
+        append_bridge_log_line_with_cap(&log_path, "stderr", &format!("line-{idx}-payload"), 80);
+    }
+    assert!(log_path.exists());
+    let mut backup = log_path.as_os_str().to_os_string();
+    backup.push(".1");
+    assert!(PathBuf::from(backup).exists());
+}
+
+#[test]
+fn hmac_sha256_matches_rfc4231_test_vectors() {
+    // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+    assert_eq!(
+        hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+    // RFC 4231 Test Case 1: key = 20 bytes of 0x0b, data = "Hi There"
+    assert_eq!(
+        hmac_sha256_hex(&[0x0b; 20], b"Hi There"),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    );
+}
+
+#[test]
+fn local_full_approval_ticket_writes_signed_json_and_rejects_empty_secret() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(write_local_full_approval_ticket_with_secret(root.path(), "").is_err());
+
+    let secret = "test-launch-secret-abc123";
+    let token = write_local_full_approval_ticket_with_secret(root.path(), secret).unwrap();
+    assert_eq!(token.len(), 64);
+    let raw = fs::read_to_string(root.path().join(LOCAL_FULL_APPROVAL_FILE)).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["token"].as_str(), Some(token.as_str()));
+    let issued = parsed["issuedAt"].as_u64().unwrap();
+    let expires = parsed["expiresAt"].as_u64().unwrap();
+    assert!(expires > issued);
+    let expected_mac = hmac_sha256_hex(
+        secret.as_bytes(),
+        format!("v1:{token}:{issued}:{expires}").as_bytes(),
+    );
+    assert_eq!(parsed["mac"].as_str(), Some(expected_mac.as_str()));
+}
+
+#[test]
+fn approval_secret_is_cleared_on_bridge_stop_and_blocks_subsequent_approval() {
+    {
+        let mut secret_slot = APPROVAL_SECRET.lock().unwrap_or_else(|e| e.into_inner());
+        *secret_slot = Some("stale-bridge-secret-12345".to_string());
+    }
+    assert_eq!(
+        require_approval_secret().as_deref(),
+        Ok("stale-bridge-secret-12345")
+    );
+
+    // 明示停止経路で MANAGED_BRIDGE とともに APPROVAL_SECRET がクリアされること
+    let _ = stop_managed_bridge(0);
+    assert!(require_approval_secret().is_err());
+    assert!(approve_local_full_token(None, None).is_err());
+
+    // 監視ループの終了検知経路でも clear_approval_secret() により承認が拒否されること
+    {
+        let mut secret_slot = APPROVAL_SECRET.lock().unwrap_or_else(|e| e.into_inner());
+        *secret_slot = Some("exited-bridge-secret-67890".to_string());
+    }
+    clear_approval_secret();
+    assert!(require_approval_secret().is_err());
+    assert!(approve_local_full_token(None, None).is_err());
+}
+
+#[test]
+fn parent_stdin_handshake_writes_single_line_and_rejects_invalid_secret() {
+    let mut buf = Vec::new();
+    write_parent_stdin_handshake(&mut buf, "sec_0123456789abcdef").unwrap();
+    assert_eq!(buf, b"KAP_APPROVAL_SECRET=sec_0123456789abcdef\n");
+
+    let mut bad_buf = Vec::new();
+    assert!(write_parent_stdin_handshake(&mut bad_buf, "").is_err());
+    assert!(write_parent_stdin_handshake(&mut bad_buf, "   ").is_err());
+    assert!(write_parent_stdin_handshake(&mut bad_buf, "line1\nline2").is_err());
+    assert!(write_parent_stdin_handshake(&mut bad_buf, "line1\rline2").is_err());
+    assert!(bad_buf.is_empty());
+}
+
+fn assert_file_dacl_restricted_to_current_user(path: &Path) {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetSecurityInfo(
+            handle: *mut c_void,
+            object_type: u32,
+            security_info: u32,
+            psid_owner: *mut *mut c_void,
+            psid_group: *mut *mut c_void,
+            p_dacl: *mut *mut c_void,
+            p_sacl: *mut *mut c_void,
+            pp_sd: *mut *mut c_void,
+        ) -> u32;
+        fn ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd: *mut c_void,
+            revision: u32,
+            security_info: u32,
+            out_str: *mut *mut u16,
+            out_len: *mut u32,
+        ) -> i32;
+    }
+
+    const READ_CONTROL: u32 = 0x0002_0000;
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .open(path)
+        .expect("open file with READ_CONTROL");
+    let mut sd: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `file` is open with `READ_CONTROL` and `sd` is a valid out-pointer.
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    assert_eq!(status, 0, "GetSecurityInfo failed: {status}");
+    let _sd_guard = LocalMemGuard(sd);
+
+    let mut str_ptr: *mut u16 = std::ptr::null_mut();
+    let mut str_len: u32 = 0;
+    // SAFETY: `sd` is owned by `_sd_guard`.
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut str_ptr,
+            &mut str_len,
+        )
+    };
+    assert_ne!(
+        ok, 0,
+        "ConvertSecurityDescriptorToStringSecurityDescriptorW failed"
+    );
+    let _str_guard = LocalMemGuard(str_ptr.cast::<c_void>());
+    // SAFETY: `str_ptr` points to `str_len` UTF-16 code units.
+    let sddl =
+        unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(str_ptr, str_len as usize)) };
+
+    let sid = current_user_sid_string().expect("current user SID");
+    assert!(
+        sddl.starts_with("D:P"),
+        "expected protected DACL (D:P), got: {sddl}"
+    );
+    assert!(
+        sddl.contains(&format!("(A;;FA;;;{sid})")),
+        "missing current user ACE: {sddl}"
+    );
+    assert!(sddl.contains("(A;;FA;;;SY)"), "missing SYSTEM ACE: {sddl}");
+    assert_eq!(
+        sddl.matches('(').count(),
+        2,
+        "unexpected extra ACEs in DACL: {sddl}"
+    );
+}
+
+#[test]
+fn approval_ticket_has_protected_dacl_for_current_user_and_system_only() {
+    let root = tempfile::tempdir().expect("create tempdir");
+    let _token = write_local_full_approval_ticket_with_secret(root.path(), "dacl-test-secret")
+        .expect("write approval ticket");
+    let ticket_path = root.path().join(LOCAL_FULL_APPROVAL_FILE);
+    assert_file_dacl_restricted_to_current_user(&ticket_path);
+}
+
+#[test]
+fn write_configured_port_preserves_protected_dacl_for_current_user_and_system_only() {
+    let root = tempfile::tempdir().expect("create tempdir");
+    let config_path = root.path().join("config.json");
+    let initial = serde_json::json!({
+        "host": "127.0.0.1",
+        "port": 18321,
+        "konoasset_data_dir": "C:\\Data",
+        "plugin_data_dir": "C:\\PluginData",
+        "api_token": "plaintext-secret-token"
+    });
+    let initial_bytes = serde_json::to_vec_pretty(&initial).expect("serialize initial config");
+    {
+        let mut f = OpenOptions::new()
+            .access_mode(GENERIC_WRITE | WRITE_DAC)
+            .create_new(true)
+            .open(&config_path)
+            .expect("create initial config.json");
+        restrict_file_to_current_user(&f).expect("restrict initial config.json");
+        f.write_all(&initial_bytes)
+            .expect("write initial config.json");
+        f.sync_all().expect("sync initial config.json");
+    }
+
+    write_configured_port(&config_path, 19005).expect("write_configured_port should succeed");
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config_path).expect("read config.json"))
+            .expect("parse updated config.json");
+    assert_eq!(saved["port"], 19005);
+    assert_eq!(saved["api_token"], "plaintext-secret-token");
+    assert_file_dacl_restricted_to_current_user(&config_path);
+
+    let leaked_tmps: Vec<_> = fs::read_dir(root.path())
+        .expect("read tempdir")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(leaked_tmps.is_empty(), "temp files leaked: {leaked_tmps:?}");
+}
+
+#[test]
+fn validate_local_safe_dir_rejects_unc_device_traversal_and_relative() {
+    for bad in [
+        "",
+        "   ",
+        r"relative\dir",
+        r"\\server\share\dir",
+        "//server/share/dir",
+        r"\\?\UNC\server\share\dir",
+        r"\\.\C:\Windows",
+        r"\\?\C:\Windows",
+        r"C:\foo\..\bar",
+    ] {
+        assert!(
+            validate_local_safe_dir(Path::new(bad)).is_err(),
+            "should reject {bad}"
+        );
+    }
+}
+
+#[test]
+fn validate_local_safe_dir_and_approval_ticket_reject_junction() {
+    let base = tempfile::tempdir().unwrap();
+    assert!(validate_local_safe_dir(base.path()).is_ok());
+
+    let target = base.path().join("target");
+    let link = base.path().join("junction");
+    fs::create_dir(&target).unwrap();
+    let status = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+
+    assert!(validate_local_safe_dir(&link).is_err());
+    assert!(validate_local_safe_dir(&link.join("child")).is_err());
+    assert!(write_local_full_approval_ticket_with_secret(&link, "secret-123").is_err());
+    assert!(
+        write_local_full_approval_ticket_with_secret(
+            Path::new(r"\\server\share\dir"),
+            "secret-123"
+        )
+        .is_err()
+    );
+
+    // config.json に不正な plugin_data_dir（UNC やジャンクション）が書かれていたら安全な親ディレクトリへフォールバック
+    let cfg_dir = base.path().join("cfg_holder");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    let cfg_path = cfg_dir.join("config.json");
+    for unsafe_dir in [r"\\server\share\evil", link.to_str().unwrap()] {
+        fs::write(
+            &cfg_path,
+            serde_json::json!({ "plugin_data_dir": unsafe_dir }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_plugin_data_dir_from_config(&cfg_path).as_deref(),
+            Some(cfg_dir.as_path()),
+            "unsafe plugin_data_dir={unsafe_dir} must fall back to config parent"
+        );
+    }
+
+    let _ = fs::remove_dir(&link);
+}
+
+#[test]
+fn write_extension_port_file_skips_when_existing_port_matches() {
+    let root = tempfile::tempdir().unwrap();
+    let bridge_dir = root.path().join(BRIDGE_SUBDIR);
+    let ext_dir = bridge_dir.join("extension");
+    fs::create_dir_all(&ext_dir).unwrap();
+    let port_file = ext_dir.join("bridge_port.json");
+    // 末尾改行なしの既存フォーマットをそのまま保持して書き換えないこと
+    fs::write(&port_file, r#"{"port":18321}"#).unwrap();
+    assert!(port_file_matches(&port_file, 18321));
+    assert!(!port_file_matches(&port_file, 18325));
+
+    write_extension_port_file(&bridge_dir, 18321);
+    assert_eq!(fs::read_to_string(&port_file).unwrap(), r#"{"port":18321}"#);
+
+    // ポートが変わった場合のみ更新する
+    write_extension_port_file(&bridge_dir, 18325);
+    assert!(port_file_matches(&port_file, 18325));
+}
+
+#[test]
+fn resolve_launch_port_falls_back_on_occupied_port_and_rejects_unverified_reuse() {
+    assert_eq!(
+        resolve_launch_port(18321, true, Some(18323)).unwrap(),
+        18321
+    );
+    assert_eq!(
+        resolve_launch_port(18321, false, Some(18325)).unwrap(),
+        18325
+    );
+    assert!(resolve_launch_port(RESERVED_TEST_PORT, true, None).is_err());
+    assert!(resolve_launch_port(18321, false, Some(RESERVED_TEST_PORT)).is_err());
+    assert!(resolve_launch_port(18321, false, Some(18321)).is_err());
+    assert!(resolve_launch_port(18321, false, None).is_err());
+}
+
+#[test]
+fn pick_safe_launch_port_evades_occupied_listener() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let occupied = listener.local_addr().unwrap().port();
+    let chosen = pick_safe_launch_port(occupied).unwrap();
+    assert_ne!(chosen, occupied);
+    assert_ne!(chosen, RESERVED_TEST_PORT);
+    assert!(validate_bridge_port(chosen).is_ok());
+}
+
+#[test]
+fn hmac_sha256_hex_matches_rfc4231_and_ticket_format() {
+    // RFC 4231 Test Case 2: Key = "Jefe", Data = "what do ya want for nothing?"
+    assert_eq!(
+        hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let secret = "approval-secret-vector";
+    let token = write_local_full_approval_ticket_with_secret(dir.path(), secret).unwrap();
+    let ticket: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.path().join(LOCAL_FULL_APPROVAL_FILE)).unwrap(),
+    )
+    .unwrap();
+    let issued_at = ticket["issuedAt"].as_u64().unwrap();
+    let expires_at = ticket["expiresAt"].as_u64().unwrap();
+    let expected_mac = hmac_sha256_hex(
+        secret.as_bytes(),
+        format!("v1:{token}:{issued_at}:{expires_at}").as_bytes(),
+    );
+    assert_eq!(ticket["mac"].as_str().unwrap(), expected_mac);
+}
+
+#[test]
+fn append_bridge_log_line_applies_protected_dacl_on_create_and_rotate() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_path = dir.path().join("konoasset-bridge.log");
+    append_bridge_log_line_with_cap(&log_path, "stdout", "first-line", 64);
+    assert!(log_path.is_file());
+    assert_file_dacl_restricted_to_current_user(&log_path);
+    // Trigger rotation (max_bytes = 1) and ensure newly created log file is also DACL-restricted
+    append_bridge_log_line_with_cap(&log_path, "stderr", "after-rotate", 1);
+    assert!(log_path.is_file());
+    assert_file_dacl_restricted_to_current_user(&log_path);
+}
+
+#[test]
+fn log_filter_suppresses_token_and_session_lines() {
+    for marker in [
+        "api_token",
+        "mcp_token",
+        "mcp_local_full_token",
+        "approvalToken",
+        "dashboard_session",
+        "sessionToken",
+        "Bearer ",
+        "X-KonoAsset-Token",
+        "PARENT_APPROVAL_SECRET",
+        "kap_dash_",
+        "KAP_APPROVAL_SECRET",
+        "X-KonoAsset-Approval-Token",
+        "Authorization",
+    ] {
+        assert!(
+            logs::contains_secret_marker(&format!("[bridge] {marker}=test")),
+            "{marker}"
+        );
+    }
+    assert!(!logs::contains_secret_marker("Bridge ready on loopback"));
+}
+
+#[test]
+fn config_rejects_junctions_before_read_write_and_launch() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path();
+    let target = root.join("target");
+    fs::create_dir(&target).unwrap();
+    let original =
+        r#"{"api_token":"private","port":19001,"konoasset_data_dir":"a","plugin_data_dir":"b"}"#;
+    fs::write(target.join("config.json"), original).unwrap();
+    for name in ["plugin_data", "bridge_data"] {
+        let link = root.join(name);
+        let status = Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{status:?}");
+        let cfg = link.join("config.json");
+        assert_eq!(configured_port(&cfg), DEFAULT_BRIDGE_PORT);
+        assert!(write_configured_port(&cfg, 19002).is_err());
+        assert_eq!(
+            fs::read_to_string(target.join("config.json")).unwrap(),
+            original
+        );
+    }
+    assert!(config_path(root, None).is_none());
+    assert!(read_configured_token_in_roots([], Some(root.to_owned())).is_none());
+}
+
+#[test]
+fn config_rejects_reparse_point_at_file_name() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let cfg = root.path().join("config.json");
+    let status = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&cfg)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    assert!(
+        super::files::read_config(&cfg)
+            .unwrap_err()
+            .contains("reparse")
+    );
+    assert!(write_configured_port(&cfg, 19002).is_err());
+}
+
+#[test]
+fn port_confirmation_requires_consent_and_throttles_retries() {
+    let mut last = None;
+    let denied = authorize_port_change(&mut last, 12345, 23456, |old, new| {
+        assert_eq!((old, new), (12345, 23456));
+        false
+    });
+    assert_eq!(denied, Err("CANCELLED"));
+    assert_eq!(
+        authorize_port_change(&mut last, 12345, 34567, |_, _| panic!("duplicate prompt")),
+        Err("RATE_LIMITED")
+    );
+    last = Some(Instant::now() - Duration::from_secs(2));
+    assert!(authorize_port_change(&mut last, 12345, 23456, |_, _| true).is_ok());
+    assert_eq!(
+        authorize_port_change(&mut last, 23456, 12345, |_, _| panic!("duplicate prompt")),
+        Err("RATE_LIMITED")
+    );
+}

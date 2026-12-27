@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_zip::base::write::ZipFileWriter;
@@ -14,7 +15,10 @@ use tokio::sync::Mutex;
 use crate::definitions::entities::ProgressEvent;
 
 use super::definitions::AssetExportOverview;
-use super::util::{get_category_based_assets, new_zip_dir};
+use super::util::{
+    get_category_based_assets, is_symlink_or_reparse_point, new_zip_dir, resolve_safe_export_entry,
+    write_file_to_zip_streaming,
+};
 
 pub async fn export_as_human_readable_structured_zip<P>(
     store_provider: Arc<Mutex<AssetStorage>>,
@@ -31,6 +35,10 @@ where
         .map_err(|e| e.to_string())?;
     let mut writer = ZipFileWriter::with_tokio(&mut file);
 
+    let root_dir = store_provider.lock().await.data_dir();
+    let canonical_library_root = tokio::fs::canonicalize(&root_dir)
+        .await
+        .map_err(|e| format!("Failed to canonicalize library root ({}): {e}", root_dir.display()))?;
     let category_based_assets = get_category_based_assets(store_provider.clone()).await;
 
     let avatars = category_based_assets.avatars;
@@ -75,7 +83,7 @@ where
                 .map_err(|e| e.to_string())?;
         }
 
-        write_asset_data(&mut writer, item_path, avatar.data_dir).await?;
+        write_asset_data_root(&mut writer, item_path, &avatar.data_dir, &canonical_library_root).await?;
 
         processed_assets += 1;
     }
@@ -96,6 +104,7 @@ where
             category,
             items,
             "AvatarWearables/",
+            &canonical_library_root,
             |name| {
                 let Some(app) = app else {
                     return;
@@ -128,6 +137,7 @@ where
             category,
             items,
             "WorldObjects/",
+            &canonical_library_root,
             |name| {
                 let Some(app) = app else {
                     return;
@@ -160,6 +170,7 @@ where
             category,
             items,
             "OtherAssets/",
+            &canonical_library_root,
             |name| {
                 let Some(app) = app else {
                     return;
@@ -188,6 +199,7 @@ async fn write_categorized_assets<A>(
     category: &str,
     assets: &Vec<AssetExportOverview<A>>,
     zip_prefix: &str,
+    canonical_library_root: &Path,
     mut callback: impl FnMut(String),
 ) -> Result<(), String>
 where
@@ -220,28 +232,70 @@ where
                 .map_err(|e| e.to_string())?;
         }
 
-        write_asset_data(writer, item_path, &item.data_dir).await?;
+        write_asset_data_root(writer, item_path, &item.data_dir, canonical_library_root).await?;
     }
 
     Ok(())
 }
 
-async fn write_asset_data<P>(
+async fn write_asset_data_root(
     writer: &mut async_zip::tokio::write::ZipFileWriter<&mut File>,
     zip_relative_path: String,
-    path: P,
-) -> Result<(), String>
-where
-    P: AsRef<Path>,
-{
-    let path = path.as_ref();
+    asset_root: &Path,
+    canonical_library_root: &Path,
+) -> Result<(), String> {
+    let root_meta = tokio::fs::symlink_metadata(asset_root)
+        .await
+        .map_err(|e| e.to_string())?;
+    if is_symlink_or_reparse_point(&root_meta) {
+        log::warn!(
+            "Skipping symlink or reparse point asset directory during export: {}",
+            asset_root.display()
+        );
+        return Ok(());
+    }
+    let canonical_asset_root = tokio::fs::canonicalize(asset_root)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !canonical_asset_root.starts_with(canonical_library_root) {
+        log::warn!(
+            "Skipping asset directory outside library root ({}): {} -> {}",
+            canonical_library_root.display(),
+            asset_root.display(),
+            canonical_asset_root.display()
+        );
+        return Ok(());
+    }
 
+    let mut visited_dirs = HashSet::new();
+    visited_dirs.insert(canonical_asset_root.clone());
+    write_asset_data(
+        writer,
+        zip_relative_path,
+        asset_root,
+        &canonical_asset_root,
+        &mut visited_dirs,
+    )
+    .await
+}
+
+async fn write_asset_data(
+    writer: &mut async_zip::tokio::write::ZipFileWriter<&mut File>,
+    zip_relative_path: String,
+    path: &Path,
+    canonical_root: &Path,
+    visited_dirs: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
     let mut read_dir = tokio::fs::read_dir(path).await.map_err(|e| e.to_string())?;
 
     while let Some(entry) = read_dir.next_entry().await.map_err(|e| e.to_string())? {
         let entry_path = entry.path();
+        let Some(metadata) = resolve_safe_export_entry(&entry_path, canonical_root, visited_dirs).await?
+        else {
+            continue;
+        };
 
-        if entry_path.is_dir() {
+        if metadata.is_dir() {
             let file_name = entry_path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -251,20 +305,19 @@ where
             new_zip_dir(writer, &new_relative_path).await?;
 
             // Box::pin is required to make the recursive call work
-            Box::pin(write_asset_data(writer, new_relative_path, entry_path)).await?;
-        } else {
+            Box::pin(write_asset_data(
+                writer,
+                new_relative_path,
+                &entry_path,
+                canonical_root,
+                visited_dirs,
+            ))
+            .await?;
+        } else if metadata.is_file() {
             let relative_path = entry_path.strip_prefix(path).map_err(|e| e.to_string())?;
             let zip_path = format!("{}{}", zip_relative_path, relative_path.to_string_lossy());
 
-            let data = tokio::fs::read(entry_path)
-                .await
-                .map_err(|e| e.to_string())?;
-            let builder = ZipEntryBuilder::new(zip_path.into(), Compression::Stored);
-
-            writer
-                .write_entry_whole(builder, &data)
-                .await
-                .map_err(|e| e.to_string())?;
+            write_file_to_zip_streaming(writer, &entry_path, zip_path, Compression::Stored).await?;
         }
     }
 
@@ -359,6 +412,74 @@ IDList=
 URL=https://booth.pm/ja/items/6641548/
 "#
             .trim()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_human_readable_export_skips_symlink_and_junction_escape() {
+        use crate::adapter::exporter::util::create_dir_link_or_junction;
+
+        let root = tempfile::tempdir().unwrap();
+        let provider_dir = root.path().join("provider");
+        let outside = root.path().join("outside_secret");
+        let zip_path = root.path().join("exported.zip");
+        let extracted = root.path().join("extracted");
+
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&extracted).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"TOP_SECRET_EXTERNAL_DATA").unwrap();
+
+        modify_guard::copy_dir(
+            "../test/example_root_dir/sample1",
+            provider_dir.clone(),
+            false,
+            FileTransferGuard::none(),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+
+        let mut storage = AssetStorage::create(&provider_dir).unwrap();
+        storage.load_all_assets_from_files().await.unwrap();
+        let avatars = storage.get_avatar_store().get_all().await;
+        let first_avatar_id = avatars
+            .iter()
+            .next()
+            .expect("expected at least one avatar")
+            .id;
+        let avatar_data_dir = provider_dir.join("data").join(first_avatar_id.to_string());
+
+        let escape_link = avatar_data_dir.join("escape_link");
+        create_dir_link_or_junction(&escape_link, &outside).unwrap();
+
+        let cycle_link = avatar_data_dir.join("cycle_self");
+        create_dir_link_or_junction(&cycle_link, &avatar_data_dir).unwrap();
+
+        let storage = Arc::new(Mutex::new(storage));
+        export_as_human_readable_structured_zip(storage, &zip_path, None)
+            .await
+            .unwrap();
+
+        zip::extract_zip(&zip_path, &extracted, |_, _| {})
+            .await
+            .unwrap();
+
+        let avatar_out = extracted.join("Avatars").join("Test Avatar");
+        assert!(
+            avatar_out.join("dummy.txt").exists(),
+            "legitimate asset file must still be exported"
+        );
+        assert!(
+            !avatar_out.join("escape_link").exists(),
+            "external junction/symlink must not be exported into ZIP"
+        );
+        assert!(
+            !avatar_out.join("escape_link").join("secret.txt").exists(),
+            "external secret file must not leak into ZIP"
+        );
+        assert!(
+            !avatar_out.join("cycle_self").exists(),
+            "cyclic link must not be exported into ZIP"
         );
     }
 }

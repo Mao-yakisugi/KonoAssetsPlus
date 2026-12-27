@@ -41,16 +41,16 @@ tauri-plugin-window-state = "2.5.1"
 # External crates
 percent-encoding = "2"
 tempfile = "3"
-tokio = { version = "1", features = ["process", "macros"] }
+tokio = { version = "1", features = ["process", "macros", "fs", "sync", "rt", "rt-multi-thread", "time", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = { version = "0.4", features = ["std"] }
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.13", features = ["json", "blocking"] }
 async_zip = { version = "0.0.19", features = ["full"] }
 sanitize-filename = "0.6.0"
-specta = { version = "=2.0.0-rc.25", features = ["uuid", "chrono"] }
+specta = { version = "=2.0.0-rc.25", features = ["uuid", "chrono", "derive"] }
 specta-typescript = "0.0.12"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
 trash = "5"

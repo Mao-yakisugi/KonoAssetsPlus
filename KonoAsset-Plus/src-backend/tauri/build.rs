@@ -1,3 +1,7 @@
+mod updater_config;
+use std::env;
+use std::fs;
+use std::path::Path;
 use tauri_build::WindowsAttributes;
 
 fn main() {
@@ -20,40 +24,28 @@ fn main() {
     }
 }
 
-/// M-04: リリースビルド時に Updater の仮プレースホルダー誤出荷を防止し、未設定ビルドでも警告を明示する。
+/// M-04 / REL-02: リリースビルド時に Updater の未設定（空文字・空配列）・プレースホルダ・
+/// 非 HTTPS・本家ドメイン誤設定による誤出荷を防止し、矛盾する設定は開発ビルドでも拒否する。
 fn verify_release_updater_config() {
     println!("cargo:rerun-if-changed=tauri.conf.json");
     println!("cargo:rerun-if-env-changed=KAP_ENFORCE_UPDATER_CONFIG");
-    let Ok(raw) = std::fs::read_to_string("tauri.conf.json") else {
-        return;
-    };
-    let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
-    let enforced = std::env::var("KAP_ENFORCE_UPDATER_CONFIG").as_deref() == Ok("1");
-    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-    let updater_artifacts_enabled = compact.contains("\"createUpdaterArtifacts\":true");
-    let raw_lower = raw.to_ascii_lowercase();
-    let remaining: Vec<&str> = [
-        "your_pubkey",
-        "your_owner",
-        "your_repo",
-        "replace_with_owner",
-        "replace_with_repo",
-        "replace_with_konoasset_plus",
-    ]
-    .into_iter()
-    .filter(|placeholder| raw_lower.contains(placeholder))
-    .collect();
-    if !remaining.is_empty() {
-        let joined = remaining.join(", ");
-        if (is_release && updater_artifacts_enabled) || enforced {
-            panic!(
-                "Release updater build blocked: tauri.conf.json still contains placeholder(s) [{joined}]. Follow RELEASE_UPDATER_SETUP.md before shipping."
-            );
-        }
-        println!(
-            "cargo:warning=KonoAsset+Plus auto-updater is DISABLED (manual updates only): tauri.conf.json still contains placeholder(s) [{joined}]. See RELEASE_UPDATER_SETUP.md to enable signed updates."
-        );
-    }
+
+    let enforced = matches!(
+        env::var("KAP_ENFORCE_UPDATER_CONFIG")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    );
+
+    let raw = fs::read_to_string(Path::new("tauri.conf.json"))
+        .unwrap_or_else(|e| panic!("failed to read tauri.conf.json: {e}"));
+    let root: serde_json::Value = serde_json::from_str(&raw)
+        .unwrap_or_else(|e| panic!("failed to parse tauri.conf.json: {e}"));
+    updater_config::validate(&root, enforced).unwrap_or_else(|reason| {
+        panic!("Release updater build blocked: invalid updater configuration ({reason}). Follow RELEASE_UPDATER_SETUP.md before shipping.")
+    });
 }
 
 fn embed_manifest_for_tests() {

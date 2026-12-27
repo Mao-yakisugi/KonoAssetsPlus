@@ -29,6 +29,7 @@ use specta_typescript::Typescript;
 
 mod adapter;
 mod app_paths;
+mod bridge_types;
 mod command;
 mod deep_link;
 mod definitions;
@@ -40,19 +41,33 @@ mod library;
 mod local_bridge;
 mod statistics;
 mod updater;
+#[cfg(test)]
+#[path = "../updater_config.rs"]
+mod updater_config;
 
 #[cfg(feature = "e2e")]
 mod e2e;
 
-// M-02 / H-02: Tauri CSP (`tauri.conf.json`) でループバックポートを許可している理由と代替防御策:
-// - ユーザーがローカルブリッジのポートを 1024..=65535（18322 除外）の範囲で動的変更できる設計のため、
-//   静的 JSON の CSP で単一ポートへ固定するとポート変更後にフロントエンド通信・iframe 埋込が遮断される。
-// - `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` を追加し、`font-src` からループバックを除外済み。
-//   `style-src 'unsafe-inline'` は Tailwind/shadcn/inject UI のインライン style 属性互換のため最小限維持している。
-// - 代替防御として rust-bridge 側で (1) Host ループバック＋実待ち受けポート一致検証、
-//   (2) Origin 許可リスト検証、(3) 全状態変更 (POST/PUT/DELETE/PATCH) への X-KonoAsset-Token 常時必須化
-//   （欠落/不一致は 401 Unauthorized、Origin/Host 拒否は 403 Forbidden）、
-//   (4) 旧 `/api/session` エンドポイントの完全廃止と Tauri IPC (`get_local_bridge_token`) 経由への一本化を強制している。
+// M-02 / H-02 / F-04: Tauri CSP (`tauri.conf.json`) の強化方針・残存理由と代替多層防御:
+// - `script-src 'self'`, `script-src-attr 'none'`, `worker-src 'self' blob:`, `frame-ancestors 'none'`,
+//   `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` を設定し、`font-src` からループバックを除外済み。
+// - `style-src 'self' 'unsafe-inline'` は React/Radix/shadcn のインライン style 属性および
+//   `public/konoasset-plus.js` のテーマ切替 `<style>` 注入との互換性のため WebView 制約上維持している
+//   （インラインスクリプト実行は `script-src 'self'; script-src-attr 'none'` で厳格に遮断）。
+// - `connect-src` は `'self' ipc: http://ipc.localhost` に固定し、ループバック直接通信を遮断している。
+// - `frame-src` の `http://127.0.0.1:*` は、ユーザーがローカルブリッジポートを
+//   1024..=65535（18322 除外）で変更でき、かつポート占有時に `local_bridge::resolve_launch_port` が
+//   空きループバックポートへ動的退避起動する設計のため、静的 JSON の CSP で単一ポートへ固定できないため維持している。
+// - 代替多層防御として:
+//   (1) Rust 側 `command/bridge.rs` は `local_bridge::verified_managed_port()` で自アプリ管理下の生存子プロセスが
+//       検証できない限り `X-KonoAsset-Token` 送出および iframe 認証をフェイルクローズで拒否し、
+//       WebView 側（`StatusBarBridgeControl.tsx` / `public/konoasset-plus.js`）も検証済み管理ポートと完全一致する
+//       `http://127.0.0.1:<port>` オリジン以外への `kp-iframe` 生成・`postMessage` 送信を遮断する。
+//   (2) 汎用プロキシ `local_bridge_fetch` から `/api/mcp/token/reveal`, `/api/mcp/local-token/reveal`,
+//       `/api/mcp/kill-switch`, `/api/plugins/*/uninstall`, `/api/plugins/*/purge-storage`,
+//       `/api/migration/export` 等の高権限・破壊的・一括出力パスを遮断し、ネイティブ確認付き専用 Tauri コマンドへ分離している。
+//   (3) rust-bridge 側で Host ループバック＋実待ち受けポート一致検証、Origin 許可リスト検証、
+//       全状態変更 (POST/PUT/DELETE/PATCH) への X-KonoAsset-Token 常時必須化を実施している。
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const UPSTREAM_BASE_VERSION: &str = "1.2.7-rc.1";
 
