@@ -1,6 +1,5 @@
 @echo off
 setlocal
-if /i "%~1"=="WAIT_OPEN" goto OPEN_WHEN_READY
 
 pushd "%~dp0"
 set "KONOASSET_TEST_ROOT=%CD%"
@@ -40,10 +39,6 @@ echo [ERROR] KonoAsset-Bridge.exe not found.
 echo Please build and sync it with: powershell -File KonoAsset-Ext\rust-bridge\sync_bridge.ps1
 set "EXIT_CODE=1"
 goto END
-
-:OPEN_WHEN_READY
-powershell -NoProfile -Command "$url='http://127.0.0.1:18322/api/health'; for($i=0;$i -lt 40;$i++){ try { $r=Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 1; if($r.StatusCode -eq 200){ Start-Process 'http://127.0.0.1:18322/'; exit 0 } } catch {}; Start-Sleep -Milliseconds 500 }"
-exit /b 0
 
 :RUN_RUST
 "%BRIDGE_EXE%" --config "%TEST_CONFIG%" --open
