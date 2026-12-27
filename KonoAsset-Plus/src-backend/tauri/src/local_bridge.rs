@@ -7,8 +7,7 @@ mod logs;
 mod ports;
 mod process;
 
-#[path = "../../../../shared/bridge_security/safe_path.rs"]
-mod safe_path;
+use crate::safe_path;
 #[path = "../../../../shared/bridge_security/secrets.rs"]
 mod secrets;
 #[path = "../../../../shared/bridge_security/win_acl.rs"]

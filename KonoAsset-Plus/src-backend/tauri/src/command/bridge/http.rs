@@ -1,6 +1,4 @@
 use tauri::AppHandle;
-#[cfg(all(windows, not(feature = "e2e")))]
-use tauri::Manager;
 
 use super::LocalBridgeFetchResponse;
 #[cfg(any(test, all(windows, not(feature = "e2e"))))]
@@ -240,7 +238,7 @@ pub(super) async fn verified_request<T: Send + 'static>(
 
     #[cfg(all(windows, not(feature = "e2e")))]
     {
-        let resources = app.path().resource_dir().ok();
+        let resources = crate::app_paths::resource_dir(&app).ok();
         let local_data = crate::app_paths::local_data_dir(&app).ok();
         tokio::task::spawn_blocking(move || -> Result<T, String> {
             use std::io::{Read, Write};

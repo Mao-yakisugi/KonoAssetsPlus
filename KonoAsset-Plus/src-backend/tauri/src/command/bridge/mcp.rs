@@ -3,9 +3,6 @@ use super::ensure_native_confirmation;
 use super::{LocalBridgeFetchResponse, http::execute_verified_bridge_fetch};
 use tauri::AppHandle;
 
-#[cfg(all(windows, not(feature = "e2e")))]
-use tauri::Manager;
-
 pub(super) fn validate_mcp_r18_mode(mode: &str) -> Result<&'static str, String> {
     match mode.trim() {
         "off" => Ok("off"),
@@ -178,7 +175,7 @@ pub async fn manage_mcp_local_token(
     {
         match confirmation {
             McpLocalTokenConfirmation::EnableWithApproval => {
-                let resources = app.path().resource_dir().ok();
+                let resources = crate::app_paths::resource_dir(&app).ok();
                 let local_data = crate::app_paths::local_data_dir(&app).ok();
                 let ticket = tokio::task::spawn_blocking(move || {
                     crate::local_bridge::approve_local_full_token(resources, local_data)
@@ -284,7 +281,7 @@ pub async fn clear_mcp_audit_log(app: AppHandle) -> Result<LocalBridgeFetchRespo
 pub async fn test_mcp_rest_status(app: AppHandle) -> Result<LocalBridgeFetchResponse, String> {
     #[cfg(all(windows, not(feature = "e2e")))]
     {
-        let resources = app.path().resource_dir().ok();
+        let resources = crate::app_paths::resource_dir(&app).ok();
         let local_data = crate::app_paths::local_data_dir(&app).ok();
         let mcp_token = tokio::task::spawn_blocking(move || {
             crate::local_bridge::read_configured_mcp_token(resources, local_data)

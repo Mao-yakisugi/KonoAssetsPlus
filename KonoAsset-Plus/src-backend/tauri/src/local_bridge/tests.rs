@@ -8,7 +8,7 @@ use super::{
     files::{
         BRIDGE_EXE, BRIDGE_SUBDIR, GENERIC_WRITE, WRITE_DAC, build_roots_with_fallback,
         config_path, port_file_matches, read_configured_field_in_roots,
-        read_configured_token_in_roots, strip_verbatim_disk_prefix, write_port_file_atomic,
+        read_configured_token_in_roots, write_port_file_atomic,
     },
     logs::{BRIDGE_LOG_FILE, append_bridge_log_line_with_cap},
     ports::{
@@ -16,7 +16,7 @@ use super::{
         resolve_launch_port, validate_bridge_port,
     },
     process::{BUNDLED_BRIDGE_SHA256, sha256_regular_file_locked, verify_bridge_binary_integrity},
-    safe_path::validate_local_safe_dir,
+    safe_path::{normalize_os_local_path, validate_local_safe_dir, validate_os_local_safe_dir},
     win_acl::{
         DACL_SECURITY_INFORMATION, LocalMemGuard, SDDL_REVISION_1, SE_FILE_OBJECT,
         current_user_sid_string, restrict_file_to_current_user,
@@ -1020,7 +1020,7 @@ fn probe_bridge_port_rejects_unauthenticated_health_spoof_and_requires_hmac_or_m
 }
 
 #[test]
-fn find_bridge_normalizes_verbatim_disk_resource_dir_for_config_path() {
+fn find_bridge_and_safe_path_separate_os_verbatim_from_external_input() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join(BRIDGE_SUBDIR);
     fs::create_dir_all(&dir).unwrap();
@@ -1032,6 +1032,13 @@ fn find_bridge_normalizes_verbatim_disk_resource_dir_for_config_path() {
         verbatim_root.to_string_lossy().starts_with(r"\\?\"),
         "expected canonicalize to produce verbatim prefix: {verbatim_root:?}"
     );
+    // 外部入力向け validate_local_safe_dir は Verbatim 形式を厳格に拒否したままにする
+    assert!(validate_local_safe_dir(&verbatim_root).is_err());
+    // OS 境界向け validate_os_local_safe_dir は安全な VerbatimDisk のみ正規化して受理する
+    let normalized =
+        validate_os_local_safe_dir(&verbatim_root).expect("os verbatim disk should be accepted");
+    assert!(!normalized.to_string_lossy().starts_with(r"\\?\"));
+
     let bridge = find_bridge([verbatim_root]).expect("bridge should be found from verbatim root");
     assert!(!bridge.dir.to_string_lossy().starts_with(r"\\?\"));
     let local = root.path().join("local_data");
@@ -1039,15 +1046,28 @@ fn find_bridge_normalizes_verbatim_disk_resource_dir_for_config_path() {
         .expect("config_path must succeed after normalizing verbatim disk prefix");
     assert!(!cfg.to_string_lossy().starts_with(r"\\?\"));
 
-    // UNC / デバイスパス / 親ディレクトリ参照は変換せず安全側で拒否されたままにする
+    // UNC / デバイスパス / トラバーサル / Win32正規化バイパスになり得る Verbatim パスは
+    // 無変換のまま返し、外部入力向け・OS 向けの両方で拒否されること
     for keep_raw in [
         r"\\?\UNC\server\share\dir",
         r"\\.\C:\Windows",
         r"\\server\share\dir",
         r"\\?\C:\foo\..\bar",
+        r"\\?\C:\foo\.\bar",
+        r"\\?\C:\foo/bar",
+        r"\\?\C:\foo.\bar",
+        r"\\?\C:\foo \bar",
+        r"\\?\C:\foo\NUL\bar",
+        r"\\?\C:\foo\CON.txt",
+        r"\\?\C:\foo\bar:stream",
     ] {
         let p = PathBuf::from(keep_raw);
-        assert_eq!(strip_verbatim_disk_prefix(p.clone()), p);
+        assert_eq!(
+            normalize_os_local_path(p.clone()),
+            p,
+            "unsafe verbatim path must not be stripped: {keep_raw}"
+        );
         assert!(validate_local_safe_dir(&p).is_err());
+        assert!(validate_os_local_safe_dir(&p).is_err());
     }
 }

@@ -62,39 +62,9 @@ pub(super) struct Bridge {
     pub(super) exe_path: PathBuf,
 }
 
-/// Tauri の `resource_dir()` 等が Windows で返す VerbatimDisk 形式 (`\\?\C:\...`) を
-/// 通常のドライブパス (`C:\...`) へ正規化する。
-/// UNC (`\\?\UNC\...`) やデバイスパス (`\\.\...`)、`..` を含むパスは変換しない。
-pub(super) fn strip_verbatim_disk_prefix(path: PathBuf) -> PathBuf {
-    use std::{
-        ffi::OsString,
-        os::windows::ffi::OsStringExt,
-        path::{Component, Prefix},
-    };
-    let is_verbatim_disk = matches!(
-        path.components().next(),
-        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_))
-    );
-    if !is_verbatim_disk || path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return path;
-    }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    const VERBATIM_PREFIX: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
-    if wide.len() >= 7
-        && wide.starts_with(&VERBATIM_PREFIX)
-        && u8::try_from(wide[4]).is_ok_and(|b| b.is_ascii_alphabetic())
-        && wide[5] == b':' as u16
-        && wide[6] == b'\\' as u16
-    {
-        PathBuf::from(OsString::from_wide(&wide[4..]))
-    } else {
-        path
-    }
-}
-
 pub(super) fn find_bridge(roots: impl IntoIterator<Item = PathBuf>) -> Option<Bridge> {
     roots.into_iter().find_map(|root| {
-        let root = strip_verbatim_disk_prefix(root);
+        let root = super::safe_path::normalize_os_local_path(root);
         // 起点だけを正規化し、そこから先の実体が指定した相対位置にあることを確認する（ジャンクション拒否）。
         let dir = root.join(BRIDGE_SUBDIR);
         let expected = root.canonicalize().ok()?.join(BRIDGE_SUBDIR);
@@ -120,20 +90,20 @@ pub(super) fn build_roots_with_fallback(
     let mut roots = Vec::new();
     #[cfg(debug_assertions)]
     if allow_local_data_fallback {
-        roots.push(strip_verbatim_disk_prefix(
+        roots.push(super::safe_path::normalize_os_local_path(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."),
         ));
     }
     if let Some(r) = resources {
-        roots.push(strip_verbatim_disk_prefix(r));
+        roots.push(super::safe_path::normalize_os_local_path(r));
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        roots.push(strip_verbatim_disk_prefix(dir.to_path_buf()));
+        roots.push(super::safe_path::normalize_os_local_path(dir.to_path_buf()));
     }
     if allow_local_data_fallback && let Some(l) = local_data {
-        roots.push(strip_verbatim_disk_prefix(l));
+        roots.push(super::safe_path::normalize_os_local_path(l));
     }
     roots
 }

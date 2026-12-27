@@ -39,6 +39,9 @@ mod importer;
 mod library;
 #[cfg(all(windows, not(feature = "e2e")))]
 mod local_bridge;
+#[cfg(windows)]
+#[path = "../../../../shared/bridge_security/safe_path.rs"]
+pub(crate) mod safe_path;
 mod statistics;
 mod tray;
 mod updater;
@@ -178,7 +181,7 @@ pub fn run() {
 
             #[cfg(all(windows, not(feature = "e2e")))]
             if !no_ext_mode {
-                let resources = app.path().resource_dir().ok();
+                let resources = app_paths::resource_dir(app.handle()).ok();
                 let local_data = app_paths::local_data_dir(app.handle()).ok();
                 std::thread::spawn(move || local_bridge::run(resources, local_data));
             }

@@ -1,6 +1,4 @@
 use tauri::AppHandle;
-#[cfg(all(windows, not(feature = "e2e")))]
-use tauri::Manager;
 
 #[cfg(not(all(windows, not(feature = "e2e"))))]
 use crate::bridge_types::BridgePortState;
@@ -13,7 +11,7 @@ use crate::bridge_types::{
 pub async fn get_local_bridge_status(app: AppHandle) -> LocalBridgeStatus {
     #[cfg(all(windows, not(feature = "e2e")))]
     {
-        let resources = app.path().resource_dir().ok();
+        let resources = crate::app_paths::resource_dir(&app).ok();
         let local_data = crate::app_paths::local_data_dir(&app).ok();
         tokio::task::spawn_blocking(move || crate::local_bridge::status(resources, local_data))
             .await
@@ -45,7 +43,7 @@ pub async fn get_local_bridge_status(app: AppHandle) -> LocalBridgeStatus {
 pub async fn start_local_bridge(app: AppHandle) -> LocalBridgeStatus {
     #[cfg(all(windows, not(feature = "e2e")))]
     {
-        let resources = app.path().resource_dir().ok();
+        let resources = crate::app_paths::resource_dir(&app).ok();
         let local_data = crate::app_paths::local_data_dir(&app).ok();
         tokio::task::spawn_blocking(move || {
             crate::local_bridge::start_and_wait(resources, local_data)
@@ -82,7 +80,7 @@ pub async fn check_local_bridge_port(
 ) -> Result<BridgePortCheckResult, String> {
     #[cfg(all(windows, not(feature = "e2e")))]
     {
-        let resources = app.path().resource_dir().ok();
+        let resources = crate::app_paths::resource_dir(&app).ok();
         let local_data = crate::app_paths::local_data_dir(&app).ok();
         tokio::task::spawn_blocking(move || {
             crate::local_bridge::probe_bridge_port_for_app(resources, local_data, port)
@@ -112,7 +110,7 @@ pub async fn set_local_bridge_port(
 ) -> Result<SetBridgePortResult, String> {
     #[cfg(all(windows, not(feature = "e2e")))]
     {
-        let resources = app.path().resource_dir().ok();
+        let resources = crate::app_paths::resource_dir(&app).ok();
         let local_data = crate::app_paths::local_data_dir(&app).ok();
         tokio::task::spawn_blocking(move || {
             crate::local_bridge::set_port_and_restart(
