@@ -305,28 +305,35 @@ test("配布用ブリッジで認証、フォルダー取り込み、サムネ�
         assert.match(csp, /frame-ancestors 'self'/);
         assert.match(csp, /sandbox allow-scripts/);
         const token = randomUUID();
-        const ready = await page.evaluate((token) => new Promise((resolve, reject) => {
+        const messages = await page.evaluate((token) => new Promise((resolve, reject) => {
           const frame = document.createElement("iframe");
           frame.sandbox = "allow-scripts";
           frame.src = `/plugin-frame#${encodeURIComponent(token)}&${encodeURIComponent(location.origin)}`;
           const timer = setTimeout(() => reject(new Error("Plugin frame timeout")), 5000);
+          const received = [];
           const onHello = (event) => {
             if (event.source !== frame.contentWindow || event.data?.type !== "kap-plugin-frame-hello") return;
             if (event.data.handshakeToken !== token || !event.ports?.[0]) return;
             window.removeEventListener("message", onHello);
             const port = event.ports[0];
             port.onmessage = ({ data }) => {
-              clearTimeout(timer);
-              port.close();
-              frame.remove();
-              resolve(data);
+              received.push(data);
+              if (data?.op === "ready") {
+                clearTimeout(timer);
+                port.close();
+                frame.remove();
+                resolve(received);
+              }
             };
             port.postMessage({ id: "test", permissions: [], renderer: "" });
           };
           window.addEventListener("message", onHello);
           document.body.append(frame);
         }), token);
-        assert.deepEqual(ready, { op: "ready", handshakeToken: token });
+        assert.deepEqual(messages, [
+          { op: "handshake_ok", handshakeToken: token },
+          { op: "ready", handshakeToken: token },
+        ]);
       });
       await browserTest.test("許可されていない親ページの埋め込みを CSP で拒否する", async () => {
         // 応答のモックでは Edge のローカルネットワーク検査が先に働くため、別ポートで配信する。

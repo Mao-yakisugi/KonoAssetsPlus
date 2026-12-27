@@ -84,9 +84,12 @@ for (const origin of ["null", "", "https://example.invalid", "http://127.0.0.1:1
   assert.equal(frame.api, undefined);
   assert.equal(messages.length, 0);
 }
-bootstrap({source:parent,origin:"https://tauri.localhost",ports:[port],data:{id:"demo",permissions:["i18n"],lang:"ja"}});
-assert.equal(messages[0].op, "ready");
+(async () => {
+await bootstrap({source:parent,origin:"https://tauri.localhost",ports:[port],data:{id:"demo",permissions:["i18n"],lang:"ja"}});
+assert.equal(messages[0].op, "handshake_ok");
 assert.equal(messages[0].handshakeToken, handshakeToken);
+assert.equal(messages[1].op, "ready");
+assert.equal(messages[1].handshakeToken, handshakeToken);
 assert.throws(()=>frame.api.assets.list(), /Permission denied/);
 assert.throws(()=>frame.api.storage.set("test",1), /Permission denied/);
 const off=frame.api.i18n.onLangChange(()=>events++);
@@ -98,3 +101,4 @@ frame.api.dispose(()=>{disposed=true;});
 port.onmessage({data:{op:"dispose"}});
 assert.ok(disposed);
 assert.equal(messages.at(-1).op,"disposed");
+})().catch(err => { console.error(err); process.exit(1); });

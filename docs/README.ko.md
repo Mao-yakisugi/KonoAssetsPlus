@@ -1,4 +1,4 @@
-# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.2`)
+# KonoAsset+Plus & KonoAsset-Ext (`v0.2.0`)
 
 [日本語](../README.md) | [English](README.en.md) | **한국어** | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md)
 
@@ -10,7 +10,7 @@
 
 ---
 
-## β 테스트 버전 (`v0.1.0-beta.2`) 안내
+## 릴리스 안내 (`v0.2.0`)
 
 - 현재 베타 테스트 버전입니다. 원본 데이터와 공유하거나 테스트하기 전에 반드시 원본 폴더의 **백업을 다른 위치에 생성**하세요.
 - **기본 권장(일상 사용) 구성은 「원본 KonoAsset + 도킹 확장(`KonoAsset-Ext` / Addon ZIP)」**입니다. 개조된 본체가 포함된 **Portable ZIP / NSIS 설치판(`KonoAsset+Plus`)은 테스트·검증 환경 전용**으로 분리되어 있습니다.
@@ -24,7 +24,7 @@
 
 | 항목 | 필수 / 선택 | 설명 |
 |---|---|---|
-| **OS** | **필수** | Windows 10 / 11 (64-bit) |
+| **OS** | **필수** | Windows 10 / 11 (64-bit) ※ macOS / Linux 지원은 `v0.3.0` 이후 구현 예정 |
 | **원본 KonoAsset** | **기본 구성 시 필수** | 기본 권장인 **도킹 구성(Addon ZIP / `KonoAsset-Ext`)**은 공식 원본 KonoAsset과 함께 사용합니다. 테스트·검증용 **Portable ZIP / NSIS 판**만 개조된 본체를 포함해 단독 실행할 수 있습니다 |
 | **Python 3 (3.9+ 권장)** | **선택(Python 네이티브 플러그인 사용 시에만)** | Windows 배포판은 단일 바이너리 **`KonoAsset-Bridge.exe`가 내장되어 Python 없이 동작**합니다. Python 기반 네이티브 플러그인(`runner: "python"`)이나 개발용 소스 실행·호환 테스트 시에만 필요합니다(표준 라이브러리만 사용, `pip` 불필요) |
 | **Chrome / Edge** | 선택 | BOOTH / VTYLE 자동 가져오기 및 다운로드 기록 가져오기 브라우저 확장 사용 시 필요 |

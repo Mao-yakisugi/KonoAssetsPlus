@@ -1,4 +1,4 @@
-# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.2`)
+# KonoAsset+Plus & KonoAsset-Ext (`v0.2.0`)
 
 [日本語](../README.md) | **English** | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md)
 
@@ -10,7 +10,7 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 
 ---
 
-## Beta Notice (`v0.1.0-beta.2`)
+## Release Notes & Notice (`v0.2.0`)
 
 - This is a beta release. Always **create a separate backup** of your upstream KonoAsset folder before sharing or testing with real data.
 - **Recommended for daily use**: **Upstream KonoAsset + docked `KonoAsset-Ext` (Addon ZIP)**. The bundled modified desktop app builds (**Portable ZIP / NSIS installer** for `KonoAsset+Plus`) are positioned for **testing and evaluation environments**.
@@ -24,7 +24,7 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 
 | Requirement | Status | Details |
 |---|---|---|
-| **OS** | **Required** | Windows 10 / 11 (64-bit) |
+| **OS** | **Required** | Windows 10 / 11 (64-bit) — *macOS / Linux support planned for `v0.3.0+`* |
 | **Upstream KonoAsset** | **Required (Standard Mode)** | The recommended **docked mode (Addon ZIP / `KonoAsset-Ext`)** attaches alongside official upstream KonoAsset. Only the test-oriented **Portable ZIP / NSIS builds** bundle the modified app executable for standalone testing |
 | **Python 3 (3.9+ recommended)** | **Optional (Python native plugins only)** | Windows distributions bundle the standalone **`KonoAsset-Bridge.exe`**, so **no Python installation is required**. Python 3 is only needed for Python-based native plugins (`runner: "python"`), running from source during development, or compatibility tests (standard library only — no `pip` packages) |
 | **Chrome / Edge** | Optional | Required only if you use the browser extension for BOOTH / VTYLE auto-import |

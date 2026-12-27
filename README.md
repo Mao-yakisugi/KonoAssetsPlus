@@ -1,4 +1,4 @@
-# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.2`)
+# KonoAsset+Plus & KonoAsset-Ext (`v0.2.0`)
 
 **日本語** | [English](docs/README.en.md) | [한국어](docs/README.ko.md) | [简体中文](docs/README.zh-CN.md) | [繁體中文](docs/README.zh-TW.md)
 
@@ -10,7 +10,7 @@
 
 ---
 
-## βテスト版（`v0.1.0-beta.2`）のご注意
+## ご利用にあたってのご注意（`v0.2.0`）
 
 - 本バージョンはテスト公開中の β 版です。本家データと併用・共有する前に、必ず本家フォルダの**バックアップを別の場所へ作成**してください。
 - **標準推奨（本番利用）は「本家 KonoAsset ＋ ドッキング拡張（`KonoAsset-Ext`）」**です。改変済み本体を同梱する **Portable ZIP / NSIS 版（`KonoAsset+Plus`）はテスト・検証環境向け**の位置づけとなります。
@@ -24,7 +24,7 @@
 
 | 項目 | 必須 / 任意 | 内容 |
 |---|---|---|
-| **OS** | **必須** | Windows 10 / 11（64-bit） |
+| **OS** | **必須** | Windows 10 / 11（64-bit）※ macOS / Linux 対応は `v0.3.0` 以降で実装予定 |
 | **本家 KonoAsset** | **標準構成では必須** | 標準推奨の **ドッキング構成（Addon ZIP / `KonoAsset-Ext`）** は本家公式アプリと組み合わせて使います。テスト・検証用の **Portable ZIP / NSIS 版** のみ改変済み本体を同梱しており単独動作します |
 | **Python 3（3.9 以上推奨）** | **任意（Python 製ネイティブプラグイン利用時のみ）** | Windows 通常利用・配布版は **単一バイナリ `KonoAsset-Bridge.exe` 同梱により Python 不要で動作**します。Python 製ネイティブプラグイン（`runner: "python"`）または開発時のソース起動・互換テストを利用する場合のみ必要です（標準ライブラリのみ・`pip` 追加導入不要） |
 | **Google Chrome / Microsoft Edge** | 任意 | BOOTH / VTYLE 自動取り込み・DL 履歴取り込み用ブラウザ拡張を使う場合に必要 |

@@ -22,20 +22,24 @@ try {
   const showToast = () => {}, loadHealth = () => {}, loadBackups = () => {};
   ${functions}
   ${observer}
-  const styleNode = document.querySelector("style");
-  new MutationObserver(records => writes += records.length).observe(styleNode, {childList:true});
+  const hasInlineStyleTag = document.querySelector("style") !== null;
+  new MutationObserver(records => writes += records.length).observe(document.documentElement, {attributes:true, attributeFilter:["style"]});
   rows.innerHTML = '<table><tr><td>42</td><td><button data-kap-role="restore-backup" style="background:#ec2266">Restore</button></td></tr></table>';
   const restore = rows.querySelector("button");
   setTimeout(async () => {
+    if (hasInlineStyleTag) return;
     if (restore.style.backgroundColor !== "rgb(14, 165, 233)") return;
+    if (document.documentElement.style.getPropertyValue("--accent").trim() !== "#0ea5e9") return;
     restore.textContent = "復元";
     applyDashboardAccent("pink");
     if (restore.style.background) return;
+    if (document.documentElement.style.getPropertyValue("--accent").trim() !== "#e11d48") return;
     applyDashboardAccent("skyblue");
+    if (document.documentElement.style.getPropertyValue("--accent").trim() !== "#0ea5e9") return;
     await document.querySelector("#kap-prune-backups-btn").onclick();
   }, 500);
   setTimeout(async () => {
-    if (scans !== 3 || writes !== 2 || query(".kap-del-backup-btn").length !== 1) return;
+    if (scans !== 3 || writes < 2 || query(".kap-del-backup-btn").length !== 1) return;
     await document.querySelector(".kap-del-backup-btn").onclick();
     if (!rows.querySelector("tr") && calls.join() === "/api/backups/prune,/api/backups/delete")
       document.body.dataset.result = "passed";

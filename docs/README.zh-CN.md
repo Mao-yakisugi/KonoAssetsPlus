@@ -1,4 +1,4 @@
-# KonoAsset+Plus & KonoAsset-Ext (`v0.1.0-beta.2`)
+# KonoAsset+Plus & KonoAsset-Ext (`v0.2.0`)
 
 [日本語](../README.md) | [English](README.en.md) | [한국어](README.ko.md) | **简体中文** | [繁體中文](README.zh-TW.md)
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Beta 测试版（`v0.1.0-beta.2`）注意事项
+## 使用注意事项（`v0.2.0`）
 
 - 当前为公开测试中的 Beta 版本。在与原版共享数据或测试前，请务必先将原版文件夹**备份到其他位置**。
 - **默认推荐（日常正式使用）为「原版 KonoAsset + 外挂对接扩展（`KonoAsset-Ext` / Addon ZIP）」**。内置修改版主程序的 **Portable ZIP / NSIS 安装包（`KonoAsset+Plus`）定位于测试与验证环境**。
@@ -24,7 +24,7 @@
 
 | 项目 | 必需 / 可选 | 说明 |
 |---|---|---|
-| **操作系统** | **必需** | Windows 10 / 11（64 位） |
+| **操作系统** | **必需** | Windows 10 / 11（64 位）※ macOS / Linux 支持计划于 `v0.3.0` 及以后实现 |
 | **原版 KonoAsset** | **标准模式必需** | 推荐的 **原版对接模式（Addon ZIP / `KonoAsset-Ext`）** 需搭配官方原版 KonoAsset 使用；仅测试用 **Portable ZIP / NSIS 版** 内置修改版主程序可独立运行 |
 | **Python 3（推荐 3.9+）** | **可选（仅 Python 原生插件需要）** | Windows 分发版内置独立可执行文件 **`KonoAsset-Bridge.exe`，免 Python 即可运行**。仅在使用 Python 原生插件（`runner: "python"`）、开发源码运行或兼容性测试时需要（仅依赖标准库，无需 `pip`） |
 | **Chrome / Edge** | 可选 | 使用 BOOTH / VTYLE 自动导入及下载历史批量导入浏览器扩展时需要 |
