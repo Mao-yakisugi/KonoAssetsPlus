@@ -78,7 +78,7 @@
       function drawList() {
         const q = filterInput.value.trim().toLowerCase();
         countSpan.textContent = `登録件数: ${entries.length} 件`;
-        listEl.innerHTML = "";
+        listEl.replaceChildren();
         const filtered = entries.filter((e) => {
           if (!q) return true;
           return (
@@ -152,8 +152,7 @@
       filterInput.addEventListener("input", drawList);
 
       wrap.append(form, filterInput, listEl);
-      container.innerHTML = "";
-      container.appendChild(wrap);
+      container.replaceChildren(wrap);
       drawList();
     },
   });

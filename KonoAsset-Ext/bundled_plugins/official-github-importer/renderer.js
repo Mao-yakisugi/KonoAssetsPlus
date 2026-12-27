@@ -184,25 +184,50 @@
     api.dispose(() => { if (typeof unsubLang === "function") { unsubLang(); unsubLang = null; } });
   }
 
+  function defaultState() {
+    return {
+      url: "",
+      name: "",
+      creator: "",
+      version: "",
+      license: "",
+      assetType: "OtherAsset",
+      tags: "shop:github",
+      rawJson: "",
+      releaseAssets: [],
+    };
+  }
+
+  function sanitizeSavedState(saved) {
+    const out = defaultState();
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return out;
+    const has = (k) => Object.prototype.hasOwnProperty.call(saved, k);
+    for (const key of ["url", "name", "creator", "version", "license", "assetType", "tags", "rawJson"]) {
+      if (has(key) && typeof saved[key] === "string") out[key] = saved[key];
+    }
+    if (has("releaseAssets") && Array.isArray(saved.releaseAssets)) {
+      out.releaseAssets = saved.releaseAssets
+        .filter((x) => x && typeof x === "object" && typeof x.name === "string")
+        .map((x) => ({
+          name: x.name,
+          size: typeof x.size === "number" && Number.isFinite(x.size) ? x.size : 0,
+          downloadUrl: safeHttp(x.downloadUrl || ""),
+        }));
+    }
+    return out;
+  }
+
   api.ui.registerSettingsPanel({
     id: "github-importer-panel",
     title: I18N[getLang()].title,
     async render(container) {
       let lang = getLang();
-      let state = {
-        url: "",
-        name: "",
-        creator: "",
-        version: "",
-        license: "",
-        assetType: "OtherAsset",
-        tags: "shop:github",
-        rawJson: "",
-        releaseAssets: [],
-      };
+      let state = defaultState();
       try {
         const saved = await api.storage.get(STORAGE_KEY);
-        if (saved && typeof saved === "object") Object.assign(state, saved);
+        if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+          state = sanitizeSavedState(saved);
+        }
       } catch {}
 
       function buildPayload() {

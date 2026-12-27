@@ -49,7 +49,7 @@
           }
         });
 
-        statsEl.innerHTML = "";
+        statsEl.replaceChildren();
         const cards = [
           ["総アセット数", String(items.length)],
           ["タグ未設定", String(noTags)],
@@ -70,7 +70,7 @@
           statsEl.appendChild(box);
         });
 
-        missingListEl.innerHTML = "";
+        missingListEl.replaceChildren();
         const heading = document.createElement("strong");
         heading.textContent = sampleMissing.length
           ? "整理おすすめアセット（先頭12件）"
@@ -145,7 +145,7 @@
       }
 
       function drawChecklist() {
-        checkListEl.innerHTML = "";
+        checkListEl.replaceChildren();
         checkItems.forEach((it) => {
           const row = document.createElement("div");
           row.className = "oli-check-item";
@@ -198,8 +198,7 @@
       drawChecklist();
 
       wrap.append(refreshBtn, statsEl, missingListEl, bonusDetails);
-      container.innerHTML = "";
-      container.appendChild(wrap);
+      container.replaceChildren(wrap);
       await load();
     },
   });

@@ -45,7 +45,7 @@
       }
 
       function draw() {
-        listEl.innerHTML = "";
+        listEl.replaceChildren();
         items.forEach((it) => {
           const row = document.createElement("div");
           row.className = "ooc-item";
@@ -94,8 +94,7 @@
       });
 
       wrap.append(addRow, listEl);
-      container.innerHTML = "";
-      container.appendChild(wrap);
+      container.replaceChildren(wrap);
       draw();
     },
   });

@@ -60,6 +60,8 @@
     },
   ];
 
+  // --- Pure data helpers ---
+
   function splitCsv(text) {
     const out = [];
     const seen = new Set();
@@ -92,8 +94,7 @@
     if (Number.isInteger(n) && n > 0) return n;
     const shopUrl = String((a && a.extra && a.extra.booth_shop_url) || "");
     const m = shopUrl.match(/booth\.pm\/(?:[a-z]{2}\/)?items\/(\d{4,12})/i);
-    if (m) return Number(m[1]);
-    return null;
+    return m ? Number(m[1]) : null;
   }
 
   function sanitizeEntries(raw) {
@@ -103,7 +104,7 @@
       if (!item || typeof item !== "object") continue;
       const tag = String(item.tag || "").trim();
       if (!tag) continue;
-      const cat = CATEGORIES.includes(item.category) ? item.category : "その他";
+      const category = CATEGORIES.includes(item.category) ? item.category : "その他";
       const aliases = Array.isArray(item.aliases)
         ? item.aliases.map((x) => String(x || "").trim()).filter((x) => x && x !== tag)
         : splitCsv(item.aliases).filter((x) => x !== tag);
@@ -113,12 +114,30 @@
       out.push({
         id: String(item.id || `btd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
         tag,
-        category: cat,
+        category,
         aliases,
         autoTags,
         note: String(item.note || "").trim(),
         updatedAt: String(item.updatedAt || ""),
       });
+    }
+    return out;
+  }
+
+  function sanitizeBoothCache(raw) {
+    const out = Object.create(null);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const key of Object.keys(raw)) {
+      if (!/^\d{1,12}$/.test(key)) continue;
+      const item = raw[key];
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      out[key] = {
+        title: typeof item.title === "string" ? item.title : "",
+        creator: typeof item.creator === "string" ? item.creator : "",
+        tags: Array.isArray(item.tags) ? item.tags.map((t) => String(t || "").trim()).filter(Boolean) : [],
+        shopItemUrl: typeof item.shopItemUrl === "string" ? item.shopItemUrl : "",
+        fetchedAt: typeof item.fetchedAt === "string" ? item.fetchedAt : "",
+      };
     }
     return out;
   }
@@ -156,8 +175,7 @@
 
         // 登録された別名（表記ゆれ）
         for (const alias of entry.aliases || []) {
-          const aliasLow = norm(alias);
-          for (const orig of currentByNorm.get(aliasLow) || []) {
+          for (const orig of currentByNorm.get(norm(alias)) || []) {
             if (orig !== canonical && !hitAliases.includes(orig)) {
               matched = true;
               hitAliases.push(orig);
@@ -166,14 +184,10 @@
         }
 
         if (hitAliases.length > 0) {
-          if (!currentExact.has(canonical)) {
-            addSet.set(canonical, canonical);
-          }
+          if (!currentExact.has(canonical)) addSet.set(canonical, canonical);
           if (replaceAliases) {
             for (const orig of hitAliases) {
-              if (orig !== canonical) {
-                removeSet.set(orig, orig);
-              }
+              if (orig !== canonical) removeSet.set(orig, orig);
             }
           }
           reasons.push(`${hitAliases.join("/")} → ${canonical}`);
@@ -181,8 +195,7 @@
 
         if (matched && Array.isArray(entry.autoTags) && entry.autoTags.length > 0) {
           for (const extra of entry.autoTags) {
-            const extraLow = norm(extra);
-            if (!currentByNorm.has(extraLow) && !addSet.has(extra)) {
+            if (!currentByNorm.has(norm(extra)) && !addSet.has(extra)) {
               addSet.set(extra, extra);
               reasons.push(`${canonical} → +${extra}`);
             }
@@ -193,928 +206,745 @@
       const addTags = Array.from(addSet.values());
       const removeTags = Array.from(removeSet.values());
       if (addTags.length > 0 || removeTags.length > 0) {
-        plan.push({
-          assetId: asset.id,
-          assetName: getAssetName(asset),
-          addTags,
-          removeTags,
-          reasons,
-        });
+        plan.push({ assetId: asset.id, assetName: getAssetName(asset), addTags, removeTags, reasons });
       }
     }
     return plan;
   }
 
+  function buildTagStats(assets) {
+    const counts = new Map();
+    for (const a of assets) {
+      for (const t of getAssetTags(a)) {
+        const k = norm(t);
+        const prev = counts.get(k);
+        if (prev) prev.count += 1;
+        else counts.set(k, { tag: t, count: 1 });
+      }
+    }
+    return Array.from(counts.values()).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }
+
+  function buildKnownTagSet(entries) {
+    const known = new Set();
+    for (const e of entries) {
+      known.add(norm(e.tag));
+      for (const al of e.aliases || []) known.add(norm(al));
+    }
+    return known;
+  }
+
+  function matchingAssetsForEntry(assets, entry) {
+    const keys = new Set([norm(entry.tag), ...(entry.aliases || []).map(norm)]);
+    return assets.filter((a) => getAssetTags(a).some((t) => keys.has(norm(t))));
+  }
+
+  // --- Lightweight DOM helpers (no innerHTML sinks) ---
+
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const [key, val] of Object.entries(props)) {
+        if (val === undefined || val === null) continue;
+        if (key === "className") node.className = val;
+        else if (key === "text") node.textContent = val;
+        else if (key === "dataset") {
+          for (const [dk, dv] of Object.entries(val)) node.dataset[dk] = dv;
+        } else if (key === "style") {
+          for (const [sk, sv] of Object.entries(val)) node.style[sk] = sv;
+        } else if (key.startsWith("on") && typeof val === "function") {
+          node.addEventListener(key.slice(2).toLowerCase(), val);
+        } else {
+          node[key] = val;
+        }
+      }
+    }
+    for (const child of children) {
+      if (child === undefined || child === null || child === false) continue;
+      node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    }
+    return node;
+  }
+
+  function clearEl(node) {
+    if (typeof node.replaceChildren === "function") node.replaceChildren();
+    else while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function btn(text, className, onClick, extra) {
+    return el("button", { type: "button", className, text, onClick, ...(extra || {}) });
+  }
+
+  function makeTagChip(label, isNew, isKnown, registerTag, ctx) {
+    const chip = el("span", { className: "btd-tag-chip" + (isNew ? " new-tag" : "") }, label);
+    if (!isKnown) {
+      chip.appendChild(
+        btn("＋辞書", "btd-chip-act", () => ctx.jumpToRegisterTag(registerTag), { title: "このタグを辞書へ登録" })
+      );
+    }
+    return chip;
+  }
+
+  function makeField(labelText, control) {
+    return el("div", { className: "btd-field" }, el("label", { className: "btd-label", text: labelText }), control);
+  }
+
+  function makeCategorySelect(selectedValue, includeAllOption, id) {
+    const select = el("select", { className: "btd-select", id });
+    if (includeAllOption) {
+      select.appendChild(el("option", { value: "", text: "すべての分類" }));
+    }
+    for (const c of CATEGORIES) {
+      select.appendChild(el("option", { value: c, text: c, selected: selectedValue === c }));
+    }
+    return select;
+  }
+
+  // --- Tab & section renderers ---
+
+  function renderStats(statsEl, ctx) {
+    const allTags = buildTagStats(ctx.assets);
+    const known = buildKnownTagSet(ctx.entries);
+    const unregistered = allTags.filter((x) => !known.has(norm(x.tag))).length;
+    const boothLinked = ctx.assets.filter((a) => getBoothItemId(a) !== null).length;
+
+    clearEl(statsEl);
+    const items = [
+      ["辞書登録タグ", String(ctx.entries.length)],
+      ["ライブラリ総タグ", String(allTags.length)],
+      ["未辞書タグ", String(unregistered)],
+      ["BOOTH連携アセット", String(boothLinked)],
+    ];
+    for (const [label, num] of items) {
+      statsEl.appendChild(
+        el("div", { className: "btd-stat" },
+          el("div", { className: "btd-stat-num", text: num }),
+          el("div", { className: "btd-stat-lbl", text: label })
+        )
+      );
+    }
+  }
+
+  function renderTabs(tabsEl, ctx) {
+    clearEl(tabsEl);
+    const defs = [
+      ["dict", "タグ辞書"],
+      ["booth", "BOOTHタグ連動"],
+      ["apply", "ルール一括反映"],
+    ];
+    for (const [id, label] of defs) {
+      tabsEl.appendChild(
+        btn(label, "btd-tab" + (ctx.activeTab === id ? " active" : ""), () => {
+          ctx.activeTab = id;
+          ctx.renderAll();
+        }, { dataset: { btdTab: id } })
+      );
+    }
+    tabsEl.appendChild(
+      btn("↻ ライブラリ再読込", "btd-btn sm", async () => {
+        await ctx.reloadAssets();
+        ctx.renderAll();
+        api.toast("ライブラリ最新状態を読み込みました", "ok");
+      }, { style: { marginLeft: "auto" } })
+    );
+  }
+
+  function buildJsonToolBox(ctx) {
+    const jArea = el("textarea", {
+      className: "btd-textarea",
+      style: { minHeight: "110px", fontFamily: "monospace" },
+      value: JSON.stringify(ctx.entries, null, 2),
+    });
+    const importBtn = btn("JSONからマージ取込", "btd-btn primary sm", async () => {
+      try {
+        const incoming = sanitizeEntries(JSON.parse(jArea.value));
+        if (!incoming.length) {
+          api.toast("取り込み可能な辞書エントリがありません", "warn");
+          return;
+        }
+        const byNorm = new Map(ctx.entries.map((e, i) => [norm(e.tag), i]));
+        for (const inc of incoming) {
+          const idx = byNorm.get(norm(inc.tag));
+          if (idx !== undefined) ctx.entries[idx] = { ...ctx.entries[idx], ...inc, id: ctx.entries[idx].id };
+          else { byNorm.set(norm(inc.tag), ctx.entries.length); ctx.entries.push(inc); }
+        }
+        await ctx.saveEntries();
+        api.toast(`${incoming.length} 件の辞書エントリを反映しました`, "ok");
+        ctx.renderAll();
+      } catch (err) {
+        api.toast(`JSONの解析に失敗しました: ${err}`, "error");
+      }
+    });
+    return el("div", { className: "btd-item" },
+      el("div", { className: "btd-muted", text: "現在の辞書をJSONでバックアップ・復元（マージ）できます。" }),
+      jArea,
+      el("div", { className: "btd-row" }, importBtn)
+    );
+  }
+
+  function buildDictFormCard(ctx, editingEntry) {
+    const presetBtn = btn("＋ VRChat定番プリセット追加", "btd-btn sm", async () => {
+      const existing = new Set(ctx.entries.map((e) => norm(e.tag)));
+      let added = 0;
+      const now = new Date().toLocaleString();
+      for (const p of VRCHAT_PRESETS) {
+        if (existing.has(norm(p.tag))) continue;
+        ctx.entries.push({
+          id: `btd_preset_${Date.now()}_${added}`,
+          tag: p.tag, category: p.category,
+          aliases: [...p.aliases], autoTags: [...p.autoTags],
+          note: p.note, updatedAt: now,
+        });
+        existing.add(norm(p.tag));
+        added += 1;
+      }
+      if (added > 0) {
+        await ctx.saveEntries();
+        api.toast(`定番タグ辞書を ${added} 件追加しました`, "ok");
+        ctx.renderAll();
+      } else {
+        api.toast("定番プリセットはすべて登録済みです", "info");
+      }
+    }, { id: "btd-load-presets" });
+
+    const jsonToggleBtn = btn(ctx.showJsonTool ? "JSON入出力を閉じる" : "JSON入出力", "btd-btn sm", () => {
+      ctx.showJsonTool = !ctx.showJsonTool;
+      ctx.renderAll();
+    });
+
+    const initialTag = editingEntry ? editingEntry.tag : ctx.prefillTagValue;
+    ctx.prefillTagValue = "";
+
+    const tagInput = el("input", {
+      className: "btd-input",
+      id: "btd-input-tag",
+      placeholder: "例: マヌカ / lilToon / 3D衣装",
+      value: initialTag,
+    });
+    const catSel = makeCategorySelect(editingEntry ? editingEntry.category : "その他", false, "btd-input-cat");
+    const aliasInput = el("input", {
+      className: "btd-input",
+      id: "btd-input-aliases",
+      placeholder: "例: Manuka対応, マヌカ対応, Manuka",
+      value: editingEntry ? (editingEntry.aliases || []).join(", ") : "",
+    });
+    const autoInput = el("input", {
+      className: "btd-input",
+      id: "btd-input-autotags",
+      placeholder: "例: 対応衣装, 改変候補",
+      value: editingEntry ? (editingEntry.autoTags || []).join(", ") : "",
+    });
+    const noteInput = el("textarea", {
+      className: "btd-textarea",
+      id: "btd-input-note",
+      placeholder: "例: 素体互換やシェーダー数値、利用規約上の注意点など",
+      value: editingEntry ? editingEntry.note : "",
+    });
+
+    const saveBtn = el("button", {
+      type: "button",
+      className: "btd-btn primary",
+      id: "btd-save-entry",
+      text: editingEntry ? "辞書を更新" : "辞書に保存",
+      onClick: async () => {
+        const tag = tagInput.value.trim();
+        if (!tag) {
+          api.toast("正規タグ名を入力してください", "warn");
+          return;
+        }
+        const record = {
+          id: editingEntry ? editingEntry.id : `btd_${Date.now()}`,
+          tag,
+          category: catSel.value || "その他",
+          aliases: splitCsv(aliasInput.value).filter((x) => x !== tag),
+          autoTags: splitCsv(autoInput.value).filter((x) => norm(x) !== norm(tag)),
+          note: noteInput.value.trim(),
+          updatedAt: new Date().toLocaleString(),
+        };
+        const sameIdx = ctx.entries.findIndex((e) =>
+          editingEntry ? e.id === editingEntry.id : norm(e.tag) === norm(tag)
+        );
+        if (sameIdx >= 0) ctx.entries[sameIdx] = { ...ctx.entries[sameIdx], ...record };
+        else ctx.entries.unshift(record);
+        ctx.editingId = null;
+        await ctx.saveEntries();
+        api.toast(`辞書「${tag}」を保存しました`, "ok");
+        ctx.renderAll();
+      },
+    });
+
+    const actRow = el("div", { className: "btd-row" }, saveBtn);
+    if (editingEntry) {
+      actRow.appendChild(btn("編集キャンセル", "btd-btn", () => { ctx.editingId = null; ctx.renderAll(); }));
+    }
+
+    return el("div", { className: "btd-card" },
+      el("div", { className: "btd-between" },
+        el("strong", { text: editingEntry ? `辞書エントリを編集: ${editingEntry.tag}` : "BOOTHタグ辞書エントリの登録" }),
+        el("div", { className: "btd-row" }, presetBtn, jsonToggleBtn)
+      ),
+      el("div", { className: "btd-grid-2" },
+        makeField("正規タグ名（統一先の名前）*", tagInput),
+        makeField("分類", catSel)
+      ),
+      el("div", { className: "btd-grid-2" },
+        makeField("BOOTH別名・表記ゆれ（カンマ区切り）", aliasInput),
+        makeField("連動して自動追加するタグ（任意・カンマ区切り）", autoInput)
+      ),
+      makeField("意味・改変メモ・注意事項", noteInput),
+      actRow,
+      ctx.showJsonTool ? buildJsonToolBox(ctx) : null
+    );
+  }
+
+  function buildDictEntryCard(ctx, item) {
+    const matched = matchingAssetsForEntry(ctx.assets, item);
+    const card = el("div", { className: "btd-item" },
+      el("div", { className: "btd-between" },
+        el("div", { className: "btd-row" },
+          el("strong", { text: item.tag }),
+          el("span", { className: "btd-badge", text: item.category }),
+          el("span", { className: "btd-badge accent", text: `一致アセット ${matched.length}件` })
+        ),
+        el("div", { className: "btd-row" },
+          btn("編集", "btd-btn sm", () => { ctx.editingId = item.id; ctx.renderAll(); }),
+          btn("削除", "btd-btn sm", async () => {
+            ctx.entries = ctx.entries.filter((x) => x.id !== item.id);
+            if (ctx.editingId === item.id) ctx.editingId = null;
+            await ctx.saveEntries();
+            api.toast(`辞書「${item.tag}」を削除しました`, "info");
+            ctx.renderAll();
+          })
+        )
+      )
+    );
+
+    if ((item.aliases || []).length > 0 || (item.autoTags || []).length > 0) {
+      const chipRow = el("div", { className: "btd-chip-row" });
+      for (const al of item.aliases || []) {
+        chipRow.appendChild(el("span", { className: "btd-badge warn", text: `別名: ${al}` }));
+      }
+      for (const at of item.autoTags || []) {
+        chipRow.appendChild(el("span", { className: "btd-badge add", text: `連動付与: +${at}` }));
+      }
+      card.appendChild(chipRow);
+    }
+
+    if (item.note) {
+      card.appendChild(el("div", { style: { whiteSpace: "pre-wrap", fontSize: "13px" }, text: item.note }));
+    }
+
+    if (matched.length > 0) {
+      const names = matched.slice(0, 4).map(getAssetName).join(" / ");
+      const suffix = matched.length > 4 ? ` 他${matched.length - 4}件` : "";
+      card.appendChild(el("div", { className: "btd-muted", text: `該当アセット: ${names}${suffix}` }));
+    }
+    return card;
+  }
+
+  function renderDictTab(bodyEl, ctx) {
+    const editingEntry = ctx.editingId ? ctx.entries.find((e) => e.id === ctx.editingId) || null : null;
+    bodyEl.appendChild(buildDictFormCard(ctx, editingEntry));
+
+    const qInput = el("input", { className: "btd-input", placeholder: "タグ名・別名・メモで辞書を検索..." });
+    const catFilter = makeCategorySelect("", true);
+    const listEl = el("div", { className: "btd-wrap", id: "btd-dict-list" });
+    bodyEl.append(el("div", { className: "btd-grid-2" }, qInput, catFilter), listEl);
+
+    function drawDictList() {
+      const q = norm(qInput.value);
+      const cf = catFilter.value;
+      clearEl(listEl);
+      const filtered = ctx.entries.filter((e) => {
+        if (cf && e.category !== cf) return false;
+        if (!q) return true;
+        return (
+          norm(e.tag).includes(q) ||
+          norm(e.note).includes(q) ||
+          (e.aliases || []).some((a) => norm(a).includes(q)) ||
+          (e.autoTags || []).some((a) => norm(a).includes(q))
+        );
+      });
+      if (!filtered.length) {
+        listEl.appendChild(
+          el("div", {
+            className: "btd-muted",
+            text: ctx.entries.length
+              ? "条件に一致する辞書エントリがありません。"
+              : "まだ辞書エントリがありません。上のフォームまたは「VRChat定番プリセット追加」から登録できます。",
+          })
+        );
+        return;
+      }
+      for (const item of filtered) listEl.appendChild(buildDictEntryCard(ctx, item));
+    }
+
+    qInput.addEventListener("input", drawDictList);
+    catFilter.addEventListener("change", drawDictList);
+    drawDictList();
+  }
+
+  function buildBoothAssetRow(ctx, known, asset, boothItemId) {
+    const cached = ctx.boothCache[String(boothItemId)] || null;
+    const currentSet = new Set(getAssetTags(asset).map(norm));
+
+    const cb = el("input", {
+      type: "checkbox",
+      checked: ctx.selectedBoothIds.has(boothItemId),
+      onChange: () => {
+        if (cb.checked) ctx.selectedBoothIds.add(boothItemId);
+        else ctx.selectedBoothIds.delete(boothItemId);
+      },
+    });
+    const top = el("div", { className: "btd-between" },
+      el("label", { className: "btd-check-row" }, cb, el("strong", { text: `${getAssetName(asset)} (#${boothItemId})` }))
+    );
+
+    if (cached) {
+      const missingOnAsset = (cached.tags || []).filter((t) => !currentSet.has(norm(t)));
+      if (missingOnAsset.length > 0) {
+        const syncAssetBtn = el("button", {
+          type: "button",
+          className: "btd-btn primary sm",
+          dataset: { syncBoothAsset: asset.id },
+          text: `未登録BOOTHタグ ${missingOnAsset.length}件を取り込む`,
+          onClick: async () => {
+            syncAssetBtn.disabled = true;
+            try {
+              await api.assets.bulkUpdate({
+                assetIds: [asset.id],
+                addTags: missingOnAsset,
+                dryRun: false,
+                allowIfRunning: ctx.allowIfRunning,
+              });
+              await ctx.reloadAssets();
+              api.toast(`「${getAssetName(asset)}」へ ${missingOnAsset.length} 件のBOOTHタグを追加しました`, "ok");
+              ctx.renderAll();
+            } catch (err) {
+              api.toast(`タグ取り込み失敗: ${err}`, "error");
+              syncAssetBtn.disabled = false;
+            }
+          },
+        });
+        top.appendChild(syncAssetBtn);
+      } else {
+        top.appendChild(el("span", { className: "btd-badge add", text: "同期済み" }));
+      }
+    }
+
+    const rowCard = el("div", { className: "btd-item" }, top);
+    if (cached) {
+      const chipRow = el("div", { className: "btd-chip-row" });
+      for (const t of cached.tags || []) {
+        const isNew = !currentSet.has(norm(t));
+        chipRow.appendChild(makeTagChip(isNew ? `NEW ${t}` : t, isNew, known.has(norm(t)), t, ctx));
+      }
+      rowCard.append(chipRow, el("div", { className: "btd-muted", text: `取得日時: ${cached.fetchedAt || "-"}` }));
+    } else {
+      rowCard.appendChild(
+        el("div", { className: "btd-muted", text: "未取得（上の「選択したBOOTHタグを取得」で最新タグを取得できます）" })
+      );
+    }
+    return rowCard;
+  }
+
+  function renderBoothTab(bodyEl, ctx) {
+    const boothAssets = ctx.assets
+      .map((a) => ({ asset: a, boothItemId: getBoothItemId(a) }))
+      .filter((x) => x.boothItemId !== null);
+
+    const selTopBtn = el("button", {
+      type: "button",
+      className: "btd-btn sm",
+      text: "先頭20件を選択",
+      disabled: boothAssets.length === 0,
+      onClick: () => {
+        ctx.selectedBoothIds = new Set(boothAssets.slice(0, 20).map((x) => x.boothItemId));
+        ctx.renderAll();
+      },
+    });
+
+    const fetchBtn = el("button", {
+      type: "button",
+      className: "btd-btn primary sm",
+      id: "btd-fetch-booth-tags",
+      text: "選択したBOOTHタグを取得",
+      disabled: boothAssets.length === 0,
+      onClick: async () => {
+        const ids = Array.from(ctx.selectedBoothIds);
+        const targetIds = ids.length ? ids.slice(0, 20) : boothAssets.slice(0, 20).map((x) => x.boothItemId);
+        if (!targetIds.length) {
+          api.toast("BOOTH ID を持つアセットがありません", "warn");
+          return;
+        }
+        fetchBtn.disabled = true;
+        fetchBtn.textContent = "BOOTHから取得中...";
+        try {
+          const res = await api.assets.fetchBoothTags(targetIds);
+          const now = new Date().toLocaleString();
+          for (const item of res.items || []) {
+            ctx.boothCache[String(item.boothItemId)] = {
+              title: item.title || "",
+              creator: item.creator || "",
+              tags: Array.isArray(item.tags) ? item.tags : [],
+              shopItemUrl: item.shopItemUrl || "",
+              fetchedAt: now,
+            };
+          }
+          await ctx.saveBoothCache();
+          const errMsg = res.errorCount ? `（失敗 ${res.errorCount} 件）` : "";
+          api.toast(`BOOTHタグを ${res.fetchedCount || 0} 件取得しました${errMsg}`, "ok");
+          ctx.renderAll();
+        } catch (err) {
+          api.toast(`BOOTHタグ取得に失敗: ${err}`, "error");
+          ctx.renderAll();
+        }
+      },
+    });
+
+    const allowBox = el("input", {
+      type: "checkbox",
+      checked: ctx.allowIfRunning,
+      onChange: () => { ctx.allowIfRunning = allowBox.checked; },
+    });
+
+    const known = buildKnownTagSet(ctx.entries);
+    const syncCard = el("div", { className: "btd-card" },
+      el("div", { className: "btd-between" },
+        el("strong", { text: "BOOTH商品ページから最新タグを取得・連動" }),
+        el("div", { className: "btd-row" }, selTopBtn, fetchBtn)
+      ),
+      el("label", { className: "btd-check-row" }, allowBox, "KonoAsset起動中でもタグ取り込みを許可する")
+    );
+
+    if (!boothAssets.length) {
+      syncCard.appendChild(
+        el("div", {
+          className: "btd-muted",
+          text: "BOOTH商品IDが紐づいたアセットがまだありません。BOOTH URL付きアセットを登録するとここから最新タグを取得できます。",
+        })
+      );
+    } else {
+      const listWrap = el("div", { className: "btd-scroll" });
+      for (const { asset, boothItemId } of boothAssets) {
+        listWrap.appendChild(buildBoothAssetRow(ctx, known, asset, boothItemId));
+      }
+      syncCard.appendChild(listWrap);
+    }
+    bodyEl.appendChild(syncCard);
+
+    // Library tags overview
+    const allTags = buildTagStats(ctx.assets);
+    const libCard = el("div", { className: "btd-card" },
+      el("strong", { text: "ライブラリ内タグ一覧（辞書未登録タグをワンクリック登録）" })
+    );
+    if (!allTags.length) {
+      libCard.appendChild(el("div", { className: "btd-muted", text: "ライブラリにタグ付きアセットがありません。" }));
+    } else {
+      const chipRow = el("div", { className: "btd-chip-row" });
+      for (const item of allTags.slice(0, 120)) {
+        const isKnown = known.has(norm(item.tag));
+        chipRow.appendChild(makeTagChip(`${item.tag} (${item.count})`, !isKnown, isKnown, item.tag, ctx));
+      }
+      libCard.appendChild(chipRow);
+    }
+    bodyEl.appendChild(libCard);
+  }
+
+  function buildPreviewResultCard(preview) {
+    const prevCard = el("div", { className: "btd-card", id: "btd-preview-result" },
+      el("strong", {
+        text: preview.length
+          ? `変更プレビュー（対象 ${preview.length} 件）`
+          : "変更対象のアセットはありません（すでに統一済みです）。",
+      })
+    );
+    for (const step of preview) {
+      const chips = el("div", { className: "btd-chip-row" });
+      for (const t of step.addTags) chips.appendChild(el("span", { className: "btd-badge add", text: `+ ${t}` }));
+      for (const t of step.removeTags) chips.appendChild(el("span", { className: "btd-badge remove", text: `- ${t}` }));
+      prevCard.appendChild(
+        el("div", { className: "btd-item" },
+          el("strong", { text: step.assetName }),
+          chips,
+          el("div", { className: "btd-muted", text: `適用ルール: ${step.reasons.join(" / ")}` })
+        )
+      );
+    }
+    return prevCard;
+  }
+
+  function renderApplyTab(bodyEl, ctx) {
+    const cb1 = el("input", {
+      type: "checkbox",
+      checked: ctx.replaceAliases,
+      onChange: () => {
+        ctx.replaceAliases = cb1.checked;
+        ctx.latestPreview = null;
+        ctx.renderAll();
+      },
+    });
+    const cb2 = el("input", {
+      type: "checkbox",
+      checked: ctx.allowIfRunning,
+      onChange: () => { ctx.allowIfRunning = cb2.checked; },
+    });
+
+    const previewBtn = el("button", {
+      type: "button",
+      className: "btd-btn primary",
+      id: "btd-preview-rules",
+      text: "プレビュー（Dry-Run）を作成",
+      onClick: async () => {
+        await ctx.reloadAssets();
+        const plan = computeTagRulePlan(ctx.assets, ctx.entries, ctx.replaceAliases);
+        if (!plan.length) {
+          ctx.latestPreview = [];
+          api.toast("辞書ルールに該当する変更はありませんでした", "info");
+          ctx.renderAll();
+          return;
+        }
+        previewBtn.disabled = true;
+        previewBtn.textContent = "プレビュー検証中...";
+        try {
+          const verified = [];
+          for (const step of plan) {
+            const dryRes = await api.assets.bulkUpdate({
+              assetIds: [step.assetId],
+              addTags: step.addTags,
+              removeTags: step.removeTags,
+              dryRun: true,
+              allowIfRunning: ctx.allowIfRunning,
+            });
+            if ((dryRes.updatedCount || 0) > 0) {
+              verified.push({ ...step, dryRunChanges: dryRes.changes || [] });
+            }
+          }
+          ctx.latestPreview = verified;
+          api.toast(`${verified.length} 件のアセットで変更プレビューを作成しました`, "ok");
+          ctx.renderAll();
+        } catch (err) {
+          api.toast(`プレビュー検証に失敗: ${err}`, "error");
+          ctx.renderAll();
+        }
+      },
+    });
+
+    const applyBtn = el("button", {
+      type: "button",
+      className: "btd-btn primary",
+      id: "btd-apply-rules",
+      text: "プレビュー内容を反映する",
+      disabled: !Array.isArray(ctx.latestPreview) || ctx.latestPreview.length === 0,
+      onClick: async () => {
+        if (!Array.isArray(ctx.latestPreview) || !ctx.latestPreview.length) return;
+        applyBtn.disabled = true;
+        applyBtn.textContent = "反映中...";
+        let updatedTotal = 0;
+        try {
+          for (const step of ctx.latestPreview) {
+            const res = await api.assets.bulkUpdate({
+              assetIds: [step.assetId],
+              addTags: step.addTags,
+              removeTags: step.removeTags,
+              dryRun: false,
+              allowIfRunning: ctx.allowIfRunning,
+            });
+            updatedTotal += Number(res.updatedCount || 0);
+          }
+          ctx.latestPreview = null;
+          await ctx.reloadAssets();
+          api.toast(`${updatedTotal} 件のアセットへ辞書ルールを反映しました`, "ok");
+          ctx.renderAll();
+        } catch (err) {
+          api.toast(`一括反映に失敗: ${err}`, "error");
+          ctx.renderAll();
+        }
+      },
+    });
+
+    bodyEl.appendChild(
+      el("div", { className: "btd-card" },
+        el("strong", { text: "辞書ルールでアセットのタグを一括正規化・連動付与" }),
+        el("div", {
+          className: "btd-muted",
+          text: "辞書に登録した「BOOTH別名・表記ゆれ → 正規タグ名」および「連動自動追加タグ」を全アセットへ適用します。必ずプレビュー（Dry-Run）で差分を確認してから反映されます。",
+        }),
+        el("label", { className: "btd-check-row" }, cb1, "表記ゆれ別名を正規タグへ置換する（OFFにすると旧タグを残したまま正規タグを追加）"),
+        el("label", { className: "btd-check-row" }, cb2, "KonoAsset起動中でも書き込みを許可する（allowIfRunning）"),
+        el("div", { className: "btd-row" }, previewBtn, applyBtn)
+      )
+    );
+
+    if (Array.isArray(ctx.latestPreview)) {
+      bodyEl.appendChild(buildPreviewResultCard(ctx.latestPreview));
+    }
+  }
+
+  // --- Panel entry ---
+
   api.ui.registerSettingsPanel({
     id: "booth-tag-dictionary-panel",
     title: "BOOTHタグ連動辞書",
     async render(container) {
-      let entries = sanitizeEntries(await api.storage.get(DICT_KEY));
-      let boothCache = (await api.storage.get(CACHE_KEY)) || {};
-      if (!boothCache || typeof boothCache !== "object" || Array.isArray(boothCache)) {
-        boothCache = {};
-      }
-      let assets = [];
-      let activeTab = "dict";
-      let editingId = null;
-      let selectedBoothIds = new Set();
-      let latestPreview = null;
-      let replaceAliases = true;
-      let allowIfRunning = true;
-      let showJsonTool = false;
+      const statsEl = el("div", { className: "btd-stats" });
+      const tabsEl = el("div", { className: "btd-tabs" });
+      const bodyEl = el("div", { className: "btd-wrap" });
 
-      async function reloadAssets() {
-        try {
-          assets = (await api.assets.list()) || [];
-        } catch (err) {
-          assets = [];
-          api.toast(`アセット一覧の読み込みに失敗: ${err}`, "error");
-        }
-      }
+      const ctx = {
+        entries: sanitizeEntries(await api.storage.get(DICT_KEY)),
+        boothCache: sanitizeBoothCache(await api.storage.get(CACHE_KEY)),
+        assets: [],
+        activeTab: "dict",
+        editingId: null,
+        selectedBoothIds: new Set(),
+        latestPreview: null,
+        replaceAliases: true,
+        allowIfRunning: true,
+        showJsonTool: false,
+        prefillTagValue: "",
 
-      async function saveEntries() {
-        await api.storage.set(DICT_KEY, entries);
-      }
-
-      async function saveBoothCache() {
-        const keys = Object.keys(boothCache);
-        if (keys.length > MAX_CACHE_ITEMS) {
-          keys
-            .sort((a, b) => String(boothCache[a]?.fetchedAt || "").localeCompare(String(boothCache[b]?.fetchedAt || "")))
-            .slice(0, keys.length - MAX_CACHE_ITEMS)
-            .forEach((k) => delete boothCache[k]);
-        }
-        await api.storage.set(CACHE_KEY, boothCache);
-      }
-
-      function buildTagStats() {
-        const counts = new Map();
-        for (const a of assets) {
-          for (const t of getAssetTags(a)) {
-            const k = norm(t);
-            const prev = counts.get(k);
-            if (prev) {
-              prev.count += 1;
-            } else {
-              counts.set(k, { tag: t, count: 1 });
-            }
-          }
-        }
-        return Array.from(counts.values()).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
-      }
-
-      function buildKnownTagSet() {
-        const known = new Set();
-        for (const e of entries) {
-          known.add(norm(e.tag));
-          for (const al of e.aliases || []) known.add(norm(al));
-        }
-        return known;
-      }
-
-      function matchingAssetsForEntry(entry) {
-        const keys = new Set([norm(entry.tag), ...(entry.aliases || []).map(norm)]);
-        return assets.filter((a) => getAssetTags(a).some((t) => keys.has(norm(t))));
-      }
-
-      const root = document.createElement("div");
-      root.className = "btd-wrap";
-
-      const statsEl = document.createElement("div");
-      statsEl.className = "btd-stats";
-
-      const tabsEl = document.createElement("div");
-      tabsEl.className = "btd-tabs";
-
-      const bodyEl = document.createElement("div");
-      bodyEl.className = "btd-wrap";
-
-      root.append(statsEl, tabsEl, bodyEl);
-      container.innerHTML = "";
-      container.appendChild(root);
-
-      let prefillTagValue = "";
-
-      function jumpToRegisterTag(tagName) {
-        prefillTagValue = String(tagName || "").trim();
-        editingId = null;
-        activeTab = "dict";
-        renderAll();
-      }
-
-      function renderStats() {
-        const allTags = buildTagStats();
-        const known = buildKnownTagSet();
-        const unregistered = allTags.filter((x) => !known.has(norm(x.tag))).length;
-        const boothLinked = assets.filter((a) => getBoothItemId(a) !== null).length;
-
-        statsEl.innerHTML = "";
-        const items = [
-          ["辞書登録タグ", String(entries.length)],
-          ["ライブラリ総タグ", String(allTags.length)],
-          ["未辞書タグ", String(unregistered)],
-          ["BOOTH連携アセット", String(boothLinked)],
-        ];
-        for (const [label, num] of items) {
-          const box = document.createElement("div");
-          box.className = "btd-stat";
-          const nEl = document.createElement("div");
-          nEl.className = "btd-stat-num";
-          nEl.textContent = num;
-          const lEl = document.createElement("div");
-          lEl.className = "btd-stat-lbl";
-          lEl.textContent = label;
-          box.append(nEl, lEl);
-          statsEl.appendChild(box);
-        }
-      }
-
-      function renderTabs() {
-        tabsEl.innerHTML = "";
-        const defs = [
-          ["dict", "タグ辞書"],
-          ["booth", "BOOTHタグ連動"],
-          ["apply", "ルール一括反映"],
-        ];
-        for (const [id, label] of defs) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "btd-tab" + (activeTab === id ? " active" : "");
-          btn.dataset.btdTab = id;
-          btn.textContent = label;
-          btn.addEventListener("click", () => {
-            activeTab = id;
-            renderAll();
-          });
-          tabsEl.appendChild(btn);
-        }
-        const refreshBtn = document.createElement("button");
-        refreshBtn.type = "button";
-        refreshBtn.className = "btd-btn sm";
-        refreshBtn.style.marginLeft = "auto";
-        refreshBtn.textContent = "↻ ライブラリ再読込";
-        refreshBtn.addEventListener("click", async () => {
-          await reloadAssets();
-          renderAll();
-          api.toast("ライブラリ最新状態を読み込みました", "ok");
-        });
-        tabsEl.appendChild(refreshBtn);
-      }
-
-      function renderDictTab() {
-        const editingEntry = editingId ? entries.find((e) => e.id === editingId) || null : null;
-
-        // Form card
-        const formCard = document.createElement("div");
-        formCard.className = "btd-card";
-
-        const formHead = document.createElement("div");
-        formHead.className = "btd-between";
-        const formTitle = document.createElement("strong");
-        formTitle.textContent = editingEntry ? `辞書エントリを編集: ${editingEntry.tag}` : "BOOTHタグ辞書エントリの登録";
-
-        const headBtns = document.createElement("div");
-        headBtns.className = "btd-row";
-        const presetBtn = document.createElement("button");
-        presetBtn.type = "button";
-        presetBtn.className = "btd-btn sm";
-        presetBtn.id = "btd-load-presets";
-        presetBtn.textContent = "＋ VRChat定番プリセット追加";
-        presetBtn.addEventListener("click", async () => {
-          const existing = new Set(entries.map((e) => norm(e.tag)));
-          let added = 0;
-          const now = new Date().toLocaleString();
-          for (const p of VRCHAT_PRESETS) {
-            if (!existing.has(norm(p.tag))) {
-              entries.push({
-                id: `btd_preset_${Date.now()}_${added}`,
-                tag: p.tag,
-                category: p.category,
-                aliases: [...p.aliases],
-                autoTags: [...p.autoTags],
-                note: p.note,
-                updatedAt: now,
-              });
-              existing.add(norm(p.tag));
-              added += 1;
-            }
-          }
-          if (added > 0) {
-            await saveEntries();
-            api.toast(`定番タグ辞書を ${added} 件追加しました`, "ok");
-            renderAll();
-          } else {
-            api.toast("定番プリセットはすべて登録済みです", "info");
-          }
-        });
-
-        const jsonToggleBtn = document.createElement("button");
-        jsonToggleBtn.type = "button";
-        jsonToggleBtn.className = "btd-btn sm";
-        jsonToggleBtn.textContent = showJsonTool ? "JSON入出力を閉じる" : "JSON入出力";
-        jsonToggleBtn.addEventListener("click", () => {
-          showJsonTool = !showJsonTool;
-          renderAll();
-        });
-        headBtns.append(presetBtn, jsonToggleBtn);
-        formHead.append(formTitle, headBtns);
-        formCard.appendChild(formHead);
-
-        const row1 = document.createElement("div");
-        row1.className = "btd-grid-2";
-
-        const tagField = document.createElement("div");
-        tagField.className = "btd-field";
-        const tagLbl = document.createElement("label");
-        tagLbl.className = "btd-label";
-        tagLbl.textContent = "正規タグ名（統一先の名前）*";
-        const tagInput = document.createElement("input");
-        tagInput.className = "btd-input";
-        tagInput.id = "btd-input-tag";
-        tagInput.placeholder = "例: マヌカ / lilToon / 3D衣装";
-        tagInput.value = editingEntry ? editingEntry.tag : prefillTagValue;
-        prefillTagValue = "";
-        tagField.append(tagLbl, tagInput);
-
-        const catField = document.createElement("div");
-        catField.className = "btd-field";
-        const catLbl = document.createElement("label");
-        catLbl.className = "btd-label";
-        catLbl.textContent = "分類";
-        const catSel = document.createElement("select");
-        catSel.className = "btd-select";
-        catSel.id = "btd-input-cat";
-        for (const c of CATEGORIES) {
-          const opt = document.createElement("option");
-          opt.value = c;
-          opt.textContent = c;
-          if ((editingEntry ? editingEntry.category : "その他") === c) opt.selected = true;
-          catSel.appendChild(opt);
-        }
-        catField.append(catLbl, catSel);
-        row1.append(tagField, catField);
-        formCard.appendChild(row1);
-
-        const row2 = document.createElement("div");
-        row2.className = "btd-grid-2";
-
-        const aliasField = document.createElement("div");
-        aliasField.className = "btd-field";
-        const aliasLbl = document.createElement("label");
-        aliasLbl.className = "btd-label";
-        aliasLbl.textContent = "BOOTH別名・表記ゆれ（カンマ区切り）";
-        const aliasInput = document.createElement("input");
-        aliasInput.className = "btd-input";
-        aliasInput.id = "btd-input-aliases";
-        aliasInput.placeholder = "例: Manuka対応, マヌカ対応, Manuka";
-        aliasInput.value = editingEntry ? (editingEntry.aliases || []).join(", ") : "";
-        aliasField.append(aliasLbl, aliasInput);
-
-        const autoField = document.createElement("div");
-        autoField.className = "btd-field";
-        const autoLbl = document.createElement("label");
-        autoLbl.className = "btd-label";
-        autoLbl.textContent = "連動して自動追加するタグ（任意・カンマ区切り）";
-        const autoInput = document.createElement("input");
-        autoInput.className = "btd-input";
-        autoInput.id = "btd-input-autotags";
-        autoInput.placeholder = "例: 対応衣装, 改変候補";
-        autoInput.value = editingEntry ? (editingEntry.autoTags || []).join(", ") : "";
-        autoField.append(autoLbl, autoInput);
-        row2.append(aliasField, autoField);
-        formCard.appendChild(row2);
-
-        const noteField = document.createElement("div");
-        noteField.className = "btd-field";
-        const noteLbl = document.createElement("label");
-        noteLbl.className = "btd-label";
-        noteLbl.textContent = "意味・改変メモ・注意事項";
-        const noteInput = document.createElement("textarea");
-        noteInput.className = "btd-textarea";
-        noteInput.id = "btd-input-note";
-        noteInput.placeholder = "例: 素体互換やシェーダー数値、利用規約上の注意点など";
-        noteInput.value = editingEntry ? editingEntry.note : "";
-        noteField.append(noteLbl, noteInput);
-        formCard.appendChild(noteField);
-
-        const actRow = document.createElement("div");
-        actRow.className = "btd-row";
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "btd-btn primary";
-        saveBtn.id = "btd-save-entry";
-        saveBtn.textContent = editingEntry ? "辞書を更新" : "辞書に保存";
-        saveBtn.addEventListener("click", async () => {
-          const tag = tagInput.value.trim();
-          if (!tag) {
-            api.toast("正規タグ名を入力してください", "warn");
-            return;
-          }
-          const aliases = splitCsv(aliasInput.value).filter((x) => x !== tag);
-          const autoTags = splitCsv(autoInput.value).filter((x) => norm(x) !== norm(tag));
-          const now = new Date().toLocaleString();
-          const record = {
-            id: editingEntry ? editingEntry.id : `btd_${Date.now()}`,
-            tag,
-            category: catSel.value || "その他",
-            aliases,
-            autoTags,
-            note: noteInput.value.trim(),
-            updatedAt: now,
-          };
-          const sameIdx = entries.findIndex((e) =>
-            editingEntry ? e.id === editingEntry.id : norm(e.tag) === norm(tag)
-          );
-          if (sameIdx >= 0) {
-            entries[sameIdx] = { ...entries[sameIdx], ...record };
-          } else {
-            entries.unshift(record);
-          }
-          editingId = null;
-          await saveEntries();
-          api.toast(`辞書「${tag}」を保存しました`, "ok");
-          renderAll();
-        });
-        actRow.appendChild(saveBtn);
-
-        if (editingEntry) {
-          const cancelBtn = document.createElement("button");
-          cancelBtn.type = "button";
-          cancelBtn.className = "btd-btn";
-          cancelBtn.textContent = "編集キャンセル";
-          cancelBtn.addEventListener("click", () => {
-            editingId = null;
-            renderAll();
-          });
-          actRow.appendChild(cancelBtn);
-        }
-        formCard.appendChild(actRow);
-
-        if (showJsonTool) {
-          const jsonBox = document.createElement("div");
-          jsonBox.className = "btd-item";
-          const jLabel = document.createElement("div");
-          jLabel.className = "btd-muted";
-          jLabel.textContent = "現在の辞書をJSONでバックアップ・復元（マージ）できます。";
-          const jArea = document.createElement("textarea");
-          jArea.className = "btd-textarea";
-          jArea.style.minHeight = "110px";
-          jArea.style.fontFamily = "monospace";
-          jArea.value = JSON.stringify(entries, null, 2);
-          const jRow = document.createElement("div");
-          jRow.className = "btd-row";
-          const importBtn = document.createElement("button");
-          importBtn.type = "button";
-          importBtn.className = "btd-btn primary sm";
-          importBtn.textContent = "JSONからマージ取込";
-          importBtn.addEventListener("click", async () => {
-            try {
-              const parsed = JSON.parse(jArea.value);
-              const incoming = sanitizeEntries(parsed);
-              if (!incoming.length) {
-                api.toast("取り込み可能な辞書エントリがありません", "warn");
-                return;
-              }
-              const byNorm = new Map(entries.map((e, i) => [norm(e.tag), i]));
-              for (const inc of incoming) {
-                const idx = byNorm.get(norm(inc.tag));
-                if (idx !== undefined) {
-                  entries[idx] = { ...entries[idx], ...inc, id: entries[idx].id };
-                } else {
-                  byNorm.set(norm(inc.tag), entries.length);
-                  entries.push(inc);
-                }
-              }
-              await saveEntries();
-              api.toast(`${incoming.length} 件の辞書エントリを反映しました`, "ok");
-              renderAll();
-            } catch (err) {
-              api.toast(`JSONの解析に失敗しました: ${err}`, "error");
-            }
-          });
-          jRow.appendChild(importBtn);
-          jsonBox.append(jLabel, jArea, jRow);
-          formCard.appendChild(jsonBox);
-        }
-
-        bodyEl.appendChild(formCard);
-
-        // Filter + List
-        const filterRow = document.createElement("div");
-        filterRow.className = "btd-grid-2";
-        const qInput = document.createElement("input");
-        qInput.className = "btd-input";
-        qInput.placeholder = "タグ名・別名・メモで辞書を検索...";
-        const catFilter = document.createElement("select");
-        catFilter.className = "btd-select";
-        const allOpt = document.createElement("option");
-        allOpt.value = "";
-        allOpt.textContent = "すべての分類";
-        catFilter.appendChild(allOpt);
-        for (const c of CATEGORIES) {
-          const opt = document.createElement("option");
-          opt.value = c;
-          opt.textContent = c;
-          catFilter.appendChild(opt);
-        }
-        filterRow.append(qInput, catFilter);
-        bodyEl.appendChild(filterRow);
-
-        const listEl = document.createElement("div");
-        listEl.className = "btd-wrap";
-        listEl.id = "btd-dict-list";
-        bodyEl.appendChild(listEl);
-
-        function drawDictList() {
-          const q = norm(qInput.value);
-          const cf = catFilter.value;
-          listEl.innerHTML = "";
-          const filtered = entries.filter((e) => {
-            if (cf && e.category !== cf) return false;
-            if (!q) return true;
-            return (
-              norm(e.tag).includes(q) ||
-              norm(e.note).includes(q) ||
-              (e.aliases || []).some((a) => norm(a).includes(q)) ||
-              (e.autoTags || []).some((a) => norm(a).includes(q))
-            );
-          });
-          if (!filtered.length) {
-            const empty = document.createElement("div");
-            empty.className = "btd-muted";
-            empty.textContent = entries.length
-              ? "条件に一致する辞書エントリがありません。"
-              : "まだ辞書エントリがありません。上のフォームまたは「VRChat定番プリセット追加」から登録できます。";
-            listEl.appendChild(empty);
-            return;
-          }
-          for (const item of filtered) {
-            const matched = matchingAssetsForEntry(item);
-            const card = document.createElement("div");
-            card.className = "btd-item";
-
-            const head = document.createElement("div");
-            head.className = "btd-between";
-            const left = document.createElement("div");
-            left.className = "btd-row";
-            const titleEl = document.createElement("strong");
-            titleEl.textContent = item.tag;
-            const catBadge = document.createElement("span");
-            catBadge.className = "btd-badge";
-            catBadge.textContent = item.category;
-            const cntBadge = document.createElement("span");
-            cntBadge.className = "btd-badge accent";
-            cntBadge.textContent = `一致アセット ${matched.length}件`;
-            left.append(titleEl, catBadge, cntBadge);
-
-            const btns = document.createElement("div");
-            btns.className = "btd-row";
-            const editBtn = document.createElement("button");
-            editBtn.type = "button";
-            editBtn.className = "btd-btn sm";
-            editBtn.textContent = "編集";
-            editBtn.addEventListener("click", () => {
-              editingId = item.id;
-              renderAll();
-            });
-            const delBtn = document.createElement("button");
-            delBtn.type = "button";
-            delBtn.className = "btd-btn sm";
-            delBtn.textContent = "削除";
-            delBtn.addEventListener("click", async () => {
-              entries = entries.filter((x) => x.id !== item.id);
-              if (editingId === item.id) editingId = null;
-              await saveEntries();
-              api.toast(`辞書「${item.tag}」を削除しました`, "info");
-              renderAll();
-            });
-            btns.append(editBtn, delBtn);
-            head.append(left, btns);
-            card.appendChild(head);
-
-            if ((item.aliases || []).length > 0 || (item.autoTags || []).length > 0) {
-              const chipRow = document.createElement("div");
-              chipRow.className = "btd-chip-row";
-              for (const al of item.aliases || []) {
-                const c = document.createElement("span");
-                c.className = "btd-badge warn";
-                c.textContent = `別名: ${al}`;
-                chipRow.appendChild(c);
-              }
-              for (const at of item.autoTags || []) {
-                const c = document.createElement("span");
-                c.className = "btd-badge add";
-                c.textContent = `連動付与: +${at}`;
-                chipRow.appendChild(c);
-              }
-              card.appendChild(chipRow);
-            }
-
-            if (item.note) {
-              const noteEl = document.createElement("div");
-              noteEl.style.whiteSpace = "pre-wrap";
-              noteEl.style.fontSize = "13px";
-              noteEl.textContent = item.note;
-              card.appendChild(noteEl);
-            }
-
-            if (matched.length > 0) {
-              const previewEl = document.createElement("div");
-              previewEl.className = "btd-muted";
-              const names = matched.slice(0, 4).map(getAssetName).join(" / ");
-              previewEl.textContent = `該当アセット: ${names}${matched.length > 4 ? ` 他${matched.length - 4}件` : ""}`;
-              card.appendChild(previewEl);
-            }
-
-            listEl.appendChild(card);
-          }
-        }
-
-        qInput.addEventListener("input", drawDictList);
-        catFilter.addEventListener("change", drawDictList);
-        drawDictList();
-      }
-
-      function renderBoothTab() {
-        const boothAssets = assets
-          .map((a) => ({ asset: a, boothItemId: getBoothItemId(a) }))
-          .filter((x) => x.boothItemId !== null);
-
-        // Section A: Fetch latest BOOTH tags
-        const syncCard = document.createElement("div");
-        syncCard.className = "btd-card";
-
-        const sHead = document.createElement("div");
-        sHead.className = "btd-between";
-        const sTitle = document.createElement("strong");
-        sTitle.textContent = "BOOTH商品ページから最新タグを取得・連動";
-        const sActions = document.createElement("div");
-        sActions.className = "btd-row";
-
-        const selTopBtn = document.createElement("button");
-        selTopBtn.type = "button";
-        selTopBtn.className = "btd-btn sm";
-        selTopBtn.textContent = "先頭20件を選択";
-        selTopBtn.disabled = boothAssets.length === 0;
-        selTopBtn.addEventListener("click", () => {
-          selectedBoothIds = new Set(boothAssets.slice(0, 20).map((x) => x.boothItemId));
-          renderAll();
-        });
-
-        const fetchBtn = document.createElement("button");
-        fetchBtn.type = "button";
-        fetchBtn.className = "btd-btn primary sm";
-        fetchBtn.id = "btd-fetch-booth-tags";
-        fetchBtn.textContent = "選択したBOOTHタグを取得";
-        fetchBtn.disabled = boothAssets.length === 0;
-        fetchBtn.addEventListener("click", async () => {
-          const ids = Array.from(selectedBoothIds);
-          const targetIds = ids.length ? ids.slice(0, 20) : boothAssets.slice(0, 20).map((x) => x.boothItemId);
-          if (!targetIds.length) {
-            api.toast("BOOTH ID を持つアセットがありません", "warn");
-            return;
-          }
-          fetchBtn.disabled = true;
-          fetchBtn.textContent = "BOOTHから取得中...";
+        async reloadAssets() {
           try {
-            const res = await api.assets.fetchBoothTags(targetIds);
-            const now = new Date().toLocaleString();
-            for (const item of res.items || []) {
-              boothCache[String(item.boothItemId)] = {
-                title: item.title || "",
-                creator: item.creator || "",
-                tags: Array.isArray(item.tags) ? item.tags : [],
-                shopItemUrl: item.shopItemUrl || "",
-                fetchedAt: now,
-              };
-            }
-            await saveBoothCache();
-            const errMsg = res.errorCount ? `（失敗 ${res.errorCount} 件）` : "";
-            api.toast(`BOOTHタグを ${res.fetchedCount || 0} 件取得しました${errMsg}`, "ok");
-            renderAll();
+            this.assets = (await api.assets.list()) || [];
           } catch (err) {
-            api.toast(`BOOTHタグ取得に失敗: ${err}`, "error");
-            renderAll();
+            this.assets = [];
+            api.toast(`アセット一覧の読み込みに失敗: ${err}`, "error");
           }
-        });
-        sActions.append(selTopBtn, fetchBtn);
-        sHead.append(sTitle, sActions);
-        syncCard.appendChild(sHead);
-
-        const allowChk = document.createElement("label");
-        allowChk.className = "btd-check-row";
-        const allowBox = document.createElement("input");
-        allowBox.type = "checkbox";
-        allowBox.checked = allowIfRunning;
-        allowBox.addEventListener("change", () => {
-          allowIfRunning = allowBox.checked;
-        });
-        allowChk.append(allowBox, document.createTextNode("KonoAsset起動中でもタグ取り込みを許可する"));
-        syncCard.appendChild(allowChk);
-
-        if (!boothAssets.length) {
-          const empty = document.createElement("div");
-          empty.className = "btd-muted";
-          empty.textContent = "BOOTH商品IDが紐づいたアセットがまだありません。BOOTH URL付きアセットを登録するとここから最新タグを取得できます。";
-          syncCard.appendChild(empty);
-        } else {
-          const known = buildKnownTagSet();
-          const listWrap = document.createElement("div");
-          listWrap.className = "btd-scroll";
-          for (const { asset, boothItemId } of boothAssets) {
-            const cached = boothCache[String(boothItemId)] || null;
-            const currentTags = getAssetTags(asset);
-            const currentSet = new Set(currentTags.map(norm));
-
-            const rowCard = document.createElement("div");
-            rowCard.className = "btd-item";
-
-            const top = document.createElement("div");
-            top.className = "btd-between";
-            const chkLabel = document.createElement("label");
-            chkLabel.className = "btd-check-row";
-            const cb = document.createElement("input");
-            cb.type = "checkbox";
-            cb.checked = selectedBoothIds.has(boothItemId);
-            cb.addEventListener("change", () => {
-              if (cb.checked) selectedBoothIds.add(boothItemId);
-              else selectedBoothIds.delete(boothItemId);
-            });
-            const nameStrong = document.createElement("strong");
-            nameStrong.textContent = `${getAssetName(asset)} (#${boothItemId})`;
-            chkLabel.append(cb, nameStrong);
-            top.appendChild(chkLabel);
-
-            if (cached) {
-              const missingOnAsset = (cached.tags || []).filter((t) => !currentSet.has(norm(t)));
-              if (missingOnAsset.length > 0) {
-                const syncAssetBtn = document.createElement("button");
-                syncAssetBtn.type = "button";
-                syncAssetBtn.className = "btd-btn primary sm";
-                syncAssetBtn.dataset.syncBoothAsset = asset.id;
-                syncAssetBtn.textContent = `未登録BOOTHタグ ${missingOnAsset.length}件を取り込む`;
-                syncAssetBtn.addEventListener("click", async () => {
-                  syncAssetBtn.disabled = true;
-                  try {
-                    await api.assets.bulkUpdate({
-                      assetIds: [asset.id],
-                      addTags: missingOnAsset,
-                      dryRun: false,
-                      allowIfRunning,
-                    });
-                    await reloadAssets();
-                    api.toast(`「${getAssetName(asset)}」へ ${missingOnAsset.length} 件のBOOTHタグを追加しました`, "ok");
-                    renderAll();
-                  } catch (err) {
-                    api.toast(`タグ取り込み失敗: ${err}`, "error");
-                    syncAssetBtn.disabled = false;
-                  }
-                });
-                top.appendChild(syncAssetBtn);
-              } else {
-                const syncedBadge = document.createElement("span");
-                syncedBadge.className = "btd-badge add";
-                syncedBadge.textContent = "同期済み";
-                top.appendChild(syncedBadge);
-              }
-            }
-            rowCard.appendChild(top);
-
-            if (cached) {
-              const chipRow = document.createElement("div");
-              chipRow.className = "btd-chip-row";
-              for (const t of cached.tags || []) {
-                const isNew = !currentSet.has(norm(t));
-                const chip = document.createElement("span");
-                chip.className = "btd-tag-chip" + (isNew ? " new-tag" : "");
-                chip.appendChild(document.createTextNode(isNew ? `NEW ${t}` : t));
-                if (!known.has(norm(t))) {
-                  const addDictBtn = document.createElement("button");
-                  addDictBtn.type = "button";
-                  addDictBtn.className = "btd-chip-act";
-                  addDictBtn.title = "このタグを辞書へ登録";
-                  addDictBtn.textContent = "＋辞書";
-                  addDictBtn.addEventListener("click", () => jumpToRegisterTag(t));
-                  chip.appendChild(addDictBtn);
-                }
-                chipRow.appendChild(chip);
-              }
-              rowCard.appendChild(chipRow);
-              const meta = document.createElement("div");
-              meta.className = "btd-muted";
-              meta.textContent = `取得日時: ${cached.fetchedAt || "-"}`;
-              rowCard.appendChild(meta);
-            } else {
-              const hint = document.createElement("div");
-              hint.className = "btd-muted";
-              hint.textContent = "未取得（上の「選択したBOOTHタグを取得」で最新タグを取得できます）";
-              rowCard.appendChild(hint);
-            }
-
-            listWrap.appendChild(rowCard);
+        },
+        async saveEntries() {
+          await api.storage.set(DICT_KEY, this.entries);
+        },
+        async saveBoothCache() {
+          const keys = Object.keys(this.boothCache);
+          if (keys.length > MAX_CACHE_ITEMS) {
+            keys
+              .sort((a, b) => String(this.boothCache[a]?.fetchedAt || "").localeCompare(String(this.boothCache[b]?.fetchedAt || "")))
+              .slice(0, keys.length - MAX_CACHE_ITEMS)
+              .forEach((k) => delete this.boothCache[k]);
           }
-          syncCard.appendChild(listWrap);
-        }
-        bodyEl.appendChild(syncCard);
+          await api.storage.set(CACHE_KEY, this.boothCache);
+        },
+        jumpToRegisterTag(tagName) {
+          this.prefillTagValue = String(tagName || "").trim();
+          this.editingId = null;
+          this.activeTab = "dict";
+          this.renderAll();
+        },
+        renderAll() {
+          renderStats(statsEl, this);
+          renderTabs(tabsEl, this);
+          clearEl(bodyEl);
+          if (this.activeTab === "dict") renderDictTab(bodyEl, this);
+          else if (this.activeTab === "booth") renderBoothTab(bodyEl, this);
+          else renderApplyTab(bodyEl, this);
+        },
+      };
 
-        // Section B: Library tags overview
-        const libCard = document.createElement("div");
-        libCard.className = "btd-card";
-        const libHead = document.createElement("strong");
-        libHead.textContent = "ライブラリ内タグ一覧（辞書未登録タグをワンクリック登録）";
-        libCard.appendChild(libHead);
-
-        const allTags = buildTagStats();
-        const known = buildKnownTagSet();
-        if (!allTags.length) {
-          const empty = document.createElement("div");
-          empty.className = "btd-muted";
-          empty.textContent = "ライブラリにタグ付きアセットがありません。";
-          libCard.appendChild(empty);
-        } else {
-          const chipRow = document.createElement("div");
-          chipRow.className = "btd-chip-row";
-          for (const item of allTags.slice(0, 120)) {
-            const isKnown = known.has(norm(item.tag));
-            const chip = document.createElement("span");
-            chip.className = "btd-tag-chip" + (isKnown ? "" : " new-tag");
-            chip.appendChild(document.createTextNode(`${item.tag} (${item.count})`));
-            if (!isKnown) {
-              const btn = document.createElement("button");
-              btn.type = "button";
-              btn.className = "btd-chip-act";
-              btn.textContent = "＋辞書";
-              btn.addEventListener("click", () => jumpToRegisterTag(item.tag));
-              chip.appendChild(btn);
-            }
-            chipRow.appendChild(chip);
-          }
-          libCard.appendChild(chipRow);
-        }
-        bodyEl.appendChild(libCard);
-      }
-
-      function renderApplyTab() {
-        const card = document.createElement("div");
-        card.className = "btd-card";
-
-        const title = document.createElement("strong");
-        title.textContent = "辞書ルールでアセットのタグを一括正規化・連動付与";
-        const desc = document.createElement("div");
-        desc.className = "btd-muted";
-        desc.textContent =
-          "辞書に登録した「BOOTH別名・表記ゆれ → 正規タグ名」および「連動自動追加タグ」を全アセットへ適用します。必ずプレビュー（Dry-Run）で差分を確認してから反映されます。";
-
-        const opt1 = document.createElement("label");
-        opt1.className = "btd-check-row";
-        const cb1 = document.createElement("input");
-        cb1.type = "checkbox";
-        cb1.checked = replaceAliases;
-        cb1.addEventListener("change", () => {
-          replaceAliases = cb1.checked;
-          latestPreview = null;
-          renderAll();
-        });
-        opt1.append(cb1, document.createTextNode("表記ゆれ別名を正規タグへ置換する（OFFにすると旧タグを残したまま正規タグを追加）"));
-
-        const opt2 = document.createElement("label");
-        opt2.className = "btd-check-row";
-        const cb2 = document.createElement("input");
-        cb2.type = "checkbox";
-        cb2.checked = allowIfRunning;
-        cb2.addEventListener("change", () => {
-          allowIfRunning = cb2.checked;
-        });
-        opt2.append(cb2, document.createTextNode("KonoAsset起動中でも書き込みを許可する（allowIfRunning）"));
-
-        const btnRow = document.createElement("div");
-        btnRow.className = "btd-row";
-
-        const previewBtn = document.createElement("button");
-        previewBtn.type = "button";
-        previewBtn.className = "btd-btn primary";
-        previewBtn.id = "btd-preview-rules";
-        previewBtn.textContent = "プレビュー（Dry-Run）を作成";
-        previewBtn.addEventListener("click", async () => {
-          await reloadAssets();
-          const plan = computeTagRulePlan(assets, entries, replaceAliases);
-          if (!plan.length) {
-            latestPreview = [];
-            api.toast("辞書ルールに該当する変更はありませんでした", "info");
-            renderAll();
-            return;
-          }
-          previewBtn.disabled = true;
-          previewBtn.textContent = "プレビュー検証中...";
-          try {
-            const verified = [];
-            for (const step of plan) {
-              const dryRes = await api.assets.bulkUpdate({
-                assetIds: [step.assetId],
-                addTags: step.addTags,
-                removeTags: step.removeTags,
-                dryRun: true,
-                allowIfRunning,
-              });
-              if ((dryRes.updatedCount || 0) > 0) {
-                verified.push({ ...step, dryRunChanges: dryRes.changes || [] });
-              }
-            }
-            latestPreview = verified;
-            api.toast(`${verified.length} 件のアセットで変更プレビューを作成しました`, "ok");
-            renderAll();
-          } catch (err) {
-            api.toast(`プレビュー検証に失敗: ${err}`, "error");
-            renderAll();
-          }
-        });
-
-        const applyBtn = document.createElement("button");
-        applyBtn.type = "button";
-        applyBtn.className = "btd-btn primary";
-        applyBtn.id = "btd-apply-rules";
-        applyBtn.textContent = "プレビュー内容を反映する";
-        applyBtn.disabled = !Array.isArray(latestPreview) || latestPreview.length === 0;
-        applyBtn.addEventListener("click", async () => {
-          if (!Array.isArray(latestPreview) || !latestPreview.length) return;
-          applyBtn.disabled = true;
-          applyBtn.textContent = "反映中...";
-          let updatedTotal = 0;
-          try {
-            for (const step of latestPreview) {
-              const res = await api.assets.bulkUpdate({
-                assetIds: [step.assetId],
-                addTags: step.addTags,
-                removeTags: step.removeTags,
-                dryRun: false,
-                allowIfRunning,
-              });
-              updatedTotal += Number(res.updatedCount || 0);
-            }
-            latestPreview = null;
-            await reloadAssets();
-            api.toast(`${updatedTotal} 件のアセットへ辞書ルールを反映しました`, "ok");
-            renderAll();
-          } catch (err) {
-            api.toast(`一括反映に失敗: ${err}`, "error");
-            renderAll();
-          }
-        });
-
-        btnRow.append(previewBtn, applyBtn);
-        card.append(title, desc, opt1, opt2, btnRow);
-        bodyEl.appendChild(card);
-
-        if (Array.isArray(latestPreview)) {
-          const prevCard = document.createElement("div");
-          prevCard.className = "btd-card";
-          prevCard.id = "btd-preview-result";
-          const pHead = document.createElement("strong");
-          pHead.textContent = latestPreview.length
-            ? `変更プレビュー（対象 ${latestPreview.length} 件）`
-            : "変更対象のアセットはありません（すでに統一済みです）。";
-          prevCard.appendChild(pHead);
-
-          for (const step of latestPreview) {
-            const row = document.createElement("div");
-            row.className = "btd-item";
-            const nameEl = document.createElement("strong");
-            nameEl.textContent = step.assetName;
-            const chips = document.createElement("div");
-            chips.className = "btd-chip-row";
-            for (const t of step.addTags) {
-              const b = document.createElement("span");
-              b.className = "btd-badge add";
-              b.textContent = `+ ${t}`;
-              chips.appendChild(b);
-            }
-            for (const t of step.removeTags) {
-              const b = document.createElement("span");
-              b.className = "btd-badge remove";
-              b.textContent = `- ${t}`;
-              chips.appendChild(b);
-            }
-            const why = document.createElement("div");
-            why.className = "btd-muted";
-            why.textContent = `適用ルール: ${step.reasons.join(" / ")}`;
-            row.append(nameEl, chips, why);
-            prevCard.appendChild(row);
-          }
-          bodyEl.appendChild(prevCard);
-        }
-      }
-
-      function renderAll() {
-        renderStats();
-        renderTabs();
-        bodyEl.innerHTML = "";
-        if (activeTab === "dict") renderDictTab();
-        else if (activeTab === "booth") renderBoothTab();
-        else renderApplyTab();
-      }
-
-      await reloadAssets();
-      renderAll();
+      clearEl(container);
+      container.appendChild(el("div", { className: "btd-wrap" }, statsEl, tabsEl, bodyEl));
+      await ctx.reloadAssets();
+      ctx.renderAll();
     },
   });
 })(api);

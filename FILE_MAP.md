@@ -100,18 +100,23 @@
 | `plugin-frame.js` / `i18n.js` / `port_sync.js` | プラグイン iframe サンドボックス、多言語ヘルパー、ポート同期 |
 | `locales/{ja,en,ko,zh-CN,zh-TW}.json`・`_locales/*` | 5 言語の翻訳辞書 |
 
-### 2-4. `KonoAsset-Ext/bundled_plugins/`（公式同梱プラグイン 5 種）
+### 2-4. `KonoAsset-Ext/bundled_plugins/`（公式同梱プラグイン 10 種・うち 1 種 retired）
 
-各フォルダ共通で `manifest.json`（定義・権限）、`renderer.js`（UI/処理）、`style.css`（見た目）で構成。`pack.json` が同梱パック全体の目次。
+各フォルダ共通で `manifest.json`（定義・権限）、`renderer.js`（UI/処理・単一ファイル完結）、`style.css`（見た目）で構成。`pack.json` が同梱パック全体の目次。
 
 | フォルダ（プラグイン ID） | 名称 | 中身・役割 |
 |---|---|---|
-| `bundled_plugins/pack.json` | 同梱パック一覧 | 公式同梱プラグイン 5 種のメタ情報・インストール定義 |
+| `bundled_plugins/pack.json` | 同梱パック一覧 | 公式同梱プラグイン 10 種（アクティブ 9 種＋移行互換 1 種）のメタ情報・インストール定義 |
 | `official-asset-notes/` | アセット辞書・メモ帳 | 改変数値・シェーダー設定・用語辞書・アセット別メモをプラグイン専用領域へ保存 |
 | `official-booth-tag-dictionary/` | BOOTH タグ連動辞書 | 登録アセット＆BOOTH タグを自動集計し、表記ゆれ統一ルール管理＆プレビュー付き一括反映 |
-| `official-library-insights/` | ライブラリ整理チェッカー | アセット種別内訳・タグ/カテゴリ/メモ未設定を読み取り専用で集計 |
-| `official-outfit-checklist/` | VRChat 改変チェックリスト | PhysBone・シェーダー・軽量化・クレジット等アップロード前チェック項目管理 |
+| `official-library-insights/` | ライブラリ整理チェッカー | アセット種別内訳・タグ/カテゴリ/メモ未設定を読み取り専用で集計（おまけチェックリスト統合済み） |
+| `official-outfit-checklist/` | VRChat 改変チェックリスト（retired） | 旧独立プラグイン（`official-library-insights` へ統合済み・既存移行互換のため保持） |
 | `official-theme-pack/` | カスタムテーマスタジオ | 配色・背景メディア（静止画/GIF/動画）・すりガラス透過・角丸・カスタムフォント（`.ttf/.otf/.woff2`）設定 |
+| `official-license-credits/` | ライセンス＆クレジット生成 | 登録アセットの商用利用・改変・クレジット表記要件を集計してクレジット一覧を出力 |
+| `official-github-importer/` | GitHub アセット取込補助 | GitHub URL / Release JSON から登録用ペイロードと添付ファイル一覧を整形 |
+| `official-site-templates/` | サイト別登録テンプレート | BOOTH 以外の配布サイト向けメタデータ入力テンプレートを提供 |
+| `official-unused-assets/` | 未使用アセット点検 | タグ・カテゴリ・メモ未整備や長期間未整理のアセットを抽出して棚卸し支援 |
+| `official-update-diff-view/` | 更新差分ビュー | 登録アセットのバージョン・更新履歴の比較ビューを提供 |
 
 ### 2-5. `KonoAsset-Ext/sample_plugins/`（開発者・AI 向けガイド＆サンプル）
 
@@ -128,7 +133,7 @@
 | グループ | ファイル一覧 | 検証対象 |
 |---|---|---|
 | **配布・ランチャー・CI 検証 (`test_*.py`)** | `test_bridge_lifecycle.py`, `test_launcher.py`, `test_launchers.py`, `test_workflow_security.py` | NSIS 同梱構成、旧 `backend/` 撤去確認、Windows ランチャー引数安全化、GitHub Actions 固定・セキュリティ確認 |
-| **セキュリティ・設定・互換単体検証 (`*.cjs`)** | `frontend_settings.cjs`, `port_sync.cjs`, `sanitize_css.cjs`, `theme_pack_state.cjs`, `dashboard_observer.cjs`, `download_review.cjs`, `languages.cjs`, `v02_i18n_and_locale.cjs`, `v02_perf_equivalence.cjs`, `v02_plugins.cjs` | 設定同期・CSP/XSS/プロトタイプ汚染・ポート検証・多言語辞書整合・検索等価性・同梱プラグイン検証 |
+| **セキュリティ・設定・互換単体検証 (`*.cjs`)** | `bundled_plugins_hygiene.cjs`, `frontend_settings.cjs`, `port_sync.cjs`, `sanitize_css.cjs`, `theme_pack_state.cjs`, `dashboard_observer.cjs`, `download_review.cjs`, `languages.cjs`, `v02_i18n_and_locale.cjs`, `v02_perf_equivalence.cjs`, `v02_plugins.cjs` | 設定同期・CSP/XSS/プロトタイプ汚染・ポート検証・多言語辞書整合・検索等価性・同梱プラグイン衛生/境界検証 |
 | **実機ブラウザ / 実ブリッジ E2E 検証 (`verify_*.cjs`, `plugin_browser.cjs`)** | `ui-bridge.js`, `verify_bridge_security.cjs`, `verify_mcp_ui.cjs`, `verify_boxes_r18_ui.cjs`, `verify_booth_tag_dict_ui.cjs`, `verify_preference_ui.cjs`, `verify_real_app_ui.cjs`, `verify_shortcuts_bundled_ui.cjs`, `verify_theme_studio_ui.cjs`, `plugin_browser.cjs` | Playwright / 実ビルド `KonoAsset-Bridge.exe` による実画面・セキュリティ境界・プラグイン動作確認 |
 
 ---
