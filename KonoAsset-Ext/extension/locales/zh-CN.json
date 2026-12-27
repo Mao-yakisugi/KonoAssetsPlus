@@ -403,5 +403,20 @@
   "popup.bridgePortSave": "保存",
   "popup.bridgePortReset": "默认",
   "popup.bridgePortSaved": "已将桥接端口更新为 {port}",
-  "popup.bridgePortInvalid": "请输入 1024–65535 之间的端口号（18322 为保留端口）"
+  "popup.bridgePortInvalid": "请输入 1024–65535 之间的端口号（18322 为保留端口）",
+  "popup.pairGuideTitle": "首次认证指南（无需复制粘贴）",
+  "popup.pairGuideBody": "首次安装浏览器扩展后，请点击 KonoAsset+Plus 本体「扩展功能」页面中的【应用并重启（同步认证）】或【重启并同步认证】按钮，认证信息将自动同步。",
+  "popup.pairRetryBtn": "立即重试自动认证",
+  "popup.manualPairingSummary": "高级：手动配对设置",
+  "popup.extIdPlaceholder": "扩展 ID",
+  "popup.extIdCopyBtn": "复制 ID",
+  "popup.bridgeTokenPlaceholder": "KonoAsset+Plus 连接令牌",
+  "popup.bridgeTokenSaveBtn": "保存",
+  "popup.autoPairOffline": "本地桥接服务无响应，请先启动 KonoAsset+Plus。",
+  "popup.autoPairNotListening": "当前未处于同步窗口期。请先点击 KonoAsset+Plus 本体的【重启并同步认证】按钮后重试。",
+  "popup.autoPairSuccess": "已自动同步认证信息！连接成功。",
+  "popup.extIdCopied": "已复制扩展 ID（请在 KonoAsset+Plus 设置中登记）",
+  "popup.extIdCopyFailed": "复制扩展 ID 失败",
+  "popup.tokenSaved": "已保存连接令牌，正在验证连接...",
+  "popup.tokenCleared": "已清除连接令牌"
 }

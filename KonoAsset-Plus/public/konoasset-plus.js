@@ -2236,6 +2236,16 @@
     browserExtSyncRestartBtn: ["再起動して認証同期（初回連携）","Restart & Sync Auth (First-time setup)","재시작 및 인증 동기화 (최초 연동)","重启并同步认证（首次配对）","重啟並同步認證（首次配對）"],
     browserExtSyncOpened: ["Web 拡張の自動認証同期（60 秒間）を開始しました。ブラウザ拡張を開くと自動で接続されます。","Started Web extension auto-auth sync (60s). Open the browser extension to connect automatically.","웹 확장 자동 인증 동기화(60초)를 시작했습니다. 브라우저 확장을 열면 자동으로 연결됩니다.","已开启浏览器扩展自动认证同步（60 秒）。打开浏览器扩展即可自动连接。","已開啟瀏覽器擴充自動認證同步（60 秒）。開啟瀏覽器擴充即可自動連線。"],
     browserExtManualPairing: ["上級者向け：手動ペアリング設定（通常は不要）","Advanced: Manual pairing (usually not needed)","고급: 수동 페어링 설정 (보통 필요 없음)","高级：手动配对设置（通常无需操作）","進階：手動配對設定（通常無需操作）"],
+    browserExtManualPairingDesc: ["別のカスタム拡張 ID を許可したい場合や、手動で接続トークンを貼り付けたい場合のみ使用します。","Use this only if you want to allow a custom extension ID or manually paste the bridge token.","다른 사용자 지정 확장 ID를 허용하거나 연결 토큰을 수동으로 붙여넣어야 할 때만 사용합니다.","仅在需要允许其他自定义扩展 ID 或手动粘贴连接令牌时使用。","僅在需要允許其他自訂擴充 ID 或手動貼上連線權杖時使用。"],
+    browserExtAllowedIdsPlaceholder: ["拡張機能 ID（例: abcdef... カンマ区切りで複数可）","Extension ID (e.g. abcdef..., comma-separated)","확장 기능 ID (예: abcdef... 쉼표로 여러 개 가능)","扩展 ID（例如 abcdef...，可用逗号分隔多个）","擴充功能 ID（例如 abcdef...，可用逗號分隔多個）"],
+    browserExtSaveIdsBtn: ["拡張 ID を保存","Save Extension IDs","확장 ID 저장","保存扩展 ID","儲存擴充 ID"],
+    browserExtCopyTokenBtn: ["接続トークンをコピー","Copy Bridge Token","연결 토큰 복사","复制连接令牌","複製連線權杖"],
+    browserExtPairingCount: ["登録済み拡張 ID: {count} 件","Registered extension IDs: {count}","등록된 확장 ID: {count}건","已登记扩展 ID：{count} 个","已登錄擴充 ID：{count} 個"],
+    browserExtPairingEmpty: ["未登録（カスタム拡張を使う場合はポップアップから ID をコピーして登録してください）","Not registered (copy the ID from the extension popup if using a custom build)","미등록 (사용자 지정 확장을 쓰는 경우 팝업에서 ID를 복사해 등록하세요)","未登记（如使用自定义扩展，请从弹窗复制 ID 并登记）","未登錄（若使用自訂擴充，請從彈窗複製 ID 並登錄）"],
+    browserExtPairingSavedToast: ["許可するブラウザ拡張 ID を保存しました（{count} 件）","Saved allowed browser extension IDs ({count})","허용할 브라우저 확장 ID를 저장했습니다 ({count}건)","已保存允许的浏览器扩展 ID（{count} 个）","已儲存允許的瀏覽器擴充 ID（{count} 個）"],
+    browserExtPairingSaveFailed: ["拡張 ID の保存に失敗しました: {error}","Failed to save extension IDs: {error}","확장 ID 저장 실패: {error}","保存扩展 ID 失败：{error}","儲存擴充 ID 失敗：{error}"],
+    browserExtTokenCopiedToast: ["接続トークンをコピーしました（ポート: {port}）","Copied bridge token (port: {port})","연결 토큰을 복사했습니다 (포트: {port})","已复制连接令牌（端口：{port}）","已複製連線權杖（連接埠：{port}）"],
+    browserExtTokenCopyFailed: ["トークン取得に失敗しました: {error}","Failed to retrieve token: {error}","토큰 가져오기 실패: {error}","获取令牌失败：{error}","取得權杖失敗：{error}"],
     browserExtStep1: ["① ブラウザで chrome://extensions（Edge も可）を開き、右上の「デベロッパー モード」を ON にします。","1. Open chrome://extensions in Chrome or Edge and turn ON Developer mode.","① 브라우저에서 chrome://extensions(Edge 포함)를 열고 「개발자 모드」를 켭니다.","① 在浏览器中打开 chrome://extensions（Edge 也适用），开启「开发者模式」。","① 在瀏覽器開啟 chrome://extensions（Edge 亦適用），開啟「開發人員模式」。"],
     browserExtStep2: ["②「パッケージ化されていない拡張機能を読み込む」を押し、extension フォルダの中は開かずにそのままフォルダごと指定します（ZIP のままは不可）。","2. Click Load unpacked and select the extension folder itself without opening inside it (do not select a ZIP file).","② 「압축해제된 확장 프로그램을 로드합니다」를 누르고 extension 폴더 안으로 들어가지 말고 폴더 자체를 선택하세요 (ZIP 파일 불가).","② 点击「加载已解压的扩展程序」，不要进入内部，直接选择整个 extension 文件夹（不支持直接选择 ZIP）。","② 點擊「載入未封裝項目」，不要點進內部，直接選擇整個 extension 資料夾（不支援直接選擇 ZIP）。"],
     browserExtStep3: ["③ Web 拡張を初めて入れたら、認証情報が自動で届くように【再起動して認証同期】ボタン（または上の【変更して再起動（認証同期）】）を 1 回押してください。コピペ不要で「接続済み」になります。","3. After installing the Web extension for the first time, click Restart & Sync Auth once so credentials sync automatically without copy-paste.","③ 웹 확장을 처음 설치했다면 인증 정보가 자동으로 전달되도록 【재시작 및 인증 동기화】 버튼을 한 번 누르세요. 복사·붙여넣기 없이 자동 연결됩니다.","③ 首次安装浏览器扩展后，点击一次「重启并同步认证」按钮即可自动同步认证信息，无需复制粘贴。","③ 首次安裝瀏覽器擴充後，點擊一次「重啟並同步認證」按鈕即可自動同步認證資訊，無需複製貼上。"],
@@ -2299,6 +2309,9 @@
       panel.querySelectorAll("[data-kp-label]").forEach((el) => {
         el.textContent = extensionText(el.dataset.kpLabel, lang);
       });
+      panel.querySelectorAll("[data-kp-placeholder]").forEach((el) => {
+        el.setAttribute("placeholder", extensionText(el.dataset.kpPlaceholder, lang));
+      });
       panel.querySelectorAll("[data-kp-plugin-i18n]").forEach((el) => {
         const key = el.dataset.kpPluginI18n;
         if (key) el.textContent = kpPluginT(key);
@@ -2326,6 +2339,7 @@
       applyMcpStatusToDom(_latestMcpStatus);
     }
     renderExtensionSetupCard(_latestExtensionSetup, lang);
+    if (typeof renderAllowedExtensionIdsStatus === "function") renderAllowedExtensionIdsStatus(lang);
     renderMigrationPreview(lang);
     if (typeof window.__kpRenderPlusUpdaterStatus === "function") window.__kpRenderPlusUpdaterStatus(lang);
     if (typeof window.__kpRenderTrayStatus === "function") window.__kpRenderTrayStatus(lang);
@@ -8173,9 +8187,18 @@
     if (btnCopyToken) btnCopyToken.disabled = false;
   }
 
-  async function refreshAllowedExtensionIds() {
-    const input = document.getElementById("kp-ext-allowed-ids");
+  let _latestAllowedExtensionIdCount = null;
+
+  function renderAllowedExtensionIdsStatus(lang = getActiveUiLang()) {
     const status = document.getElementById("kp-ext-pairing-status");
+    if (!status || _latestAllowedExtensionIdCount === null) return;
+    status.textContent = _latestAllowedExtensionIdCount > 0
+      ? extensionText("browserExtPairingCount", lang, { count: _latestAllowedExtensionIdCount })
+      : extensionText("browserExtPairingEmpty", lang);
+  }
+
+  async function refreshAllowedExtensionIds(lang = getActiveUiLang()) {
+    const input = document.getElementById("kp-ext-allowed-ids");
     if (!input) return;
     try {
       const res = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
@@ -8187,17 +8210,13 @@
       if (document.activeElement !== input) {
         input.value = ids.join(", ");
       }
-      if (status) {
-        status.textContent = ids.length
-          ? `登録済み拡張 ID: ${ids.length} 件`
-          : "未登録（ブラウザ拡張のポップアップから ID をコピーして登録してください）";
-      }
+      _latestAllowedExtensionIdCount = ids.length;
+      renderAllowedExtensionIdsStatus(lang);
     } catch {}
   }
 
-  async function handleSaveAllowedExtensionIds() {
+  async function handleSaveAllowedExtensionIds(lang = getActiveUiLang()) {
     const input = document.getElementById("kp-ext-allowed-ids");
-    const status = document.getElementById("kp-ext-pairing-status");
     if (!input || !_bridgeOnline) return;
     const ids = input.value
       .split(/[,\n\s]+/)
@@ -8209,22 +8228,29 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      showKpToast(`許可するブラウザ拡張 ID を保存しました（${ids.length} 件）`, "ok");
-      if (status) status.textContent = ids.length ? `登録済み拡張 ID: ${ids.length} 件` : "登録済み拡張 ID: 0 件";
-      await refreshAllowedExtensionIds();
+      showKpToast(extensionText("browserExtPairingSavedToast", lang, { count: ids.length }), "ok");
+      _latestAllowedExtensionIdCount = ids.length;
+      renderAllowedExtensionIdsStatus(lang);
+      await refreshAllowedExtensionIds(lang);
     } catch (err) {
-      showKpToast(`拡張 ID の保存に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "error");
+      showKpToast(
+        extensionText("browserExtPairingSaveFailed", lang, { error: err instanceof Error ? err.message : String(err) }),
+        "error"
+      );
     }
   }
 
-  async function handleCopyBridgeApiToken() {
+  async function handleCopyBridgeApiToken(lang = getActiveUiLang()) {
     if (!_bridgeOnline) return;
     try {
       const info = await requireBridgeIpc("revealBridgeApiToken").revealBridgeApiToken();
       await navigator.clipboard.writeText(info.apiToken);
-      showKpToast(`接続トークンをコピーしました（ポート: ${info.port}）`, "ok");
+      showKpToast(extensionText("browserExtTokenCopiedToast", lang, { port: info.port }), "ok");
     } catch (err) {
-      showKpToast(`トークン取得に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "error");
+      showKpToast(
+        extensionText("browserExtTokenCopyFailed", lang, { error: err instanceof Error ? err.message : String(err) }),
+        "error"
+      );
     }
   }
 
@@ -8968,11 +8994,11 @@
               <details style="border-top:1px solid var(--border,hsl(240 5.9% 90%));padding-top:8px;">
                 <summary class="kp-setting-desc" style="cursor:pointer;font-weight:600;margin:0;"><span data-kp-label="browserExtManualPairing"></span></summary>
                 <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
-                  <div class="kp-setting-desc" style="margin:0;line-height:1.5;">別のカスタム拡張 ID を許可したい場合や、手動で接続トークンを貼り付けたい場合のみ使用します。</div>
+                  <div class="kp-setting-desc" style="margin:0;line-height:1.5;"><span data-kp-label="browserExtManualPairingDesc"></span></div>
                   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                    <input type="text" id="kp-ext-allowed-ids" placeholder="拡張機能 ID（例: abcdef... カンマ区切りで複数可）" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
-                    <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled>拡張 ID を保存</button>
-                    <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled>接続トークンをコピー</button>
+                    <input type="text" id="kp-ext-allowed-ids" data-kp-placeholder="browserExtAllowedIdsPlaceholder" placeholder="" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
+                    <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled><span data-kp-label="browserExtSaveIdsBtn"></span></button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled><span data-kp-label="browserExtCopyTokenBtn"></span></button>
                   </div>
                   <div id="kp-ext-pairing-status" class="kp-setting-desc" style="margin:0;font-size:12px;"></div>
                 </div>

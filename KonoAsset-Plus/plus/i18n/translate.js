@@ -38,6 +38,9 @@
       panel.querySelectorAll("[data-kp-label]").forEach((el) => {
         el.textContent = extensionText(el.dataset.kpLabel, lang);
       });
+      panel.querySelectorAll("[data-kp-placeholder]").forEach((el) => {
+        el.setAttribute("placeholder", extensionText(el.dataset.kpPlaceholder, lang));
+      });
       panel.querySelectorAll("[data-kp-plugin-i18n]").forEach((el) => {
         const key = el.dataset.kpPluginI18n;
         if (key) el.textContent = kpPluginT(key);
@@ -65,6 +68,7 @@
       applyMcpStatusToDom(_latestMcpStatus);
     }
     renderExtensionSetupCard(_latestExtensionSetup, lang);
+    if (typeof renderAllowedExtensionIdsStatus === "function") renderAllowedExtensionIdsStatus(lang);
     renderMigrationPreview(lang);
     if (typeof window.__kpRenderPlusUpdaterStatus === "function") window.__kpRenderPlusUpdaterStatus(lang);
     if (typeof window.__kpRenderTrayStatus === "function") window.__kpRenderTrayStatus(lang);

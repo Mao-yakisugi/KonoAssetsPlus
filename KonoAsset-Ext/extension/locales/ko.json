@@ -403,5 +403,20 @@
   "popup.bridgePortSave": "저장",
   "popup.bridgePortReset": "기본값",
   "popup.bridgePortSaved": "브리지 포트를 {port}(으)로 변경했습니다",
-  "popup.bridgePortInvalid": "1024~65535 범위의 포트 번호를 입력하세요 (18322는 예약됨)"
+  "popup.bridgePortInvalid": "1024~65535 범위의 포트 번호를 입력하세요 (18322는 예약됨)",
+  "popup.pairGuideTitle": "최초 인증 안내 (복사·붙여넣기 불필요)",
+  "popup.pairGuideBody": "웹 확장을 처음 설치했다면 KonoAsset+Plus 본체의 「확장 기능」 화면에서 【변경 후 재시작 (인증 동기화)】 또는 【재시작 및 인증 동기화】 버튼을 누르세요. 인증 정보가 자동으로 동기화됩니다.",
+  "popup.pairRetryBtn": "지금 자동 인증 다시 시도",
+  "popup.manualPairingSummary": "고급: 수동 페어링 설정",
+  "popup.extIdPlaceholder": "확장 ID",
+  "popup.extIdCopyBtn": "ID 복사",
+  "popup.bridgeTokenPlaceholder": "KonoAsset+Plus 연결 토큰",
+  "popup.bridgeTokenSaveBtn": "저장",
+  "popup.autoPairOffline": "로컬 브리지가 응답하지 않습니다. KonoAsset+Plus를 실행해 주세요.",
+  "popup.autoPairNotListening": "동기화 대기 중이 아닙니다. KonoAsset+Plus 본체의 【재시작 및 인증 동기화】 버튼을 누른 뒤 다시 시도하세요.",
+  "popup.autoPairSuccess": "인증 정보를 자동 동기화했습니다! 연결되었습니다.",
+  "popup.extIdCopied": "확장 기능 ID를 복사했습니다 (KonoAsset+Plus 설정에 등록하세요)",
+  "popup.extIdCopyFailed": "확장 기능 ID 복사에 실패했습니다",
+  "popup.tokenSaved": "연결 토큰을 저장했습니다. 연결을 확인하는 중...",
+  "popup.tokenCleared": "연결 토큰을 삭제했습니다"
 }

@@ -101,4 +101,24 @@ frame.api.dispose(()=>{disposed=true;});
 port.onmessage({data:{op:"dispose"}});
 assert.ok(disposed);
 assert.equal(messages.at(-1).op,"disposed");
+
+// Verify official-theme-pack renderer 5-language dictionary integrity and dynamic switch.
+{
+  const themeSrc = fs.readFileSync(fromExt("bundled_plugins", "official-theme-pack", "renderer.js"), "utf8");
+  const dictMatch = themeSrc.match(/const OTP_I18N = (\{[\s\S]*?\n  \});/);
+  assert.ok(dictMatch, "OTP_I18N dictionary missing in official-theme-pack/renderer.js");
+  const otpDict = vm.runInNewContext(`(${dictMatch[1]})`);
+  const keys = Object.keys(otpDict);
+  assert.ok(keys.length >= 60, `Expected full OTP_I18N dictionary, got ${keys.length} keys`);
+  for (const key of keys) {
+    const arr = otpDict[key];
+    assert.ok(Array.isArray(arr) && arr.length === 5, `OTP_I18N.${key} must have 5 languages`);
+    const ph0 = (arr[0].match(/\{\w+\}/g) || []).sort();
+    for (let i = 0; i < 5; i++) {
+      assert.ok(typeof arr[i] === "string" && arr[i].trim(), `OTP_I18N.${key}[${i}] must be non-empty`);
+      assert.deepEqual((arr[i].match(/\{\w+\}/g) || []).sort(), ph0, `OTP_I18N.${key}[${i}] placeholder mismatch`);
+    }
+  }
+  console.log("OTP_I18N", keys.length);
+}
 })().catch(err => { console.error(err); process.exit(1); });

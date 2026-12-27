@@ -403,5 +403,20 @@
   "popup.bridgePortSave": "儲存",
   "popup.bridgePortReset": "預設",
   "popup.bridgePortSaved": "已將橋接連接埠更新為 {port}",
-  "popup.bridgePortInvalid": "請輸入 1024–65535 之間的連接埠號（18322 為保留連接埠）"
+  "popup.bridgePortInvalid": "請輸入 1024–65535 之間的連接埠號（18322 為保留連接埠）",
+  "popup.pairGuideTitle": "首次認證說明（無需複製貼上）",
+  "popup.pairGuideBody": "首次安裝瀏覽器擴充功能後，請點擊 KonoAsset+Plus 本體「擴充功能」畫面中的【套用並重啟（同步認證）】或【重啟並同步認證】按鈕，認證資訊將自動同步。",
+  "popup.pairRetryBtn": "立即重試自動認證",
+  "popup.manualPairingSummary": "進階：手動配對設定",
+  "popup.extIdPlaceholder": "擴充 ID",
+  "popup.extIdCopyBtn": "複製 ID",
+  "popup.bridgeTokenPlaceholder": "KonoAsset+Plus 連線權杖",
+  "popup.bridgeTokenSaveBtn": "儲存",
+  "popup.autoPairOffline": "本機橋接服務無回應，請先啟動 KonoAsset+Plus。",
+  "popup.autoPairNotListening": "目前未開啟同步視窗。請先點擊 KonoAsset+Plus 本體的【重啟並同步認證】按鈕後再試。",
+  "popup.autoPairSuccess": "已自動同步認證資訊！連線成功。",
+  "popup.extIdCopied": "已複製擴充功能 ID（請至 KonoAsset+Plus 設定登錄）",
+  "popup.extIdCopyFailed": "複製擴充功能 ID 失敗",
+  "popup.tokenSaved": "已儲存連線權杖，正在驗證連線...",
+  "popup.tokenCleared": "已清除連線權杖"
 }

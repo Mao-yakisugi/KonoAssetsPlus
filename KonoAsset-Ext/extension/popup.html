@@ -118,11 +118,11 @@
   </div>
   <div class="card" id="status-card" data-i18n="popup.connecting">接続確認中...</div>
   <div class="card hidden" id="kap-pair-guide-card" style="border-color:rgba(14,165,233,0.5);background:rgba(14,165,233,0.08);">
-    <div style="font-weight:700;margin-bottom:4px;">初回認証のご案内（コピペ不要）</div>
-    <div id="kap-pair-guide-text" style="font-size:11.5px;line-height:1.5;color:var(--text);">
-      Web 拡張機能を初めて入れたときは、KonoAsset+Plus 本体の「拡張機能」画面にある <strong>【変更して再起動（認証同期）】</strong> または <strong>【再起動して認証同期】</strong> ボタンを押してください。自動で認証情報が同期されます。
+    <div style="font-weight:700;margin-bottom:4px;" data-i18n="popup.pairGuideTitle">初回認証のご案内（コピペ不要）</div>
+    <div id="kap-pair-guide-text" style="font-size:11.5px;line-height:1.5;color:var(--text);" data-i18n="popup.pairGuideBody">
+      Web 拡張機能を初めて入れたときは、KonoAsset+Plus 本体の「拡張機能」画面にある【変更して再起動（認証同期）】または【再起動して認証同期】ボタンを押してください。自動で認証情報が同期されます。
     </div>
-    <button type="button" id="kap-auto-pair-retry" class="secondary" style="margin-top:8px;padding:6px 8px;font-size:11.5px;">今すぐ自動認証を再試行</button>
+    <button type="button" id="kap-auto-pair-retry" class="secondary" style="margin-top:8px;padding:6px 8px;font-size:11.5px;" data-i18n="popup.pairRetryBtn">今すぐ自動認証を再試行</button>
   </div>
   <div class="card">
     <div style="font-weight:700;margin-bottom:4px;" data-i18n="popup.autoSettingsTitle">BOOTH 自動取得・登録設定</div>
@@ -161,14 +161,14 @@
     </label>
   </div>
   <details style="margin-top:8px;padding:8px 10px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;font-size:12px;">
-    <summary style="font-weight:600;cursor:pointer;">上級者向け：手動ペアリング設定</summary>
+    <summary style="font-weight:600;cursor:pointer;" data-i18n="popup.manualPairingSummary">上級者向け：手動ペアリング設定</summary>
     <div style="margin-top:8px;display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-      <input type="text" id="kap-ext-id-display" readonly placeholder="拡張 ID" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:ui-monospace,Consolas,monospace;font-size:11px;" />
-      <button type="button" id="kap-ext-id-copy" class="secondary" style="width:auto;margin-top:0;padding:4px 8px;font-size:11px;">IDコピー</button>
+      <input type="text" id="kap-ext-id-display" readonly data-i18n-placeholder="popup.extIdPlaceholder" placeholder="拡張 ID" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:ui-monospace,Consolas,monospace;font-size:11px;" />
+      <button type="button" id="kap-ext-id-copy" class="secondary" style="width:auto;margin-top:0;padding:4px 8px;font-size:11px;" data-i18n="popup.extIdCopyBtn">IDコピー</button>
     </div>
     <div style="display:flex;align-items:center;gap:6px;">
-      <input type="password" id="kap-bridge-token" placeholder="KonoAsset+Plus の接続トークン" autocomplete="off" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:ui-monospace,Consolas,monospace;font-size:11px;" />
-      <button type="button" id="kap-bridge-token-save" class="secondary" style="width:auto;margin-top:0;padding:4px 10px;font-size:11px;">保存</button>
+      <input type="password" id="kap-bridge-token" data-i18n-placeholder="popup.bridgeTokenPlaceholder" placeholder="KonoAsset+Plus の接続トークン" autocomplete="off" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:ui-monospace,Consolas,monospace;font-size:11px;" />
+      <button type="button" id="kap-bridge-token-save" class="secondary" style="width:auto;margin-top:0;padding:4px 10px;font-size:11px;" data-i18n="popup.bridgeTokenSaveBtn">保存</button>
     </div>
   </details>
   <div style="margin-top:8px;padding:8px 10px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;font-size:12px;">

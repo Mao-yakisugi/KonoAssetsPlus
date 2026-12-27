@@ -154,7 +154,7 @@ async function tryAutoPairFromPopup(showMessage = false) {
     if (window.KapPortSync?.ensureAuthenticatedPort && targetPort) {
       const ok = await window.KapPortSync.ensureAuthenticatedPort(targetPort, "");
       if (!ok) {
-        if (showMessage && msg) msg.textContent = "ローカルブリッジが応答していません。KonoAsset+Plus を起動してください。";
+        if (showMessage && msg) msg.textContent = t("popup.autoPairOffline");
         return false;
       }
     }
@@ -166,7 +166,7 @@ async function tryAutoPairFromPopup(showMessage = false) {
     });
     if (!res.ok) {
       if (showMessage && msg) {
-        msg.textContent = "同期受付中ではありません。KonoAsset+Plus 本体の【再起動（認証同期）】ボタンを押してから再度お試しください。";
+        msg.textContent = t("popup.autoPairNotListening");
       }
       return false;
     }
@@ -182,7 +182,7 @@ async function tryAutoPairFromPopup(showMessage = false) {
         window.KapPortSync.clearAuthenticatedPorts();
       }
       displayedLibraryId = undefined;
-      if (msg) msg.textContent = "認証情報を自動同期しました！接続済みです。";
+      if (msg) msg.textContent = t("popup.autoPairSuccess");
       await refreshHealth({ skipAutoPair: true });
       return true;
     }
@@ -468,9 +468,9 @@ if (i18n) {
     if (!id) return;
     try {
       await navigator.clipboard.writeText(id);
-      if (msg) msg.textContent = "拡張機能 ID をコピーしました（KonoAsset+Plus の設定へ登録してください）";
+      if (msg) msg.textContent = t("popup.extIdCopied");
     } catch {
-      if (msg) msg.textContent = "拡張機能 ID のコピーに失敗しました";
+      if (msg) msg.textContent = t("popup.extIdCopyFailed");
     }
   });
   if (tokenInput) {
@@ -484,7 +484,7 @@ if (i18n) {
       await new Promise((resolve) => chrome.storage.local.set({ api_token: token }, resolve));
     }
     displayedLibraryId = undefined;
-    if (msg) msg.textContent = token ? "接続トークンを保存しました。接続を確認しています..." : "接続トークンを消去しました";
+    if (msg) msg.textContent = token ? t("popup.tokenSaved") : t("popup.tokenCleared");
     await refreshHealth();
   });
 })();

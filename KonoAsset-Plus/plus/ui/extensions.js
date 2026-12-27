@@ -54,9 +54,18 @@
     if (btnCopyToken) btnCopyToken.disabled = false;
   }
 
-  async function refreshAllowedExtensionIds() {
-    const input = document.getElementById("kp-ext-allowed-ids");
+  let _latestAllowedExtensionIdCount = null;
+
+  function renderAllowedExtensionIdsStatus(lang = getActiveUiLang()) {
     const status = document.getElementById("kp-ext-pairing-status");
+    if (!status || _latestAllowedExtensionIdCount === null) return;
+    status.textContent = _latestAllowedExtensionIdCount > 0
+      ? extensionText("browserExtPairingCount", lang, { count: _latestAllowedExtensionIdCount })
+      : extensionText("browserExtPairingEmpty", lang);
+  }
+
+  async function refreshAllowedExtensionIds(lang = getActiveUiLang()) {
+    const input = document.getElementById("kp-ext-allowed-ids");
     if (!input) return;
     try {
       const res = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
@@ -68,17 +77,13 @@
       if (document.activeElement !== input) {
         input.value = ids.join(", ");
       }
-      if (status) {
-        status.textContent = ids.length
-          ? `登録済み拡張 ID: ${ids.length} 件`
-          : "未登録（ブラウザ拡張のポップアップから ID をコピーして登録してください）";
-      }
+      _latestAllowedExtensionIdCount = ids.length;
+      renderAllowedExtensionIdsStatus(lang);
     } catch {}
   }
 
-  async function handleSaveAllowedExtensionIds() {
+  async function handleSaveAllowedExtensionIds(lang = getActiveUiLang()) {
     const input = document.getElementById("kp-ext-allowed-ids");
-    const status = document.getElementById("kp-ext-pairing-status");
     if (!input || !_bridgeOnline) return;
     const ids = input.value
       .split(/[,\n\s]+/)
@@ -90,22 +95,29 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      showKpToast(`許可するブラウザ拡張 ID を保存しました（${ids.length} 件）`, "ok");
-      if (status) status.textContent = ids.length ? `登録済み拡張 ID: ${ids.length} 件` : "登録済み拡張 ID: 0 件";
-      await refreshAllowedExtensionIds();
+      showKpToast(extensionText("browserExtPairingSavedToast", lang, { count: ids.length }), "ok");
+      _latestAllowedExtensionIdCount = ids.length;
+      renderAllowedExtensionIdsStatus(lang);
+      await refreshAllowedExtensionIds(lang);
     } catch (err) {
-      showKpToast(`拡張 ID の保存に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "error");
+      showKpToast(
+        extensionText("browserExtPairingSaveFailed", lang, { error: err instanceof Error ? err.message : String(err) }),
+        "error"
+      );
     }
   }
 
-  async function handleCopyBridgeApiToken() {
+  async function handleCopyBridgeApiToken(lang = getActiveUiLang()) {
     if (!_bridgeOnline) return;
     try {
       const info = await requireBridgeIpc("revealBridgeApiToken").revealBridgeApiToken();
       await navigator.clipboard.writeText(info.apiToken);
-      showKpToast(`接続トークンをコピーしました（ポート: ${info.port}）`, "ok");
+      showKpToast(extensionText("browserExtTokenCopiedToast", lang, { port: info.port }), "ok");
     } catch (err) {
-      showKpToast(`トークン取得に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "error");
+      showKpToast(
+        extensionText("browserExtTokenCopyFailed", lang, { error: err instanceof Error ? err.message : String(err) }),
+        "error"
+      );
     }
   }
 

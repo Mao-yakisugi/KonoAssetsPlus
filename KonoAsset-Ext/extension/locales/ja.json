@@ -403,5 +403,20 @@
   "popup.bridgePortSave": "保存",
   "popup.bridgePortReset": "既定",
   "popup.bridgePortSaved": "接続先ポートを {port} に変更しました",
-  "popup.bridgePortInvalid": "1024〜65535 のポート番号を指定してください（18322 は予約済み）"
+  "popup.bridgePortInvalid": "1024〜65535 のポート番号を指定してください（18322 は予約済み）",
+  "popup.pairGuideTitle": "初回認証のご案内（コピペ不要）",
+  "popup.pairGuideBody": "Web 拡張機能を初めて入れたときは、KonoAsset+Plus 本体の「拡張機能」画面にある【変更して再起動（認証同期）】または【再起動して認証同期】ボタンを押してください。自動で認証情報が同期されます。",
+  "popup.pairRetryBtn": "今すぐ自動認証を再試行",
+  "popup.manualPairingSummary": "上級者向け：手動ペアリング設定",
+  "popup.extIdPlaceholder": "拡張 ID",
+  "popup.extIdCopyBtn": "IDコピー",
+  "popup.bridgeTokenPlaceholder": "KonoAsset+Plus の接続トークン",
+  "popup.bridgeTokenSaveBtn": "保存",
+  "popup.autoPairOffline": "ローカルブリッジが応答していません。KonoAsset+Plus を起動してください。",
+  "popup.autoPairNotListening": "同期受付中ではありません。KonoAsset+Plus 本体の【再起動（認証同期）】ボタンを押してから再度お試しください。",
+  "popup.autoPairSuccess": "認証情報を自動同期しました！接続済みです。",
+  "popup.extIdCopied": "拡張機能 ID をコピーしました（KonoAsset+Plus の設定へ登録してください）",
+  "popup.extIdCopyFailed": "拡張機能 ID のコピーに失敗しました",
+  "popup.tokenSaved": "接続トークンを保存しました。接続を確認しています...",
+  "popup.tokenCleared": "接続トークンを消去しました"
 }

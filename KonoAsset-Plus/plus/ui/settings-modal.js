@@ -74,11 +74,11 @@
               <details style="border-top:1px solid var(--border,hsl(240 5.9% 90%));padding-top:8px;">
                 <summary class="kp-setting-desc" style="cursor:pointer;font-weight:600;margin:0;"><span data-kp-label="browserExtManualPairing"></span></summary>
                 <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
-                  <div class="kp-setting-desc" style="margin:0;line-height:1.5;">別のカスタム拡張 ID を許可したい場合や、手動で接続トークンを貼り付けたい場合のみ使用します。</div>
+                  <div class="kp-setting-desc" style="margin:0;line-height:1.5;"><span data-kp-label="browserExtManualPairingDesc"></span></div>
                   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                    <input type="text" id="kp-ext-allowed-ids" placeholder="拡張機能 ID（例: abcdef... カンマ区切りで複数可）" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
-                    <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled>拡張 ID を保存</button>
-                    <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled>接続トークンをコピー</button>
+                    <input type="text" id="kp-ext-allowed-ids" data-kp-placeholder="browserExtAllowedIdsPlaceholder" placeholder="" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
+                    <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled><span data-kp-label="browserExtSaveIdsBtn"></span></button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled><span data-kp-label="browserExtCopyTokenBtn"></span></button>
                   </div>
                   <div id="kp-ext-pairing-status" class="kp-setting-desc" style="margin:0;font-size:12px;"></div>
                 </div>

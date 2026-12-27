@@ -403,5 +403,20 @@
   "popup.bridgePortSave": "Save",
   "popup.bridgePortReset": "Default",
   "popup.bridgePortSaved": "Updated bridge port to {port}",
-  "popup.bridgePortInvalid": "Enter a port between 1024 and 65535 (18322 is reserved)"
+  "popup.bridgePortInvalid": "Enter a port between 1024 and 65535 (18322 is reserved)",
+  "popup.pairGuideTitle": "First-time Auth Guide (No Copy-Paste)",
+  "popup.pairGuideBody": "After installing this extension for the first time, click [Apply & Restart (Sync Auth)] or [Restart & Sync Auth] in the KonoAsset+Plus Extensions screen. Credentials will sync automatically.",
+  "popup.pairRetryBtn": "Retry Auto-Auth Now",
+  "popup.manualPairingSummary": "Advanced: Manual Pairing",
+  "popup.extIdPlaceholder": "Extension ID",
+  "popup.extIdCopyBtn": "Copy ID",
+  "popup.bridgeTokenPlaceholder": "KonoAsset+Plus bridge token",
+  "popup.bridgeTokenSaveBtn": "Save",
+  "popup.autoPairOffline": "Local bridge is not responding. Please launch KonoAsset+Plus.",
+  "popup.autoPairNotListening": "Auto-sync window is not open. Click [Restart & Sync Auth] in KonoAsset+Plus and try again.",
+  "popup.autoPairSuccess": "Credentials synced automatically! Connected.",
+  "popup.extIdCopied": "Copied extension ID (register it in KonoAsset+Plus settings)",
+  "popup.extIdCopyFailed": "Failed to copy extension ID",
+  "popup.tokenSaved": "Saved bridge token. Verifying connection...",
+  "popup.tokenCleared": "Cleared bridge token"
 }
