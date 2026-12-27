@@ -32,9 +32,15 @@ export function toBridgeResponse(res: Awaited<ReturnType<typeof fetchBridgeComma
 export function openVerifiedBridge(
   status: { running: boolean; port: number },
   origin: string | null,
+  exchangeCode?: string | null,
 ): boolean {
   if (!status.running || origin !== 'http://127.0.0.1:' + status.port) return false
-  window.open(origin, '_blank', 'noopener,noreferrer')
+  const validCode =
+    typeof exchangeCode === 'string' && /^[a-f0-9]{64}$/.test(exchangeCode)
+      ? exchangeCode
+      : null
+  const targetUrl = validCode ? `${origin}/#code=${validCode}` : origin
+  window.open(targetUrl, '_blank', 'noopener,noreferrer')
   return true
 }
 

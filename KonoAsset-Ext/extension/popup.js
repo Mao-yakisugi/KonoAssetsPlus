@@ -130,13 +130,79 @@ function storeLang(lang) {
   } catch {}
 }
 
-async function refreshHealth() {
+let autoPairPollTimer = null;
+
+function setPairGuideVisible(visible) {
+  const card = document.getElementById("kap-pair-guide-card");
+  if (!card) return;
+  card.classList.toggle("hidden", !visible);
+  if (visible && !autoPairPollTimer) {
+    autoPairPollTimer = setInterval(() => {
+      void tryAutoPairFromPopup(false);
+    }, 2500);
+  } else if (!visible && autoPairPollTimer) {
+    clearInterval(autoPairPollTimer);
+    autoPairPollTimer = null;
+  }
+}
+
+async function tryAutoPairFromPopup(showMessage = false) {
+  const msg = document.getElementById("msg");
+  try {
+    let targetPort = null;
+    try { targetPort = Number(new URL(API_BASE).port); } catch {}
+    if (window.KapPortSync?.ensureAuthenticatedPort && targetPort) {
+      const ok = await window.KapPortSync.ensureAuthenticatedPort(targetPort, "");
+      if (!ok) {
+        if (showMessage && msg) msg.textContent = "ローカルブリッジが応答していません。KonoAsset+Plus を起動してください。";
+        return false;
+      }
+    }
+    const res = await fetch(`${API_BASE}/api/extension/pairing/claim`, {
+      method: "POST",
+      redirect: "error",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (!res.ok) {
+      if (showMessage && msg) {
+        msg.textContent = "同期受付中ではありません。KonoAsset+Plus 本体の【再起動（認証同期）】ボタンを押してから再度お試しください。";
+      }
+      return false;
+    }
+    const data = await res.json();
+    if (data?.ok === true && typeof data.apiToken === "string" && data.apiToken.trim()) {
+      const token = data.apiToken.trim();
+      if (chrome?.storage?.local) {
+        await new Promise((resolve) => chrome.storage.local.set({ api_token: token }, resolve));
+      }
+      const tokenInput = document.getElementById("kap-bridge-token");
+      if (tokenInput) tokenInput.value = token;
+      if (window.KapPortSync?.clearAuthenticatedPorts) {
+        window.KapPortSync.clearAuthenticatedPorts();
+      }
+      displayedLibraryId = undefined;
+      if (msg) msg.textContent = "認証情報を自動同期しました！接続済みです。";
+      await refreshHealth({ skipAutoPair: true });
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+async function refreshHealth({ skipAutoPair = false } = {}) {
   try {
     const [hRes, cRes] = await Promise.all([
       bridgeFetch(`${API_BASE}/api/stats`),
       bridgeFetch(`${API_BASE}/api/config`),
     ]);
+    if ((hRes.status === 401 || cRes.status === 401) && !skipAutoPair) {
+      if (await tryAutoPairFromPopup(false)) return;
+      setPairGuideVisible(true);
+      throw new Error("Bridge authentication required");
+    }
     if (!hRes.ok || !cRes.ok) throw new Error("Bridge unavailable");
+    setPairGuideVisible(false);
     const data = await hRes.json();
     const cfg = await cRes.json();
     displayedLibraryId ??= cfg.libraryId;
@@ -166,6 +232,13 @@ async function refreshHealth() {
       }).catch(() => {});
     } catch {}
   } catch {
+    if (!skipAutoPair) {
+      const currentToken = await getApiToken();
+      if (!currentToken && (await tryAutoPairFromPopup(false))) {
+        return;
+      }
+      setPairGuideVisible(true);
+    }
     lastHealthData = null;
     const stored = await getStoredLang();
     const fallback = stored || navigator.language || "ja";
@@ -258,12 +331,30 @@ document.getElementById("btn-add-booth-tab").addEventListener("click", async () 
   }
 });
 
-document.getElementById("open-dashboard").addEventListener("click", () => {
+document.getElementById("open-dashboard").addEventListener("click", async () => {
+  let targetUrl = `${API_BASE}/`;
+  try {
+    const res = await bridgeFetch(`${API_BASE}/api/extension/dashboard-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.ok === true && typeof data.code === "string" && /^[a-f0-9]{64}$/.test(data.code)) {
+        targetUrl = `${API_BASE}/#code=${data.code}`;
+      }
+    }
+  } catch {}
   if (chrome?.tabs?.create) {
-    chrome.tabs.create({ url: `${API_BASE}/` });
+    chrome.tabs.create({ url: targetUrl });
   } else {
-    window.open(`${API_BASE}/`, "_blank", "noopener,noreferrer");
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
   }
+});
+
+document.getElementById("kap-auto-pair-retry")?.addEventListener("click", () => {
+  void tryAutoPairFromPopup(true);
 });
 
 document.getElementById("btn-backup").addEventListener("click", async () => {

@@ -109,7 +109,7 @@ export const StatusBarBridgeControl: FC = () => {
     const next = await checkStatus()
     setWebCode('')
     const origin = getVerifiedBridgeOrigin()
-    if (!openVerifiedBridge(next, origin)) {
+    if (!next.running || origin !== `http://127.0.0.1:${next.port}`) {
       setStatus({
         ...next,
         running: false,
@@ -117,20 +117,24 @@ export const StatusBarBridgeControl: FC = () => {
       })
       return
     }
-    // URL やクリップボードには認証情報を載せず、短命な交換コードだけを表示する。
+    // 30秒使い切りの交換コードを先に取得し、自動ログイン（ハッシュは即消去＆Cookie化）で開く。
+    let issuedCode: string | null = null
     try {
       const result = await commands.authorizeBridgeIframe(crypto.randomUUID())
       if (origin !== getVerifiedBridgeOrigin()) return
-      setWebCode(
+      if (
         result.status === 'ok' &&
-          result.data &&
-          /^[a-f0-9]{64}$/.test(result.data)
-          ? result.data
-          : 'error',
-      )
+        result.data &&
+        /^[a-f0-9]{64}$/.test(result.data)
+      ) {
+        issuedCode = result.data
+      } else {
+        setWebCode('error')
+      }
     } catch {
       setWebCode('error')
     }
+    openVerifiedBridge(next, origin, issuedCode)
   }
 
   if (status.running) {

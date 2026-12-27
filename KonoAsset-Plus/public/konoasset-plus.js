@@ -1747,74 +1747,274 @@
   // plus/i18n/bundled.js
   const BUNDLED_PLUGIN_I18N = {
     "official-asset-notes": {
-      ja: { name: "アセット辞書・メモ帳", description: "改変数値・シェーダー設定・用語辞書・アセット別メモをプラグイン専用領域へ安全に保存します（本体削除時もデータ保持を選択可能）。" },
-      en: { name: "Asset Dictionary & Notes", description: "Safely store customization values, shader settings, glossary terms, and per-asset notes in dedicated plugin storage (data can be kept on uninstall)." },
-      ko: { name: "에셋 사전 / 메모장", description: "개변 수치, 셰이더 설정, 용어 사전, 에셋별 메모를 플러그인 전용 영역에 안전하게 저장합니다 (제거 시 데이터 유지 선택 가능)." },
-      "zh-CN": { name: "资产词典与备忘录", description: "将改模参数、着色器设置、术语词典和资产备注安全保存到插件专用存储区（卸载时可选择保留数据）。" },
-      "zh-TW": { name: "資產詞典與備忘錄", description: "將改模參數、著色器設定、術語詞典與資產備註安全儲存至外掛專用儲存區（解除安裝時可選擇保留資料）。" }
+      ja: {
+        name: "アセット辞書・メモ帳",
+        summary: "アバター改変の数値や色設定、自分用メモをまとめて残せるメモ帳",
+        description: "改変数値・シェーダー設定・用語辞書・アセット別メモをプラグイン専用領域へ安全に保存します（本体削除時もデータ保持を選択可能）。"
+      },
+      en: {
+        name: "Asset Dictionary & Notes",
+        summary: "Keep avatar tweak numbers, shader notes, and personal memos in one notebook",
+        description: "Safely store customization values, shader settings, glossary terms, and per-asset notes in dedicated plugin storage (data can be kept on uninstall)."
+      },
+      ko: {
+        name: "에셋 사전 / 메모장",
+        summary: "아바타 개변 수치와 색상 설정, 나만의 메모를 한곳에 정리하는 메모장",
+        description: "개변 수치, 셰이더 설정, 용어 사전, 에셋별 메모를 플러그인 전용 영역에 안전하게 저장합니다 (제거 시 데이터 유지 선택 가능)."
+      },
+      "zh-CN": {
+        name: "资产词典与备忘录",
+        summary: "集中记录改模数值、配色设置和个人备注的专用笔记本",
+        description: "将改模参数、着色器设置、术语词典和资产备注安全保存到插件专用存储区（卸载时可选择保留数据）。"
+      },
+      "zh-TW": {
+        name: "資產詞典與備忘錄",
+        summary: "集中記錄改模數值、配色設定與個人備忘的專用筆記本",
+        description: "將改模參數、著色器設定、術語詞典與資產備註安全儲存至外掛專用儲存區（解除安裝時可選擇保留資料）。"
+      }
     },
     "official-booth-tag-dictionary": {
-      ja: { name: "BOOTHタグ連動辞書", description: "登録アセットやBOOTH商品ページのタグを自動集計して用語辞書・表記ゆれ統一ルールを管理し、プレビュー確認付きでタグ一括反映ができます（本体削除時も辞書データ保持に対応）。" },
-      en: { name: "BOOTH Tag Dictionary", description: "Automatically aggregate tags from registered assets and BOOTH pages to manage normalization rules and bulk-apply tags with preview (keeps dictionary data on uninstall)." },
-      ko: { name: "BOOTH 태그 연동 사전", description: "등록된 에셋과 BOOTH 상품 페이지의 태그를 자동 집계하여 용어 사전 및 표기 통일 규칙을 관리하고 미리보기 후 일괄 적용할 수 있습니다." },
-      "zh-CN": { name: "BOOTH 标签联动词典", description: "自动汇总已注册资产与 BOOTH 商品页标签，管理术语词典与写法统一规则，并支持预览确认后批量应用标签（卸载时支持保留词典数据）。" },
-      "zh-TW": { name: "BOOTH 標籤連動詞典", description: "自動彙整已註冊資產與 BOOTH 商品頁標籤，管理術語詞典與寫法統一規則，並支援預覽確認後批次套用標籤（解除安裝時支援保留詞典資料）。" }
+      ja: {
+        name: "BOOTHタグ連動辞書",
+        summary: "バラバラになりがちなタグ表記を自動でそろえて整理できる辞書ツール",
+        description: "登録アセットやBOOTH商品ページのタグを自動集計して用語辞書・表記ゆれ統一ルールを管理し、プレビュー確認付きでタグ一括反映ができます（本体削除時も辞書データ保持に対応）。"
+      },
+      en: {
+        name: "BOOTH Tag Dictionary",
+        summary: "Unify inconsistent tags across your assets and BOOTH items automatically",
+        description: "Automatically aggregate tags from registered assets and BOOTH pages to manage normalization rules and bulk-apply tags with preview (keeps dictionary data on uninstall)."
+      },
+      ko: {
+        name: "BOOTH 태그 연동 사전",
+        summary: "제각각인 태그 표기를 자동으로 통일하고 정리해 주는 사전 도구",
+        description: "등록된 에셋과 BOOTH 상품 페이지의 태그를 자동 집계하여 용어 사전 및 표기 통일 규칙을 관리하고 미리보기 후 일괄 적용할 수 있습니다."
+      },
+      "zh-CN": {
+        name: "BOOTH 标签联动词典",
+        summary: "自动统一零散标签写法的词典整理工具",
+        description: "自动汇总已注册资产与 BOOTH 商品页标签，管理术语词典与写法统一规则，并支持预览确认后批量应用标签（卸载时支持保留词典数据）。"
+      },
+      "zh-TW": {
+        name: "BOOTH 標籤連動詞典",
+        summary: "自動統一零散標籤寫法的詞典整理工具",
+        description: "自動彙整已註冊資產與 BOOTH 商品頁標籤，管理術語詞典與寫法統一規則，並支援預覽確認後批次套用標籤（解除安裝時支援保留詞典資料）。"
+      }
     },
     "official-github-importer": {
-      ja: { name: "GitHub アセット登録アダプタ", description: "GitHub リポジトリ／Release URL や手動貼付 Release JSON をローカル解析し、KonoAsset 共通登録ペイロード JSON を生成します（外部通信なし）。" },
-      en: { name: "GitHub Asset Import Adapter", description: "Locally parse GitHub repository/release URLs or pasted Release JSON to generate standard KonoAsset registration payloads (no external requests)." },
-      ko: { name: "GitHub 에셋 등록 어댑터", description: "GitHub 저장소/릴리스 URL 또는 직접 붙여넣은 Release JSON을 로컬에서 분석해 KonoAsset 공통 등록 JSON을 생성합니다 (외부 통신 없음)." },
-      "zh-CN": { name: "GitHub 资产注册适配器", description: "在本地解析 GitHub 仓库/Release 链接或手动粘贴的 Release JSON，生成 KonoAsset 通用注册 JSON（无外部网络通信）。" },
-      "zh-TW": { name: "GitHub 資產登錄轉接器", description: "於本機解析 GitHub 儲存庫/Release 連結或手動貼上的 Release JSON，產生 KonoAsset 通用登錄 JSON（無外部網路通訊）。" }
+      ja: {
+        name: "GitHub アセット登録アダプタ",
+        summary: "GitHub で配布されているツールや衣装も簡単に登録できる補助ツール",
+        description: "GitHub リポジトリ／Release URL や手動貼付 Release JSON をローカル解析し、KonoAsset 共通登録ペイロード JSON を生成します（外部通信なし）。"
+      },
+      en: {
+        name: "GitHub Asset Import Adapter",
+        summary: "Easily register tools and outfits distributed on GitHub",
+        description: "Locally parse GitHub repository/release URLs or pasted Release JSON to generate standard KonoAsset registration payloads (no external requests)."
+      },
+      ko: {
+        name: "GitHub 에셋 등록 어댑터",
+        summary: "GitHub에서 배포되는 툴이나 의상도 간편하게 등록할 수 있는 보조 도구",
+        description: "GitHub 저장소/릴리스 URL 또는 직접 붙여넣은 Release JSON을 로컬에서 분석해 KonoAsset 공통 등록 JSON을 생성합니다 (외부 통신 없음)."
+      },
+      "zh-CN": {
+        name: "GitHub 资产注册适配器",
+        summary: "轻松登记在 GitHub 发布的工具和服饰资源",
+        description: "在本地解析 GitHub 仓库/Release 链接或手动粘贴的 Release JSON，生成 KonoAsset 通用注册 JSON（无外部网络通信）。"
+      },
+      "zh-TW": {
+        name: "GitHub 資產登錄轉接器",
+        summary: "輕鬆登錄於 GitHub 發布的工具與服飾資源",
+        description: "於本機解析 GitHub 儲存庫/Release 連結或手動貼上的 Release JSON，產生 KonoAsset 通用登錄 JSON（無外部網路通訊）。"
+      }
     },
     "official-library-insights": {
-      ja: { name: "ライブラリ整理チェッカー", description: "アセット種別内訳・タグ未設定・カテゴリ未設定・メモ未記入を読み取り専用で集計します（おまけ：VRChat 改変チェックリスト付き）。" },
-      en: { name: "Library Organization Checker", description: "Read-only summary of asset type breakdown, missing tags, missing categories, and empty notes (includes bonus VRChat avatar upload checklist)." },
-      ko: { name: "라이브러리 정리 체커", description: "에셋 유형 분포, 태그 미설정, 카테고리 미설정, 메모 미작성 항목을 읽기 전용으로 집계합니다 (VRChat 개변 체크리스트 포함)." },
-      "zh-CN": { name: "资源库整理检查器", description: "以只读方式统计资产类型分布、未设标签、未设分类及未填备注项目（附带 VRChat 改模检查清单）。" },
-      "zh-TW": { name: "資源庫整理檢查器", description: "以唯讀方式統計資產類型分布、未設標籤、未設分類及未填備註項目（附帶 VRChat 改模檢查清單）。" }
+      ja: {
+        name: "ライブラリ整理チェッカー",
+        summary: "タグやメモの付け忘れを一目でチェックして整理できる診断ツール",
+        description: "アセット種別内訳・タグ未設定・カテゴリ未設定・メモ未記入を読み取り専用で集計します（おまけ：VRChat 改変チェックリスト付き）。"
+      },
+      en: {
+        name: "Library Organization Checker",
+        summary: "Spot missing tags, categories, and memos in your library at a glance",
+        description: "Read-only summary of asset type breakdown, missing tags, missing categories, and empty notes (includes bonus VRChat avatar upload checklist)."
+      },
+      ko: {
+        name: "라이브러리 정리 체커",
+        summary: "태그나 메모가 빠진 에셋을 한눈에 찾아 정리하는 점검 도구",
+        description: "에셋 유형 분포, 태그 미설정, 카테고리 미설정, 메모 미작성 항목을 읽기 전용으로 집계합니다 (VRChat 개변 체크리스트 포함)."
+      },
+      "zh-CN": {
+        name: "资源库整理检查器",
+        summary: "一眼查出漏填标签、分类或备注的资源整理工具",
+        description: "以只读方式统计资产类型分布、未设标签、未设分类及未填备注项目（附带 VRChat 改模检查清单）。"
+      },
+      "zh-TW": {
+        name: "資源庫整理檢查器",
+        summary: "一眼找出漏填標籤、分類或備註的資源整理工具",
+        description: "以唯讀方式統計資產類型分布、未設標籤、未設分類及未填備註項目（附帶 VRChat 改模檢查清單）。"
+      }
     },
     "official-license-credits": {
-      ja: { name: "ライセンス・クレジット出力", description: "登録アセットのライセンス条件・クレジット表記を絞り込み、Markdown / テキスト / VRChat・動画概要欄 / CSV で出力します。" },
-      en: { name: "License & Credits Exporter", description: "Filter license terms and credit lines for registered assets and export as Markdown, plain text, VRChat/video descriptions, or CSV." },
-      ko: { name: "라이선스 / 크레딧 내보내기", description: "등록된 에셋의 라이선스 조건과 크레딧 표기를 필터링하여 Markdown / 텍스트 / VRChat 및 영상 설명란 / CSV로 내보냅니다." },
-      "zh-CN": { name: "许可证与署名导出", description: "筛选已注册资产的许可条款与署名格式，支持导出为 Markdown、纯文本、VRChat/视频简介及 CSV。" },
-      "zh-TW": { name: "授權條款與署名匯出", description: "篩選已註冊資產的授權條件與署名格式，支援匯出為 Markdown、純文字、VRChat/影片說明欄及 CSV。" }
+      ja: {
+        name: "ライセンス・クレジット出力",
+        summary: "SNS や動画の概要欄に貼るクレジット表記・利用規約をまとめて作成",
+        description: "登録アセットのライセンス条件・クレジット表記を絞り込み、Markdown / テキスト / VRChat・動画概要欄 / CSV で出力します。"
+      },
+      en: {
+        name: "License & Credits Exporter",
+        summary: "Create ready-to-paste credit lists for SNS, VRChat, and video descriptions",
+        description: "Filter license terms and credit lines for registered assets and export as Markdown, plain text, VRChat/video descriptions, or CSV."
+      },
+      ko: {
+        name: "라이선스 / 크레딧 내보내기",
+        summary: "SNS나 영상 설명란에 바로 붙여 넣을 크레딧과 이용 규약을 한 번에 작성",
+        description: "등록된 에셋의 라이선스 조건과 크레딧 표기를 필터링하여 Markdown / 텍스트 / VRChat 및 영상 설명란 / CSV로 내보냅니다."
+      },
+      "zh-CN": {
+        name: "许可证与署名导出",
+        summary: "一键生成可直接粘贴到社交平台或视频简介的署名与授权清单",
+        description: "筛选已注册资产的许可条款与署名格式，支持导出为 Markdown、纯文本、VRChat/视频简介及 CSV。"
+      },
+      "zh-TW": {
+        name: "授權條款與署名匯出",
+        summary: "一鍵產生可直接貼到社群或影片說明欄的署名與授權清單",
+        description: "篩選已註冊資產的授權條件與署名格式，支援匯出為 Markdown、純文字、VRChat/影片說明欄及 CSV。"
+      }
     },
     "official-outfit-checklist": {
-      ja: { name: "VRChat 改変チェックリスト", description: "PhysBone・シェーダー・テクスチャ軽量化・クレジット確認などのアップロード前チェック項目を管理します。" },
-      en: { name: "VRChat Avatar Checklist", description: "Manage pre-upload checks such as PhysBone setup, shaders, texture optimization, and credit verification." },
-      ko: { name: "VRChat 개변 체크리스트", description: "PhysBone, 셰이더, 텍스처 경량화, 크레딧 확인 등 업로드 전 점검 항목을 관리합니다." },
-      "zh-CN": { name: "VRChat 改模检查清单", description: "管理上传前的各项检查，包括 PhysBone、着色器、贴图轻量化与署名确认等。" },
-      "zh-TW": { name: "VRChat 改模檢查清單", description: "管理上傳前的各項檢查，包括 PhysBone、著色器、貼圖輕量化與署名確認等。" }
+      ja: {
+        name: "VRChat 改変チェックリスト",
+        summary: "VRChat へアップロードする前の確認項目をチェックリストで管理",
+        description: "PhysBone・シェーダー・テクスチャ軽量化・クレジット確認などのアップロード前チェック項目を管理します。"
+      },
+      en: {
+        name: "VRChat Avatar Checklist",
+        summary: "Track pre-upload checks for your VRChat avatar with a simple checklist",
+        description: "Manage pre-upload checks such as PhysBone setup, shaders, texture optimization, and credit verification."
+      },
+      ko: {
+        name: "VRChat 개변 체크리스트",
+        summary: "VRChat 업로드 전에 확인할 항목을 체크리스트로 간편하게 관리",
+        description: "PhysBone, 셰이더, 텍스처 경량화, 크레딧 확인 등 업로드 전 점검 항목을 관리합니다."
+      },
+      "zh-CN": {
+        name: "VRChat 改模检查清单",
+        summary: "用清单管理上传 VRChat 前需要确认的各项细节",
+        description: "管理上传前的各项检查，包括 PhysBone、着色器、贴图轻量化与署名确认等。"
+      },
+      "zh-TW": {
+        name: "VRChat 改模檢查清單",
+        summary: "用清單管理上傳 VRChat 前需要確認的各項細節",
+        description: "管理上傳前的各項檢查，包括 PhysBone、著色器、貼圖輕量化與署名確認等。"
+      }
     },
     "official-site-templates": {
-      ja: { name: "他サイト登録テンプレート", description: "Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io など BOOTH・VTYLE 以外の配布元テンプレートで共通登録 JSON を生成します。" },
-      en: { name: "Other Storefront Templates", description: "Generate standard registration JSON using templates for non-BOOTH/VTYLE storefronts such as Gumroad, Payhip, Jinxxy, Sketchfab, Fantia, and itch.io." },
-      ko: { name: "외부 사이트 등록 템플릿", description: "Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io 등 BOOTH 및 VTYLE 외 배포처 템플릿으로 공통 등록 JSON을 생성합니다." },
-      "zh-CN": { name: "其他站点注册模板", description: "使用 Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io 等 BOOTH 与 VTYLE 之外的平台模板生成通用注册 JSON。" },
-      "zh-TW": { name: "其他站點登錄範本", description: "使用 Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io 等 BOOTH 與 VTYLE 以外的平台範本產生通用登錄 JSON。" }
+      ja: {
+        name: "他サイト登録テンプレート",
+        summary: "BOOTH 以外の海外ショップ（Gumroad 等）で買った商品も簡単登録",
+        description: "Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io など BOOTH・VTYLE 以外の配布元テンプレートで共通登録 JSON を生成します。"
+      },
+      en: {
+        name: "Other Storefront Templates",
+        summary: "Easily register assets bought from Gumroad, Jinxxy, itch.io, and other shops",
+        description: "Generate standard registration JSON using templates for non-BOOTH/VTYLE storefronts such as Gumroad, Payhip, Jinxxy, Sketchfab, Fantia, and itch.io."
+      },
+      ko: {
+        name: "외부 사이트 등록 템플릿",
+        summary: "BOOTH 외 해외 샵(Gumroad 등)에서 구매한 상품도 쉽게 등록",
+        description: "Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io 등 BOOTH 및 VTYLE 외 배포처 템플릿으로 공통 등록 JSON을 생성합니다."
+      },
+      "zh-CN": {
+        name: "其他站点注册模板",
+        summary: "轻松登记在 Gumroad 等非 BOOTH 平台购买的商品",
+        description: "使用 Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io 等 BOOTH 与 VTYLE 之外的平台模板生成通用注册 JSON。"
+      },
+      "zh-TW": {
+        name: "其他站點登錄範本",
+        summary: "輕鬆登錄於 Gumroad 等非 BOOTH 平台購買的商品",
+        description: "使用 Gumroad / Payhip / Jinxxy / Sketchfab / Fantia / itch.io 等 BOOTH 與 VTYLE 以外的平台範本產生通用登錄 JSON。"
+      }
     },
     "official-theme-pack": {
-      ja: { name: "カスタムテーマスタジオ（テーマパック）", description: "配色・背景メディア（静止画/GIF/動画）・すりガラス透過・角丸・手持ちカスタムフォント（.ttf/.otf/.woff2）まで自由にカスタマイズできます。" },
-      en: { name: "Custom Theme Studio (Theme Pack)", description: "Customize colors, background media (image/GIF/video), frosted glass opacity, corner radius, and your own custom fonts (.ttf/.otf/.woff2)." },
-      ko: { name: "커스텀 테마 스튜디오 (테마 팩)", description: "색상, 배경 미디어(이미지/GIF/동영상), 반투명 유리 효과, 모서리 둥글기, 사용자 정의 폰트(.ttf/.otf/.woff2)까지 자유롭게 꾸밀 수 있습니다." },
-      "zh-CN": { name: "自定义主题工作室（主题包）", description: "自由定制配色、背景媒体（图片/GIF/视频）、毛玻璃透明、圆角以及本地自定义字体（.ttf/.otf/.woff2）。" },
-      "zh-TW": { name: "自訂主題工作室（主題包）", description: "自由自訂配色、背景媒體（圖片/GIF/影片）、毛玻璃透明、圓角以及本機自訂字型（.ttf/.otf/.woff2）。" }
+      ja: {
+        name: "カスタムテーマスタジオ（テーマパック）",
+        summary: "アプリの色・壁紙（画像/GIF/動画）・文字フォントを自分好みに着せ替え",
+        description: "配色・背景メディア（静止画/GIF/動画）・すりガラス透過・角丸・手持ちカスタムフォント（.ttf/.otf/.woff2）まで自由にカスタマイズできます。"
+      },
+      en: {
+        name: "Custom Theme Studio (Theme Pack)",
+        summary: "Personalize app colors, wallpapers (image/GIF/video), and fonts freely",
+        description: "Customize colors, background media (image/GIF/video), frosted glass opacity, corner radius, and your own custom fonts (.ttf/.otf/.woff2)."
+      },
+      ko: {
+        name: "커스텀 테마 스튜디오 (테마 팩)",
+        summary: "앱 색상, 배경(이미지/GIF/동영상), 글꼴을 내 취향대로 꾸미기",
+        description: "색상, 배경 미디어(이미지/GIF/동영상), 반투명 유리 효과, 모서리 둥글기, 사용자 정의 폰트(.ttf/.otf/.woff2)까지 자유롭게 꾸밀 수 있습니다."
+      },
+      "zh-CN": {
+        name: "自定义主题工作室（主题包）",
+        summary: "自由更换应用配色、壁纸（图片/GIF/视频）和字体外观",
+        description: "自由定制配色、背景媒体（图片/GIF/视频）、毛玻璃透明、圆角以及本地自定义字体（.ttf/.otf/.woff2）。"
+      },
+      "zh-TW": {
+        name: "自訂主題工作室（主題包）",
+        summary: "自由更換應用程式配色、桌布（圖片/GIF/影片）與字型外觀",
+        description: "自由自訂配色、背景媒體（圖片/GIF/影片）、毛玻璃透明、圓角以及本機自訂字型（.ttf/.otf/.woff2）。"
+      }
     },
     "official-unused-assets": {
-      ja: { name: "未使用・整理候補診断", description: "未設定項目・類似名/同一 BOOTH ID 重複候補・長期未メモ放置アセットを読み取り専用で診断し、優先度付きレポートを出力します。" },
-      en: { name: "Unused & Cleanup Diagnostics", description: "Read-only diagnostics for missing fields, similar names / duplicate BOOTH IDs, and long-unnoted assets, with a prioritized cleanup report." },
-      ko: { name: "미사용 / 정리 후보 진단", description: "미설정 항목, 유사 이름/동일 BOOTH ID 중복 후보, 장기간 메모 없는 에셋을 읽기 전용으로 진단해 우선순위 리포트를 출력합니다." },
-      "zh-CN": { name: "未使用与整理候选诊断", description: "以只读方式诊断未填写项、相似名称/相同 BOOTH ID 重复候选及长期无备注资产，并输出按优先级排序的报告。" },
-      "zh-TW": { name: "未使用與整理候選診斷", description: "以唯讀方式診斷未填寫項、相似名稱/相同 BOOTH ID 重複候選及長期無備註資產，並輸出依優先順序排列的報告。" }
+      ja: {
+        name: "未使用・整理候補診断",
+        summary: "重複して登録した商品や整理できていないアセットを見つけてお掃除",
+        description: "未設定項目・類似名/同一 BOOTH ID 重複候補・長期未メモ放置アセットを読み取り専用で診断し、優先度付きレポートを出力します。"
+      },
+      en: {
+        name: "Unused & Cleanup Diagnostics",
+        summary: "Find duplicate items and unorganized assets to tidy up your library",
+        description: "Read-only diagnostics for missing fields, similar names / duplicate BOOTH IDs, and long-unnoted assets, with a prioritized cleanup report."
+      },
+      ko: {
+        name: "미사용 / 정리 후보 진단",
+        summary: "중복 등록되었거나 정리되지 않은 에셋을 찾아 깔끔하게 정돈",
+        description: "미설정 항목, 유사 이름/동일 BOOTH ID 중복 후보, 장기간 메모 없는 에셋을 읽기 전용으로 진단해 우선순위 리포트를 출력합니다."
+      },
+      "zh-CN": {
+        name: "未使用与整理候选诊断",
+        summary: "找出重复登记或长期未整理的资产，轻松清理资源库",
+        description: "以只读方式诊断未填写项、相似名称/相同 BOOTH ID 重复候选及长期无备注资产，并输出按优先级排序的报告。"
+      },
+      "zh-TW": {
+        name: "未使用與整理候選診斷",
+        summary: "找出重複登錄或長期未整理的資產，輕鬆清理資源庫",
+        description: "以唯讀方式診斷未填寫項、相似名稱/相同 BOOTH ID 重複候選及長期無備註資產，並輸出依優先順序排列的報告。"
+      }
     },
     "official-update-diff-view": {
-      ja: { name: "更新差分ビュー", description: "ライブラリ構成やファイル一覧のスナップショットを世代管理付きで保存し、追加・削除・変更の差分を色分け表示・Markdown 出力します。" },
-      en: { name: "Update Diff View", description: "Save versioned snapshots of your library structure and file list, highlight added/removed/changed items, and export diffs to Markdown." },
-      ko: { name: "업데이트 차이 보기", description: "라이브러리 구성과 파일 목록 스냅샷을 세대별로 저장하고 추가/삭제/변경 차이를 색상으로 표시하며 Markdown으로 내보냅니다." },
-      "zh-CN": { name: "更新差异视图", description: "按版本保存资源库结构与文件列表快照，用颜色区分新增、删除与变更差异，并支持导出为 Markdown。" },
-      "zh-TW": { name: "更新差異檢視", description: "依版本儲存資源庫結構與檔案清單快照，以色彩區分新增、刪除與變更差異，並支援匯出為 Markdown。" }
+      ja: {
+        name: "更新差分ビュー",
+        summary: "以前と比べてどのアセットが増えた・変わったかを一覧で見比べ",
+        description: "ライブラリ構成やファイル一覧のスナップショットを世代管理付きで保存し、追加・削除・変更の差分を色分け表示・Markdown 出力します。"
+      },
+      en: {
+        name: "Update Diff View",
+        summary: "Compare what assets were added, removed, or changed since last time",
+        description: "Save versioned snapshots of your library structure and file list, highlight added/removed/changed items, and export diffs to Markdown."
+      },
+      ko: {
+        name: "업데이트 차이 보기",
+        summary: "이전과 비교해 어떤 에셋이 늘거나 바뀌었는지 한눈에 비교",
+        description: "라이브러리 구성과 파일 목록 스냅샷을 세대별로 저장하고 추가/삭제/변경 차이를 색상으로 표시하며 Markdown으로 내보냅니다."
+      },
+      "zh-CN": {
+        name: "更新差异视图",
+        summary: "直观对比与上次相比新增、删除或变更了哪些资产",
+        description: "按版本保存资源库结构与文件列表快照，用颜色区分新增、删除与变更差异，并支持导出为 Markdown。"
+      },
+      "zh-TW": {
+        name: "更新差異檢視",
+        summary: "直覺對比與上次相比新增、刪除或變更了哪些資產",
+        description: "依版本儲存資源庫結構與檔案清單快照，以色彩區分新增、刪除與變更差異，並支援匯出為 Markdown。"
+      }
     }
   };
 
@@ -1828,6 +2028,18 @@
       if (entry.en?.name) return entry.en.name;
     }
     return (typeof p === "object" && p.name) || id || "";
+  }
+
+  function getLocalizedPluginSummary(p) {
+    if (!p) return "";
+    const id = typeof p === "string" ? p : p.id;
+    const entry = id && BUNDLED_PLUGIN_I18N[id];
+    if (entry) {
+      const lang = getActiveUiLang();
+      if (entry[lang]?.summary) return entry[lang].summary;
+      if (entry.en?.summary) return entry.en.summary;
+    }
+    return "";
   }
 
   function getLocalizedPluginDesc(p) {
@@ -1878,7 +2090,7 @@
     pending: ["確認中","Checking","확인 중","检查中","檢查中"],
     bridgeHelp: ["拡張機能バックエンド（127.0.0.1:{port}）との接続状態です。未起動の場合は Start_Bridge.bat を実行します。","Connection to the extension backend (127.0.0.1:{port}). Run Start_Bridge.bat if offline.","확장 기능 서버(127.0.0.1:{port})와의 연결 상태입니다. 연결되지 않으면 Start_Bridge.bat를 실행하세요.","显示与扩展服务（127.0.0.1:{port}）的连接状态。未启动时请运行 Start_Bridge.bat。","顯示與擴充服務（127.0.0.1:{port}）的連線狀態。若未啟動，請執行 Start_Bridge.bat。"],
     bridgePortLabel: ["ポート番号 ({minPort}–{maxPort})","Port ({minPort}–{maxPort})","포트 번호 ({minPort}–{maxPort})","端口号 ({minPort}–{maxPort})","連接埠號 ({minPort}–{maxPort})"],
-    bridgePortApply: ["変更して再起動","Apply & Restart","변경 후 재시작","应用并重启","套用並重啟"],
+    bridgePortApply: ["変更して再起動（認証同期）","Apply & Restart (Sync Auth)","변경 후 재시작 (인증 동기화)","应用并重启（同步认证）","套用並重啟（同步認證）"],
     bridgePortReset: ["既定({defaultPort})","Default ({defaultPort})","기본값({defaultPort})","默认({defaultPort})","預設({defaultPort})"],
     bridgePortSuggest: ["空きポート {port} を使用","Use free port {port}","빈 포트 {port} 사용","使用空闲端口 {port}","使用空閒連接埠 {port}"],
     bridgePortChecking: ["空き状況を確認中...","Checking port...","포트 확인 중...","正在检测端口...","正在偵測連接埠..."],
@@ -1888,7 +2100,7 @@
     bridgePortInvalidRange: ["ポート番号は {minPort}〜{maxPort} の整数で指定してください。","Port must be an integer between {minPort} and {maxPort}.","포트 번호는 {minPort}~{maxPort} 범위의 정수여야 합니다.","端口号必须为 {minPort}–{maxPort} 的整数。","連接埠號必須為 {minPort}–{maxPort} 的整數。"],
     bridgePortReserved: ["ポート {reservedPort} はテスト専用のため指定できません。別の番号を選んでください。","Port {reservedPort} is reserved for testing. Choose another port.","포트 {reservedPort}는 테스트 전용이므로 사용할 수 없습니다.","端口 {reservedPort} 为测试保留端口，无法使用。","連接埠 {reservedPort} 為測試保留連接埠，無法使用。"],
     bridgePortRestarting: ["ポート {port} に切り替えてブリッジを再起動中...","Switching to port {port} and restarting bridge...","포트 {port}(으)로 전환하여 브리지를 재시작하는 중...","正在切换至端口 {port} 并重启桥接...","正在切換至連接埠 {port} 並重啟橋接..."],
-    bridgePortSaved: ["ポートを {port} に変更し、ブリッジを再起動しました。","Switched bridge to port {port} and restarted.","포트를 {port}(으)로 변경하고 브리지를 재시작했습니다.","已将端口更改为 {port} 并重启桥接。","已將連接埠變更為 {port} 並重啟橋接。"],
+    bridgePortSaved: ["ポート {port} で再起動し、Web 拡張の自動認証同期（60 秒間）を開始しました。","Restarted on port {port} and opened Web extension auto-auth sync (60s).","포트 {port}에서 재시작하고 웹 확장 자동 인증 동기화(60초)를 시작했습니다.","已在端口 {port} 重启并开启浏览器扩展自动认证同步（60 秒）。","已在連接埠 {port} 重啟並開啟瀏覽器擴充自動認證同步（60 秒）。"],
     bridgePortExternalNotice: ["ポート {port} を保存しました。外部起動中のブリッジを手動で再起動すると反映されます。","Saved port {port}. Restart your externally launched bridge to apply.","포트 {port}을(를) 저장했습니다. 외부에서 실행한 브리지를 재시작하면 적용됩니다.","已保存端口 {port}。请手动重启外部启动的桥接以生效。","已儲存連接埠 {port}。請手動重啟外部啟動的橋接以套用。"],
     bridgePortFailed: ["ポート変更に失敗しました（元のポート {port} に戻しました）。","Failed to switch port (reverted to {port}).","포트 변경에 실패했습니다(기존 포트 {port}으로 복원됨).","端口更改失败（已恢复为原端口 {port}）。","連接埠變更失敗（已還原為原連接埠 {port}）。"],
     bridgePortExtSyncHint: ["※ ブラウザ拡張側も自動で新しいポート（{port}）へ追従します。読み取り専用環境などで同期されない場合のみ、拡張ポップアップで手動入力してください。","* The browser extension automatically follows port {port}. Only enter it manually in the extension popup if auto-sync is blocked (e.g. read-only folder).","* 브라우저 확장도 새 포트({port})를 자동으로 따라갑니다. 읽기 전용 환경 등에서 동기화되지 않을 때만 확장 팝업에서 수동 입력하세요.","* 浏览器扩展会自动同步至新端口（{port}）。仅在只读环境等无法自动同步时，才需在扩展弹窗中手动输入。","* 瀏覽器擴充會自動同步至新連接埠（{port}）。僅在唯讀環境等無法自動同步時，才需於擴充彈窗中手動輸入。"],
@@ -2010,23 +2222,26 @@
     shortcutUnityRow: ["Unity ⇔ KonoAsset+Plus をワンキー切り替え（PC全体で有効）","Toggle Unity ⇔ KonoAsset+Plus (system-wide)","Unity ⇔ KonoAsset+Plus 원키 전환 (PC 전체 적용)","一键切换 Unity ⇔ KonoAsset+Plus（系统全局有效）","一鍵切換 Unity ⇔ KonoAsset+Plus（系統全域有效）"],
     shortcutEscRow: ["開いているモーダル・オーバーレイを閉じる","Close open modals and overlays","열려 있는 모달 및 오버레이 닫기","关闭当前打开的弹窗和浮层","關閉目前開啟的視窗與覆蓋層"],
     browserExtTitle: ["Web 連携（ブラウザ拡張かんたん導入）","Web Sync (Browser Extension Easy Setup)","웹 연동 (브라우저 확장 간편 설치)","网页联动（浏览器扩展快速安装）","網頁連動（瀏覽器擴充快速安裝）"],
-    browserExtDesc: ["BOOTH・VTYLE と自動連携する Chrome / Edge 拡張を導入します。必ず末尾の extension フォルダを読み込んでください。","Install the Chrome / Edge extension for BOOTH & VTYLE auto-sync. Always select the inner extension folder.","BOOTH · VTYLE 자동 연동을 위한 Chrome / Edge 확장입니다. 반드시 안쪽의 extension 폴더를 선택하세요.","安装用于 BOOTH / VTYLE 自动联动的 Chrome / Edge 扩展。请务必选择里面的 extension 文件夹。","安裝用於 BOOTH / VTYLE 自動連動的 Chrome / Edge 擴充功能。請務必選擇裡面的 extension 資料夾。"],
+    browserExtDesc: ["BOOTH・VTYLE と自動連携する Chrome / Edge 拡張を導入します。extension フォルダの中は開かず、フォルダごと指定してください（※ZIP 圧縮のままではブラウザが読み込めないため、展開済みの extension フォルダを選びます）。","Install the Chrome / Edge extension for BOOTH & VTYLE auto-sync. Select the extension folder itself without opening inside it (browsers cannot load a compressed ZIP directly; choose the unpacked extension folder).","BOOTH · VTYLE 자동 연동을 위한 Chrome / Edge 확장입니다. extension 폴더 안으로 들어가지 말고 폴더 자체를 선택하세요 (ZIP 압축 상태로는 로드할 수 없으므로 압축 해제된 extension 폴더를 선택합니다).","安装用于 BOOTH / VTYLE 自动联动的 Chrome / Edge 扩展。请不要点进 extension 文件夹内部，直接选择整个 extension 文件夹（浏览器无法直接加载 ZIP 压缩包，请选择已解压的 extension 文件夹）。","安裝用於 BOOTH / VTYLE 自動連動的 Chrome / Edge 擴充功能。請勿點進 extension 資料夾內部，直接選擇整個 extension 資料夾（瀏覽器無法直接載入 ZIP 壓縮檔，請選擇已解壓的 extension 資料夾）。"],
     browserExtConnected: ["接続済み","Connected","연결됨","已连接","已連線"],
     browserExtConnectedVer: ["接続済み (v{version})","Connected (v{version})","연결됨 (v{version})","已连接 (v{version})","已連線 (v{version})"],
     browserExtWaiting: ["未確認 / 未導入","Not detected yet","미확인 / 미설치","未检测到 / 未安装","未偵測到 / 未安裝"],
-    browserExtPathLabel: ["読み込むフォルダ（manifest.json が入っている extension フォルダ）","Folder to load (the extension folder containing manifest.json)","로드할 폴더 (manifest.json이 들어 있는 extension 폴더)","要加载的文件夹（包含 manifest.json 的 extension 文件夹）","要載入的資料夾（包含 manifest.json 的 extension 資料夾）"],
+    browserExtPathLabel: ["読み込むフォルダ（中は開かず、この extension フォルダ自体を指定）","Folder to load (select this extension folder itself, do not open inside)","로드할 폴더 (안으로 들어가지 말고 이 extension 폴더 자체를 선택)","要加载的文件夹（不要打开内部，直接选择此 extension 文件夹）","要載入的資料夾（請勿開啟內部，直接選擇此 extension 資料夾）"],
     browserExtPathLoading: ["ローカルブリッジ接続後に正確なパスを自動表示します","The exact folder path appears automatically once the local bridge is connected.","로컬 브리지 연결 후 정확한 경로가 자동으로 표시됩니다.","连接本地桥接服务后将自动显示准确路径。","連線本機橋接服務後會自動顯示準確路徑。"],
     browserExtPathMissing: ["拡張フォルダまたは manifest.json が見つかりませんでした。再インストールまたは Addon 配置をご確認ください。","Extension folder or manifest.json was not found. Please check your installation or Addon placement.","확장 폴더 또는 manifest.json을 찾을 수 없습니다. 설치 상태나 Addon 배치를 확인하세요.","未找到扩展文件夹或 manifest.json，请检查安装或 Addon 放置位置。","找不到擴充資料夾或 manifest.json，請確認安裝狀態或 Addon 放置位置。"],
     browserExtCopyPath: ["拡張フォルダのパスをコピー","Copy extension folder path","확장 폴더 경로 복사","复制扩展文件夹路径","複製擴充資料夾路徑"],
     browserExtOpenFolder: ["拡張フォルダを開く","Open extension folder","확장 폴더 열기","打开扩展文件夹","開啟擴充資料夾"],
     browserExtCopyUrl: ["chrome://extensions をコピー","Copy chrome://extensions","chrome://extensions 복사","复制 chrome://extensions","複製 chrome://extensions"],
     browserExtOpenGuide: ["図解ガイドを開く","Open visual guide","그림 가이드 열기","打开图文指南","開啟圖解指南"],
+    browserExtSyncRestartBtn: ["再起動して認証同期（初回連携）","Restart & Sync Auth (First-time setup)","재시작 및 인증 동기화 (최초 연동)","重启并同步认证（首次配对）","重啟並同步認證（首次配對）"],
+    browserExtSyncOpened: ["Web 拡張の自動認証同期（60 秒間）を開始しました。ブラウザ拡張を開くと自動で接続されます。","Started Web extension auto-auth sync (60s). Open the browser extension to connect automatically.","웹 확장 자동 인증 동기화(60초)를 시작했습니다. 브라우저 확장을 열면 자동으로 연결됩니다.","已开启浏览器扩展自动认证同步（60 秒）。打开浏览器扩展即可自动连接。","已開啟瀏覽器擴充自動認證同步（60 秒）。開啟瀏覽器擴充即可自動連線。"],
+    browserExtManualPairing: ["上級者向け：手動ペアリング設定（通常は不要）","Advanced: Manual pairing (usually not needed)","고급: 수동 페어링 설정 (보통 필요 없음)","高级：手动配对设置（通常无需操作）","進階：手動配對設定（通常無需操作）"],
     browserExtStep1: ["① ブラウザで chrome://extensions（Edge も可）を開き、右上の「デベロッパー モード」を ON にします。","1. Open chrome://extensions in Chrome or Edge and turn ON Developer mode.","① 브라우저에서 chrome://extensions(Edge 포함)를 열고 「개발자 모드」를 켭니다.","① 在浏览器中打开 chrome://extensions（Edge 也适用），开启「开发者模式」。","① 在瀏覽器開啟 chrome://extensions（Edge 亦適用），開啟「開發人員模式」。"],
-    browserExtStep2: ["②「パッケージ化されていない拡張機能を読み込む」を押し、コピーしたパスをフォルダ欄へ貼り付けて Enter を押します。","2. Click Load unpacked, paste the copied folder path into the folder dialog, and press Enter.","② 「압축해제된 확장 프로그램을 로드합니다」를 누르고 복사한 경로를 붙여넣은 뒤 Enter를 누릅니다.","② 点击「加载已解压的扩展程序」，将复制的路径粘贴到文件夹选择栏并按 Enter。","② 點擊「載入未封裝項目」，將複製的路徑貼到資料夾選擇欄並按 Enter。"],
-    browserExtStep3: ["③ 読み込みが完了すると自動検知され、上のバッジが「接続済み」に変わります。","3. Once loaded, connection is detected automatically and the status badge turns Connected.","③ 로드가 완료되면 자동으로 감지되어 위 배지가 「연결됨」으로 바뀝니다.","③ 加载完成后会自动检测，上方状态徽章会变为「已连接」。","③ 載入完成後會自動偵測，上方狀態徽章會變為「已連線」。"],
+    browserExtStep2: ["②「パッケージ化されていない拡張機能を読み込む」を押し、extension フォルダの中は開かずにそのままフォルダごと指定します（ZIP のままは不可）。","2. Click Load unpacked and select the extension folder itself without opening inside it (do not select a ZIP file).","② 「압축해제된 확장 프로그램을 로드합니다」를 누르고 extension 폴더 안으로 들어가지 말고 폴더 자체를 선택하세요 (ZIP 파일 불가).","② 点击「加载已解压的扩展程序」，不要进入内部，直接选择整个 extension 文件夹（不支持直接选择 ZIP）。","② 點擊「載入未封裝項目」，不要點進內部，直接選擇整個 extension 資料夾（不支援直接選擇 ZIP）。"],
+    browserExtStep3: ["③ Web 拡張を初めて入れたら、認証情報が自動で届くように【再起動して認証同期】ボタン（または上の【変更して再起動（認証同期）】）を 1 回押してください。コピペ不要で「接続済み」になります。","3. After installing the Web extension for the first time, click Restart & Sync Auth once so credentials sync automatically without copy-paste.","③ 웹 확장을 처음 설치했다면 인증 정보가 자동으로 전달되도록 【재시작 및 인증 동기화】 버튼을 한 번 누르세요. 복사·붙여넣기 없이 자동 연결됩니다.","③ 首次安装浏览器扩展后，点击一次「重启并同步认证」按钮即可自动同步认证信息，无需复制粘贴。","③ 首次安裝瀏覽器擴充後，點擊一次「重啟並同步認證」按鈕即可自動同步認證資訊，無需複製貼上。"],
     browserExtCopiedPath: ["拡張フォルダのパスをコピーしました（フォルダ選択欄に Ctrl+V → Enter で選べます）","Copied extension folder path (press Ctrl+V then Enter in the folder picker)","확장 폴더 경로를 복사했습니다 (폴더 선택 창에서 Ctrl+V → Enter)","已复制扩展文件夹路径（在文件夹选择框中按 Ctrl+V → Enter 即可）","已複製擴充資料夾路徑（在資料夾選擇視窗按 Ctrl+V → Enter 即可）"],
     browserExtCopiedUrl: ["chrome://extensions をコピーしました（ブラウザのアドレスバーに貼り付けて開いてください）","Copied chrome://extensions (paste it into your browser address bar)","chrome://extensions를 복사했습니다 (브라우저 주소창에 붙여넣어 여세요)","已复制 chrome://extensions（请粘贴到浏览器地址栏打开）","已複製 chrome://extensions（請貼到瀏覽器網址列開啟）"],
-    browserExtOpenedFolder: ["拡張フォルダ（KonoAsset-Ext\\extension）を開きました","Opened the extension folder (KonoAsset-Ext\\extension)","확장 폴더(KonoAsset-Ext\\extension)를 열었습니다","已打开扩展文件夹（KonoAsset-Ext\\extension）","已開啟擴充資料夾（KonoAsset-Ext\\extension）"],
+    browserExtOpenedFolder: ["1 つ上のフォルダを開き、extension フォルダを選択しました（中は開かずフォルダごと指定してください）","Opened the parent folder with the extension folder selected (select the folder itself without opening inside)","상위 폴더를 열고 extension 폴더를 선택했습니다 (안으로 들어가지 말고 폴더 자체를 지정하세요)","已打开上级目录并选中 extension 文件夹（请勿点进内部，直接选择该文件夹）","已開啟上層資料夾並選取 extension 資料夾（請勿點進內部，直接選擇該資料夾）"],
     browserExtOpenedGuide: ["図解ガイドをブラウザで開きました","Opened the visual setup guide in your browser","그림 설치 가이드를 브라우저에서 열었습니다","已在浏览器中打开图文安装指南","已在瀏覽器開啟圖解安裝指南"],
     browserExtActionOffline: ["ローカルブリッジ未接続のため実行できません。接続後に再試行してください。","Cannot run while the local bridge is offline. Reconnect and try again.","로컬 브리지가 연결되지 않아 실행할 수 없습니다. 연결 후 다시 시도하세요.","本地桥接服务未连接，无法执行。请连接后重试。","本機橋接服務未連線，無法執行。請連線後再試。"],
     browserExtActionFailed: ["操作に失敗しました: {error}","Action failed: {error}","작업에 실패했습니다: {error}","操作失败：{error}","操作失敗：{error}"],
@@ -2900,6 +3115,9 @@
           if (res.errorCode === "EXTERNAL_BRIDGE_RUNNING") {
             setFeedback(extensionText("bridgePortExternalNotice", { port: res.port }), "warn", null);
           } else {
+            if (typeof openExtensionAutoSyncWindow === "function") {
+              await openExtensionAutoSyncWindow().catch(() => {});
+            }
             setFeedback(extensionText("bridgePortSaved", { port: res.port }), "ok", null);
             showKpToast(extensionText("bridgePortSaved", { port: res.port }), "ok");
           }
@@ -3118,7 +3336,18 @@
 
   // plus/plugins/theme.js
   const themeLayers = new Map();
-  const themeKeys = ["--kap-plugin-accent", "--kap-plugin-border", "--kap-plugin-text"];
+  const themeKeys = [
+    "--kap-plugin-accent",
+    "--kap-plugin-border",
+    "--kap-plugin-text",
+    "--kap-plugin-sidebar-bg",
+    "--kap-plugin-sidebar-text",
+    "--kap-plugin-sidebar-accent",
+    "--kap-plugin-bg",
+    "--kap-plugin-card-bg",
+    "--kap-plugin-fg",
+    "--kap-plugin-muted-fg",
+  ];
   const PLUGIN_FONT_PRESETS = Object.freeze({
     default: "",
     yugothic: '"Yu Gothic UI", "Yu Gothic", "Hiragino Kaku Gothic ProN", sans-serif',
@@ -3371,6 +3600,7 @@
       rootRules.push(`--primary:${merged["--kap-plugin-accent"]} !important`);
       rootRules.push(`--ring:${merged["--kap-plugin-accent"]} !important`);
       rootRules.push(`--sidebar-ring:${merged["--kap-plugin-accent"]} !important`);
+      rootRules.push(`--kap-accent:${merged["--kap-plugin-accent"]} !important`);
     }
     if (merged["--kap-plugin-text"]) {
       rootRules.push(`--primary-foreground:${merged["--kap-plugin-text"]} !important`);
@@ -3378,6 +3608,31 @@
     if (merged["--kap-plugin-border"]) {
       rootRules.push(`--border:${merged["--kap-plugin-border"]} !important`);
       rootRules.push(`--sidebar-border:${merged["--kap-plugin-border"]} !important`);
+    }
+    if (merged["--kap-plugin-sidebar-bg"]) {
+      rootRules.push(`--sidebar:${merged["--kap-plugin-sidebar-bg"]} !important`);
+      rootRules.push(`--sidebar-background:${merged["--kap-plugin-sidebar-bg"]} !important`);
+    }
+    if (merged["--kap-plugin-sidebar-text"]) {
+      rootRules.push(`--sidebar-foreground:${merged["--kap-plugin-sidebar-text"]} !important`);
+    }
+    if (merged["--kap-plugin-sidebar-accent"]) {
+      rootRules.push(`--sidebar-accent:${merged["--kap-plugin-sidebar-accent"]} !important`);
+    }
+    if (merged["--kap-plugin-bg"]) {
+      rootRules.push(`--background:${merged["--kap-plugin-bg"]} !important`);
+    }
+    if (merged["--kap-plugin-card-bg"]) {
+      rootRules.push(`--card:${merged["--kap-plugin-card-bg"]} !important`);
+      rootRules.push(`--popover:${merged["--kap-plugin-card-bg"]} !important`);
+    }
+    if (merged["--kap-plugin-fg"]) {
+      rootRules.push(`--foreground:${merged["--kap-plugin-fg"]} !important`);
+      rootRules.push(`--card-foreground:${merged["--kap-plugin-fg"]} !important`);
+      rootRules.push(`--popover-foreground:${merged["--kap-plugin-fg"]} !important`);
+    }
+    if (merged["--kap-plugin-muted-fg"]) {
+      rootRules.push(`--muted-foreground:${merged["--kap-plugin-muted-fg"]} !important`);
     }
 
     if (typeof merged.radius === "number") {
@@ -3396,33 +3651,69 @@
     const sideOp = typeof merged.sidebarOpacity === "number" ? merged.sidebarOpacity : surfOp;
     const glassBlur = typeof merged.glassBlur === "number" ? merged.glassBlur : 0;
     const tint = merged.surfaceTint && HEX_COLOR_RE.test(merged.surfaceTint) ? merged.surfaceTint : "";
+    const mainBgColor = merged["--kap-plugin-bg"] || "";
+    const cardBgColor = merged["--kap-plugin-card-bg"] || "";
+    const sidebarBgColor = merged["--kap-plugin-sidebar-bg"] || "";
+    const sidebarTextColor = merged["--kap-plugin-sidebar-text"] || "";
+    const fgColor = merged["--kap-plugin-fg"] || "";
+    const mutedFgColor = merged["--kap-plugin-muted-fg"] || "";
+
+    if (mainBgColor && !hasBg) {
+      extraCss.push(
+        `html, body, #root, #root .bg-background { background-color: ${mainBgColor} !important; }`
+      );
+    }
+    if (fgColor) {
+      extraCss.push(
+        `body, #root, .kp-card, .kp-drawer { color: ${fgColor} !important; }`
+      );
+    }
+    if (mutedFgColor) {
+      extraCss.push(
+        `.text-muted-foreground, .kp-setting-desc, .otp-muted { color: ${mutedFgColor} !important; }`
+      );
+    }
+    if (sidebarTextColor) {
+      extraCss.push(
+        `aside, [data-sidebar], .bg-sidebar, aside button:not(.bg-primary):not(.kp-nav-active), [data-sidebar] button:not(.bg-primary):not(.kp-nav-active), .bg-sidebar button:not(.bg-primary):not(.kp-nav-active), aside a, [data-sidebar] a { color: ${sidebarTextColor} !important; }`
+      );
+    }
 
     if (hasBg) {
       const mainPct = Math.round(_clampNum(surfOp, 0.1, 1, 0.82) * 100);
       const rootAlpha = Math.max(0, Math.min(88, Math.round(mainPct * 0.72)));
+      const bgBase = tint || mainBgColor || "var(--background, #ffffff)";
       extraCss.push(
         `html, body { background-color: transparent !important; }`,
-        `#root { position: relative; z-index: 1; min-height: 100vh; background-color: color-mix(in srgb, ${tint || "var(--background, #ffffff)"} ${rootAlpha}%, transparent) !important; }`,
-        `#root .bg-background { background-color: color-mix(in srgb, ${tint || "var(--background, #ffffff)"} ${rootAlpha}%, transparent) !important; }`
+        `#root { position: relative; z-index: 1; min-height: 100vh; background-color: color-mix(in srgb, ${bgBase} ${rootAlpha}%, transparent) !important; }`,
+        `#root .bg-background { background-color: color-mix(in srgb, ${bgBase} ${rootAlpha}%, transparent) !important; }`
       );
     }
 
-    if (surfOp < 0.999 || glassBlur > 0 || tint) {
+    if (surfOp < 0.999 || glassBlur > 0 || tint || cardBgColor || sidebarBgColor) {
       const cardPct = Math.round(_clampNum(surfOp, 0.15, 1, 1) * 100);
       const sidePct = Math.round(_clampNum(sideOp, 0.15, 1, 1) * 100);
       const blurRule = glassBlur > 0
         ? `backdrop-filter: blur(${glassBlur}px) saturate(1.15) !important; -webkit-backdrop-filter: blur(${glassBlur}px) saturate(1.15) !important;`
         : "";
-      const cardColor = tint
-        ? `color-mix(in srgb, ${tint} ${cardPct}%, transparent)`
-        : `color-mix(in srgb, var(--card, #ffffff) ${cardPct}%, transparent)`;
-      const sideColor = tint
-        ? `color-mix(in srgb, ${tint} ${sidePct}%, transparent)`
-        : `color-mix(in srgb, var(--sidebar, var(--card, #ffffff)) ${sidePct}%, transparent)`;
-      extraCss.push(
-        `.bg-card, [data-slot="card"], .kp-card, [role="dialog"]:not(#kap-tutorial-modal):not(#kap-tut-card), .bg-popover { background-color: ${cardColor} !important; ${blurRule} }`,
-        `aside, [data-sidebar], .bg-sidebar { background-color: ${sideColor} !important; ${blurRule} }`
-      );
+      const cardBase = cardBgColor || tint || "var(--card, #ffffff)";
+      const sideBase = sidebarBgColor || tint || "var(--sidebar, var(--card, #ffffff))";
+      const cardColor = cardPct < 100
+        ? `color-mix(in srgb, ${cardBase} ${cardPct}%, transparent)`
+        : cardBase;
+      const sideColor = sidePct < 100
+        ? `color-mix(in srgb, ${sideBase} ${sidePct}%, transparent)`
+        : sideBase;
+      if (surfOp < 0.999 || glassBlur > 0 || tint || cardBgColor) {
+        extraCss.push(
+          `.bg-card, [data-slot="card"], .kp-card, [role="dialog"]:not(#kap-tutorial-modal):not(#kap-tut-card), .bg-popover { background-color: ${cardColor} !important; ${blurRule} }`
+        );
+      }
+      if (surfOp < 0.999 || glassBlur > 0 || tint || sidebarBgColor) {
+        extraCss.push(
+          `aside, [data-sidebar], .bg-sidebar { background-color: ${sideColor} !important; ${blurRule} }`
+        );
+      }
     }
 
     let fontStack = "";
@@ -4338,6 +4629,7 @@
       }
       for (const item of items) {
         const localName = getLocalizedPluginName(item);
+        const localSummary = getLocalizedPluginSummary(item);
         const localDesc = getLocalizedPluginDesc(item);
         const row = document.createElement("div");
         row.style.cssText =
@@ -4368,6 +4660,12 @@
           head.appendChild(dataBadge);
         }
         left.appendChild(head);
+        if (localSummary) {
+          const summaryEl = document.createElement("div");
+          summaryEl.style.cssText = "margin-top:3px;font-size:12.5px;font-weight:600;color:var(--foreground,inherit);line-height:1.45;";
+          summaryEl.textContent = localSummary;
+          left.appendChild(summaryEl);
+        }
         const sub = document.createElement("div");
         sub.className = "kp-setting-desc";
         sub.style.marginTop = "2px";
@@ -4732,6 +5030,13 @@
       warnSpan.className = "kp-badge outline medium-risk";
       warnSpan.textContent = `${kpPluginT("plugin.provenanceLowTrust")} (${prov.reasonText})`;
       metaEl.appendChild(warnSpan);
+    }
+    const localDetailSummary = getLocalizedPluginSummary(p);
+    if (localDetailSummary) {
+      const summaryDiv = document.createElement("div");
+      summaryDiv.style.cssText = "margin-top:5px;font-size:13px;font-weight:600;color:var(--foreground,inherit);line-height:1.45;";
+      summaryDiv.textContent = localDetailSummary;
+      metaEl.appendChild(summaryDiv);
     }
     const localDetailDesc = getLocalizedPluginDesc(p);
     if (localDetailDesc) {
@@ -5188,6 +5493,13 @@
           lowHint.style.marginTop = "2px";
           lowHint.textContent = `注意: ${kpPluginT("plugin.provenanceLowTrustHint", { reasons: prov.reasonText })}`;
           meta.appendChild(lowHint);
+        }
+        const localCardSummary = getLocalizedPluginSummary(p);
+        if (localCardSummary) {
+          const summaryEl = document.createElement("div");
+          summaryEl.style.cssText = "margin-top:3px;font-size:12.5px;font-weight:600;color:var(--foreground,inherit);line-height:1.45;";
+          summaryEl.textContent = localCardSummary;
+          meta.appendChild(summaryEl);
         }
         const localCardDesc = getLocalizedPluginDesc(p);
         if (localCardDesc) {
@@ -7812,6 +8124,7 @@
     const btnCopyPath = document.getElementById("kp-ext-copy-path");
     const btnOpenFolder = document.getElementById("kp-ext-open-folder");
     const btnOpenGuide = document.getElementById("kp-ext-open-guide");
+    const btnSyncRestart = document.getElementById("kp-ext-sync-restart");
     const btnSaveIds = document.getElementById("kp-ext-save-ids");
     const btnCopyToken = document.getElementById("kp-ext-copy-token");
     if (!badge && !pathEl) return;
@@ -7826,6 +8139,7 @@
       if (btnCopyPath) btnCopyPath.disabled = true;
       if (btnOpenFolder) btnOpenFolder.disabled = true;
       if (btnOpenGuide) btnOpenGuide.disabled = true;
+      if (btnSyncRestart) btnSyncRestart.disabled = true;
       if (btnSaveIds) btnSaveIds.disabled = true;
       if (btnCopyToken) btnCopyToken.disabled = true;
       return;
@@ -7854,6 +8168,7 @@
     if (btnCopyPath) btnCopyPath.disabled = !info.extensionDir;
     if (btnOpenFolder) btnOpenFolder.disabled = !manifestOk;
     if (btnOpenGuide) btnOpenGuide.disabled = !info.guideAvailable;
+    if (btnSyncRestart) btnSyncRestart.disabled = false;
     if (btnSaveIds) btnSaveIds.disabled = false;
     if (btnCopyToken) btnCopyToken.disabled = false;
   }
@@ -7969,6 +8284,41 @@
     }
   }
 
+  async function openExtensionAutoSyncWindow(lang = getActiveUiLang()) {
+    const ipc = getBridgeIpc();
+    if (!ipc || typeof ipc.openExtensionPairingWindow !== "function") return false;
+    const res = await ipc.openExtensionPairingWindow();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok !== true) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    setTimeout(() => { void refreshExtensionSetupInfo(); }, 3000);
+    setTimeout(() => { void refreshExtensionSetupInfo(); }, 8000);
+    return true;
+  }
+
+  async function handleSyncRestartExtension(lang = getActiveUiLang()) {
+    if (!_bridgeOnline) {
+      showKpToast(extensionText("browserExtActionOffline", lang), "warn");
+      return;
+    }
+    const btn = document.getElementById("kp-ext-sync-restart");
+    if (btn) btn.disabled = true;
+    try {
+      const ipc = getBridgeIpc();
+      if (ipc && typeof ipc.setPort === "function") {
+        await ipc.setPort(getBridgePort());
+      }
+      await openExtensionAutoSyncWindow(lang);
+      showKpToast(extensionText("browserExtSyncOpened", lang), "ok");
+      await refreshBridgeStatus();
+    } catch (err) {
+      showKpToast(extensionText("browserExtActionFailed", lang, { error: String(err?.message || err) }), "error");
+    } finally {
+      if (btn) btn.disabled = !_bridgeOnline;
+    }
+  }
+
   async function handleOpenExtensionGuide(lang = getActiveUiLang()) {
     if (!_bridgeOnline) {
       showKpToast(extensionText("browserExtActionOffline", lang), "warn");
@@ -8048,6 +8398,7 @@
     ["kp-open-dash-shortcut", "kp-go-dash-1", "kp-go-dash-2", "kp-go-dash-3"].forEach((id) => {
       document.getElementById(id).onclick = () => switchKpTab("dashboard");
     });
+    document.getElementById("kp-ext-sync-restart")?.addEventListener("click", () => handleSyncRestartExtension());
     document.getElementById("kp-ext-copy-path")?.addEventListener("click", () => handleCopyExtensionPath());
     document.getElementById("kp-ext-open-folder")?.addEventListener("click", () => handleOpenExtensionFolder());
     document.getElementById("kp-ext-copy-url")?.addEventListener("click", () => handleCopyExtensionsUrl());
@@ -8603,8 +8954,9 @@
                 <div id="kp-ext-manifest-warn" style="display:none;color:#e11d48;font-size:12px;"></div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="kp-btn sm primary" id="kp-ext-copy-path" disabled><span data-kp-label="browserExtCopyPath"></span></button>
+                <button type="button" class="kp-btn sm primary" id="kp-ext-sync-restart" disabled><span data-kp-label="browserExtSyncRestartBtn"></span></button>
                 <button type="button" class="kp-btn sm secondary" id="kp-ext-open-folder" disabled><span data-kp-label="browserExtOpenFolder"></span></button>
+                <button type="button" class="kp-btn sm" id="kp-ext-copy-path" disabled><span data-kp-label="browserExtCopyPath"></span></button>
                 <button type="button" class="kp-btn sm" id="kp-ext-copy-url"><span data-kp-label="browserExtCopyUrl"></span></button>
                 <button type="button" class="kp-btn sm" id="kp-ext-open-guide" disabled><span data-kp-label="browserExtOpenGuide"></span></button>
               </div>
@@ -8613,16 +8965,18 @@
                 <div data-kp-label="browserExtStep2"></div>
                 <div data-kp-label="browserExtStep3"></div>
               </div>
-              <div style="border-top:1px solid var(--border,hsl(240 5.9% 90%));padding-top:10px;display:flex;flex-direction:column;gap:8px;">
-                <div class="kp-setting-title" style="font-size:13px;margin:0;">ブラウザ拡張ペアリング設定（初回必須）</div>
-                <div class="kp-setting-desc" style="margin:0;line-height:1.5;">拡張機能のポップアップから拡張機能 ID をコピーして下に登録し、API トークンを拡張機能側へ貼り付けてください。</div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                  <input type="text" id="kp-ext-allowed-ids" placeholder="拡張機能 ID（例: abcdef... カンマ区切りで複数可）" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
-                  <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled>拡張 ID を保存</button>
-                  <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled>接続トークンをコピー</button>
+              <details style="border-top:1px solid var(--border,hsl(240 5.9% 90%));padding-top:8px;">
+                <summary class="kp-setting-desc" style="cursor:pointer;font-weight:600;margin:0;"><span data-kp-label="browserExtManualPairing"></span></summary>
+                <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
+                  <div class="kp-setting-desc" style="margin:0;line-height:1.5;">別のカスタム拡張 ID を許可したい場合や、手動で接続トークンを貼り付けたい場合のみ使用します。</div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <input type="text" id="kp-ext-allowed-ids" placeholder="拡張機能 ID（例: abcdef... カンマ区切りで複数可）" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
+                    <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled>拡張 ID を保存</button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled>接続トークンをコピー</button>
+                  </div>
+                  <div id="kp-ext-pairing-status" class="kp-setting-desc" style="margin:0;font-size:12px;"></div>
                 </div>
-                <div id="kp-ext-pairing-status" class="kp-setting-desc" style="margin:0;font-size:12px;"></div>
-              </div>
+              </details>
             </div>
             <div id="kp-tray-settings-card" class="kp-card" style="margin:6px 0;padding:14px 16px;display:flex;flex-direction:column;gap:12px;">
               <div>

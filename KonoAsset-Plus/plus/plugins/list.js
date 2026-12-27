@@ -310,6 +310,13 @@
           lowHint.textContent = `注意: ${kpPluginT("plugin.provenanceLowTrustHint", { reasons: prov.reasonText })}`;
           meta.appendChild(lowHint);
         }
+        const localCardSummary = getLocalizedPluginSummary(p);
+        if (localCardSummary) {
+          const summaryEl = document.createElement("div");
+          summaryEl.style.cssText = "margin-top:3px;font-size:12.5px;font-weight:600;color:var(--foreground,inherit);line-height:1.45;";
+          summaryEl.textContent = localCardSummary;
+          meta.appendChild(summaryEl);
+        }
         const localCardDesc = getLocalizedPluginDesc(p);
         if (localCardDesc) {
           const descEl = document.createElement("div");

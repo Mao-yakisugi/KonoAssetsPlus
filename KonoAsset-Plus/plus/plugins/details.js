@@ -135,6 +135,13 @@
       warnSpan.textContent = `${kpPluginT("plugin.provenanceLowTrust")} (${prov.reasonText})`;
       metaEl.appendChild(warnSpan);
     }
+    const localDetailSummary = getLocalizedPluginSummary(p);
+    if (localDetailSummary) {
+      const summaryDiv = document.createElement("div");
+      summaryDiv.style.cssText = "margin-top:5px;font-size:13px;font-weight:600;color:var(--foreground,inherit);line-height:1.45;";
+      summaryDiv.textContent = localDetailSummary;
+      metaEl.appendChild(summaryDiv);
+    }
     const localDetailDesc = getLocalizedPluginDesc(p);
     if (localDetailDesc) {
       const descDiv = document.createElement("div");

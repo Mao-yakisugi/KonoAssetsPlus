@@ -53,6 +53,7 @@
       }
       for (const item of items) {
         const localName = getLocalizedPluginName(item);
+        const localSummary = getLocalizedPluginSummary(item);
         const localDesc = getLocalizedPluginDesc(item);
         const row = document.createElement("div");
         row.style.cssText =
@@ -83,6 +84,12 @@
           head.appendChild(dataBadge);
         }
         left.appendChild(head);
+        if (localSummary) {
+          const summaryEl = document.createElement("div");
+          summaryEl.style.cssText = "margin-top:3px;font-size:12.5px;font-weight:600;color:var(--foreground,inherit);line-height:1.45;";
+          summaryEl.textContent = localSummary;
+          left.appendChild(summaryEl);
+        }
         const sub = document.createElement("div");
         sub.className = "kp-setting-desc";
         sub.style.marginTop = "2px";

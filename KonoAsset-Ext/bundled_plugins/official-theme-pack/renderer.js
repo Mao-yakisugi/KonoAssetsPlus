@@ -26,12 +26,69 @@
   }
 
   const COLOR_PRESETS = [
-    { id: "reset", label: "本体既定", accent: "", border: "", text: "" },
-    { id: "sky", label: "スカイブルー", accent: "#0284c7", border: "#7dd3fc", text: "#ffffff" },
-    { id: "mint", label: "ミントグリーン", accent: "#059669", border: "#6ee7b7", text: "#ffffff" },
-    { id: "lavender", label: "ラベンダー", accent: "#7c3aed", border: "#c4b5fd", text: "#ffffff" },
-    { id: "amber", label: "アンバー", accent: "#d97706", border: "#fcd34d", text: "#ffffff" },
-    { id: "rose", label: "ローズ", accent: "#e11d48", border: "#fda4af", text: "#ffffff" },
+    {
+      id: "reset",
+      label: "本体既定",
+      accent: "", border: "", text: "",
+      sidebarBg: "", sidebarText: "", sidebarAccent: "",
+      bg: "", cardBg: "", fg: "", mutedFg: "",
+    },
+    {
+      id: "sky",
+      label: "スカイブルー",
+      accent: "#0284c7", border: "#7dd3fc", text: "#ffffff",
+      sidebarBg: "#f0f9ff", sidebarText: "#0f172a", sidebarAccent: "#e0f2fe",
+      bg: "#ffffff", cardBg: "#ffffff", fg: "#0f172a", mutedFg: "#475569",
+    },
+    {
+      id: "mint",
+      label: "ミントグリーン",
+      accent: "#059669", border: "#6ee7b7", text: "#ffffff",
+      sidebarBg: "#ecfdf5", sidebarText: "#064e3b", sidebarAccent: "#d1fae5",
+      bg: "#f8fffc", cardBg: "#ffffff", fg: "#0f172a", mutedFg: "#475569",
+    },
+    {
+      id: "lavender",
+      label: "ラベンダー",
+      accent: "#7c3aed", border: "#c4b5fd", text: "#ffffff",
+      sidebarBg: "#f5f3ff", sidebarText: "#2e1065", sidebarAccent: "#ede9fe",
+      bg: "#fcfbff", cardBg: "#ffffff", fg: "#1e1b4b", mutedFg: "#5b557a",
+    },
+    {
+      id: "amber",
+      label: "アンバー",
+      accent: "#d97706", border: "#fcd34d", text: "#ffffff",
+      sidebarBg: "#fffbeb", sidebarText: "#451a03", sidebarAccent: "#fef3c7",
+      bg: "#fffdf7", cardBg: "#ffffff", fg: "#292524", mutedFg: "#78716c",
+    },
+    {
+      id: "rose",
+      label: "ローズ",
+      accent: "#e11d48", border: "#fda4af", text: "#ffffff",
+      sidebarBg: "#fff1f2", sidebarText: "#4c0519", sidebarAccent: "#ffe4e6",
+      bg: "#fffafa", cardBg: "#ffffff", fg: "#1f2937", mutedFg: "#6b7280",
+    },
+    {
+      id: "cream",
+      label: "クリームノート",
+      accent: "#b45309", border: "#e7d5b8", text: "#ffffff",
+      sidebarBg: "#f5ede0", sidebarText: "#3b2f2f", sidebarAccent: "#eadcc6",
+      bg: "#fbf8f1", cardBg: "#fffdf9", fg: "#2d2420", mutedFg: "#72645a",
+    },
+    {
+      id: "midnight",
+      label: "ミッドナイトダーク",
+      accent: "#38bdf8", border: "#334155", text: "#082f49",
+      sidebarBg: "#0f172a", sidebarText: "#e2e8f0", sidebarAccent: "#1e293b",
+      bg: "#0b1120", cardBg: "#111827", fg: "#f1f5f9", mutedFg: "#94a3b8",
+    },
+    {
+      id: "forest_dark",
+      label: "フォレストダーク",
+      accent: "#34d399", border: "#26463b", text: "#022c22",
+      sidebarBg: "#0b1d17", sidebarText: "#d1fae5", sidebarAccent: "#133027",
+      bg: "#081410", cardBg: "#0f241d", fg: "#ecfdf5", mutedFg: "#86b5a5",
+    },
   ];
 
   const GLASS_PRESETS = [
@@ -51,10 +108,45 @@
     { id: "custom", label: "カスタムフォント（手持ちファイル）" },
   ];
 
-  const COLOR_PICKER_DEFS = [
-    { key: "accent", label: "アクセント色", fallback: "#0284c7" },
-    { key: "border", label: "枠線色", fallback: "#7dd3fc" },
-    { key: "text", label: "ボタン文字色", fallback: "#ffffff" },
+  const COLOR_PICKER_GROUPS = [
+    {
+      title: "基本カラー（アクセント・枠線）",
+      items: [
+        { key: "accent", label: "アクセント色", fallback: "#0284c7" },
+        { key: "text", label: "ボタン文字色", fallback: "#ffffff" },
+        { key: "border", label: "枠線色", fallback: "#7dd3fc" },
+      ],
+    },
+    {
+      title: "左サイドバー",
+      items: [
+        { key: "sidebarBg", label: "サイドバー背景色", fallback: "#f0f9ff" },
+        { key: "sidebarText", label: "サイドバー文字色", fallback: "#0f172a" },
+        { key: "sidebarAccent", label: "サイドバー選択/ホバー色", fallback: "#e0f2fe" },
+      ],
+    },
+    {
+      title: "画面背景・文字色",
+      items: [
+        { key: "bg", label: "メイン背景色", fallback: "#ffffff" },
+        { key: "cardBg", label: "カード・枠内背景色", fallback: "#ffffff" },
+        { key: "fg", label: "通常文字色", fallback: "#111827" },
+        { key: "mutedFg", label: "説明・補助文字色", fallback: "#64748b" },
+      ],
+    },
+  ];
+
+  const COLOR_STATE_KEYS = [
+    "accent",
+    "border",
+    "text",
+    "sidebarBg",
+    "sidebarText",
+    "sidebarAccent",
+    "bg",
+    "cardBg",
+    "fg",
+    "mutedFg",
   ];
 
   const BG_FIT_OPTIONS = [
@@ -65,9 +157,7 @@
 
   const STRING_STATE_KEYS = [
     "presetId",
-    "accent",
-    "border",
-    "text",
+    ...COLOR_STATE_KEYS,
     "bgMode",
     "bgFit",
     "bgOverlayColor",
@@ -104,6 +194,13 @@
       accent: "",
       border: "",
       text: "",
+      sidebarBg: "",
+      sidebarText: "",
+      sidebarAccent: "",
+      bg: "",
+      cardBg: "",
+      fg: "",
+      mutedFg: "",
       bgMode: "none",
       bgVersion: 0,
       bgFit: "cover",
@@ -146,9 +243,7 @@
 
   function isDefaultVisual(st) {
     return (
-      !st.accent &&
-      !st.border &&
-      !st.text &&
+      COLOR_STATE_KEYS.every((k) => !st[k]) &&
       st.bgMode === "none" &&
       st.surfaceOpacity >= 0.999 &&
       st.sidebarOpacity >= 0.999 &&
@@ -167,6 +262,13 @@
     if (st.accent) payload["--kap-plugin-accent"] = st.accent;
     if (st.border) payload["--kap-plugin-border"] = st.border;
     if (st.text) payload["--kap-plugin-text"] = st.text;
+    if (st.sidebarBg) payload["--kap-plugin-sidebar-bg"] = st.sidebarBg;
+    if (st.sidebarText) payload["--kap-plugin-sidebar-text"] = st.sidebarText;
+    if (st.sidebarAccent) payload["--kap-plugin-sidebar-accent"] = st.sidebarAccent;
+    if (st.bg) payload["--kap-plugin-bg"] = st.bg;
+    if (st.cardBg) payload["--kap-plugin-card-bg"] = st.cardBg;
+    if (st.fg) payload["--kap-plugin-fg"] = st.fg;
+    if (st.mutedFg) payload["--kap-plugin-muted-fg"] = st.mutedFg;
 
     if (st.bgMode !== "none" && mediaMap[BG_SLOT]) {
       payload.bgMode = st.bgMode;
@@ -388,9 +490,9 @@
         style: state.presetId === p.id && p.accent ? { borderColor: p.accent } : undefined,
         onClick: async () => {
           state.presetId = p.id;
-          state.accent = p.accent;
-          state.border = p.border;
-          state.text = p.text;
+          for (const k of COLOR_STATE_KEYS) {
+            state[k] = p[k] || "";
+          }
           await applyState(true);
           api.toast(p.accent ? `配色「${p.label}」を適用しました` : "配色を本体既定へ戻しました", "ok");
           draw();
@@ -402,28 +504,39 @@
       grid.appendChild(btn);
     }
 
-    const pickers = el("div", { className: "otp-color-grid" });
-    for (const item of COLOR_PICKER_DEFS) {
-      pickers.appendChild(
-        makeClearableColorItem(
-          item.label,
-          state[item.key] || item.fallback,
-          "解除",
-          (val) => {
-            state.presetId = "custom";
-            state[item.key] = val;
-            applyState(false).catch(() => {});
-          },
-          async () => {
-            state[item.key] = "";
-            await applyState(true);
-            draw();
-          }
-        )
+    const groupNodes = COLOR_PICKER_GROUPS.map((group) => {
+      const pickers = el("div", { className: "otp-color-grid" });
+      for (const item of group.items) {
+        pickers.appendChild(
+          makeClearableColorItem(
+            item.label,
+            state[item.key] || item.fallback,
+            "解除",
+            (val) => {
+              state.presetId = "custom";
+              state[item.key] = val;
+              applyState(false).catch(() => {});
+            },
+            async () => {
+              state[item.key] = "";
+              await applyState(true);
+              draw();
+            }
+          )
+        );
+      }
+      return el("div", { className: "otp-color-group" },
+        el("div", { className: "otp-subhead", text: group.title }),
+        pickers
       );
-    }
+    });
 
-    return makeCard("1. カラープリセット・カスタム配色", null, grid, pickers);
+    return makeCard(
+      "1. カラープリセット・カスタム配色（サイドバー・背景・文字色対応）",
+      el("span", { className: "otp-muted", text: "各パーツを自由に組み合わせてオリジナルテーマを作れます" }),
+      grid,
+      ...groupNodes
+    );
   }
 
   function buildBackgroundSection(draw, setOvColorTextEl) {
@@ -431,7 +544,7 @@
     const isActive = Boolean(bgInfo && state.bgMode !== "none");
     const badgeText = isActive
       ? (bgInfo.kind === "video" ? "動画" : (bgInfo.ext === ".gif" ? "GIF" : "画像"))
-      : "未設定";
+      : (bgInfo ? "一時非表示" : "未設定");
 
     const bgInput = el("input", {
       type: "file",

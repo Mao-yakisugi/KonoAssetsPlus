@@ -112,16 +112,50 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
 (() => {
   const TARGET_EXT_RE = /\.(zip|unitypackage|rar|7z|psd|blend|fbx)$/i;
 
+  async function tryAutoPairExtension() {
+    try {
+      const port = await getBridgePort();
+      if (!(await ensurePortAuthForRequest(port, ""))) {
+        const res = await syncBridgePort({ force: false, bypassCooldown: true });
+        if (!res.healthy || !(await ensurePortAuthForRequest(res.port, ""))) return false;
+      }
+      const activePort = await PORT_SYNC.getStoredPort();
+      const res = await fetch(`http://127.0.0.1:${activePort}/api/extension/pairing/claim`, {
+        method: "POST",
+        redirect: "error",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (data?.ok === true && typeof data.apiToken === "string" && data.apiToken.trim()) {
+        await chrome.storage.local.set({ api_token: data.apiToken.trim() });
+        if (typeof PORT_SYNC.clearAuthenticatedPorts === "function") {
+          PORT_SYNC.clearAuthenticatedPorts();
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   async function pingBridgePresence({ forceSync = false } = {}) {
     try {
       if (forceSync) await syncBridgePort({ force: false, bypassCooldown: true });
-      const { api_token } = await chrome.storage.local.get({ api_token: "" });
+      let { api_token } = await chrome.storage.local.get({ api_token: "" });
+      if (!api_token) {
+        if (await tryAutoPairExtension()) {
+          ({ api_token } = await chrome.storage.local.get({ api_token: "" }));
+        }
+      }
       const manifest = chrome.runtime?.getManifest ? chrome.runtime.getManifest() : {};
       const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
       const browser = /\bEdg\//i.test(ua) ? "Edge" : /\bChrome\//i.test(ua) ? "Chrome" : "Chromium";
       const headers = { "Content-Type": "application/json" };
       if (api_token) headers["X-KonoAsset-Token"] = String(api_token).trim();
-      await fetchBridgeWithResync("/api/extension/ping", {
+      const res = await fetchBridgeWithResync("/api/extension/ping", {
         method: "POST",
         redirect: "error",
         headers,
@@ -130,6 +164,23 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
           browser,
         }),
       });
+      if (res.status === 401 && (await tryAutoPairExtension())) {
+        const next = await chrome.storage.local.get({ api_token: "" });
+        if (next.api_token) {
+          await fetchBridgeWithResync("/api/extension/ping", {
+            method: "POST",
+            redirect: "error",
+            headers: {
+              "Content-Type": "application/json",
+              "X-KonoAsset-Token": String(next.api_token).trim(),
+            },
+            body: JSON.stringify({
+              version: String(manifest.version_name || manifest.version || ""),
+              browser,
+            }),
+          });
+        }
+      }
     } catch {
       // Bridge offline or not yet started; ignore quietly.
     }

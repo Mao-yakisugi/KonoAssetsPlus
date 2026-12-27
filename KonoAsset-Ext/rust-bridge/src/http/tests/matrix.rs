@@ -16,6 +16,8 @@ const STATIC: Expected = [200, 200, 200, 200, 200, 200, 200, 200, 200, 200];
 const PAGE: Expected = [200, 200, 200, 200, 200, 200, 403, 403, 403, 200];
 const HEALTH: Expected = [200, 200, 200, 200, 200, 200, 200, 200, 403, 200];
 const EXCHANGE: Expected = [200, 200, 200, 200, 200, 403, 403, 403, 403, 403];
+const EXT_PAIR: Expected = [403, 403, 403, 403, 403, 403, 403, 403, 403, 403];
+const EXT_CODE: Expected = [401, 401, 200, 401, 401, 200, 200, 401, 403, 200];
 const READ: Expected = [401, 401, 200, 200, 401, 200, 200, 401, 403, 200];
 const WRITE: Expected = [401, 401, 200, 200, 401, 200, 200, 401, 403, 200];
 const ADMIN: Expected = [401, 401, 200, 403, 401, 403, 403, 403, 403, 403];
@@ -56,7 +58,10 @@ const GROUPS: &[(Method, Expected, &[&str])] = &[
         ],
     ),
     (Method::GET, HEALTH, &["/api/health"]),
+    (Method::GET, EXCHANGE, &["/api/dashboard-session/status"]),
     (Method::POST, EXCHANGE, &["/api/dashboard-session/exchange"]),
+    (Method::POST, EXT_PAIR, &["/api/extension/pairing/claim"]),
+    (Method::POST, EXT_CODE, &["/api/extension/dashboard-code"]),
     (
         Method::GET,
         READ,
@@ -185,6 +190,7 @@ const GROUPS: &[(Method, Expected, &[&str])] = &[
             "/api/outfits/a/send-unity",
             "/api/extension/open-folder",
             "/api/extension/open-guide",
+            "/api/extension/pairing/open",
             "/api/migration/export",
             "/api/migration/import",
             "/api/migration/preview",

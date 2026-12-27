@@ -63,6 +63,7 @@ type PlusBridge = Readonly<{
   openPluginFolder: (pluginId: string) => Promise<Response>
   openExtensionFolder: () => Promise<Response>
   openExtensionGuide: (lang?: string | null) => Promise<Response>
+  openExtensionPairingWindow: () => Promise<Response>
   saveUnityProjects: (payload: Record<string, unknown>) => Promise<Response>
   sendToUnity: (payload: Record<string, unknown>) => Promise<Response>
   sendOutfitToUnity: (
@@ -411,6 +412,10 @@ export function startPlusUi() {
     },
     openExtensionGuide: async (lang?: string | null): Promise<Response> => {
       const res = await commands.openExtensionGuide(lang ?? null)
+      return toBridgeResponse(res)
+    },
+    openExtensionPairingWindow: async (): Promise<Response> => {
+      const res = await commands.openExtensionPairingWindow()
       return toBridgeResponse(res)
     },
     saveUnityProjects: async (

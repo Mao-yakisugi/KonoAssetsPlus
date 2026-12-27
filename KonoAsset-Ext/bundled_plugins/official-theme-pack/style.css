@@ -82,10 +82,20 @@
   align-items: center;
   gap: 10px;
 }
+.otp-color-group {
+  display: grid;
+  gap: 6px;
+}
+.otp-subhead {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted-foreground, #6b7280);
+  margin-top: 2px;
+}
 .otp-color-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
 }
 .otp-color-item {
   display: flex;

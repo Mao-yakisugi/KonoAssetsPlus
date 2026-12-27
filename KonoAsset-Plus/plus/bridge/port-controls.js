@@ -123,6 +123,9 @@
           if (res.errorCode === "EXTERNAL_BRIDGE_RUNNING") {
             setFeedback(extensionText("bridgePortExternalNotice", { port: res.port }), "warn", null);
           } else {
+            if (typeof openExtensionAutoSyncWindow === "function") {
+              await openExtensionAutoSyncWindow().catch(() => {});
+            }
             setFeedback(extensionText("bridgePortSaved", { port: res.port }), "ok", null);
             showKpToast(extensionText("bridgePortSaved", { port: res.port }), "ok");
           }

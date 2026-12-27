@@ -5,7 +5,7 @@ import { TabsContent } from '@/components/ui/tabs'
 import { FC, useContext, useEffect, useState } from 'react'
 import { UserProfile } from './components/UserProfile'
 import { getVersion } from '@tauri-apps/api/app'
-import { SiGithub } from '@icons-pack/react-simple-icons'
+import { SiDiscord, SiGithub } from '@icons-pack/react-simple-icons'
 import { Button } from '@/components/ui/button'
 import { ExternalLink } from 'lucide-react'
 import { useLocalization } from '@/hooks/use-localization'
@@ -102,6 +102,26 @@ export const AboutTab: FC<Props> = ({ id }) => {
           <p className="mt-1 text-muted-foreground leading-relaxed">
             {pt('about.plusSupportDesc')}
           </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-3">
+            <a
+              href="https://github.com/Mao-yakisugi/KonoAssetsPlus"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 underline underline-offset-4 hover:opacity-80"
+            >
+              <SiGithub size={16} />
+              <span>{pt('about.plusRepoLink')}</span>
+            </a>
+            <a
+              href="https://github.com/Mao-yakisugi/KonoAssetsPlus/issues"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 dark:text-sky-300 underline underline-offset-4 hover:opacity-80"
+            >
+              <ExternalLink size={14} />
+              <span>{pt('about.plusIssuesLink')}</span>
+            </a>
+          </div>
         </div>
         <div className="w-[600px] mt-6 flex flex-col items-center">
           <div className="flex flex-row items-center space-x-4 mb-4 w-[600px]">
@@ -111,25 +131,35 @@ export const AboutTab: FC<Props> = ({ id }) => {
             </p>
             <Separator className="flex shrink" />
           </div>
-          <div className="w-full flex flex-row">
-            <div className="w-1/2 flex flex-col items-center">
-              <div className="flex flex-row space-x-4 items-center">
+          <div className="w-full flex flex-row items-center">
+            <div className="w-1/2 flex flex-col items-center gap-2">
+              <div className="flex flex-row space-x-5 items-center">
                 <a
-                  href={`https://github.com/siloneco/KonoAsset`}
+                  href="https://github.com/siloneco/KonoAsset"
                   target="_blank"
                   rel="noopener noreferrer"
-                  title="Upstream siloneco/KonoAsset (Credits only)"
-                  className="inline-flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+                  title="Upstream siloneco/KonoAsset GitHub (Credits / Reference only)"
+                  className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
                 >
                   <SiGithub size={20} />
-                  <span>siloneco/KonoAsset (Upstream)</span>
+                  <span>siloneco/KonoAsset</span>
+                </a>
+                <a
+                  href="https://go.konoasset.dev/discord"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Upstream KonoAsset Discord (Not for KonoAsset+Plus support)"
+                  className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+                >
+                  <SiDiscord size={20} />
+                  <span>{pt('about.upstreamDiscord')}</span>
                 </a>
               </div>
             </div>
             <div className="w-1/2 flex flex-col items-center">
               <div className="flex flex-row space-x-6">
                 <a
-                  href="https://github.com/Mao-yakisugi/KonoAssetsPlus/blob/main/KonoAsset-Plus/CHANGELOG.md"
+                  href="https://github.com/siloneco/KonoAsset/blob/develop/CHANGELOG.md"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -153,20 +183,24 @@ export const AboutTab: FC<Props> = ({ id }) => {
           <div className="flex flex-row space-x-10">
             <UserProfile
               name="siloneco"
+              iconUrl="/avatars/siloneco.jpg"
               xUsername="siloneco_vrc"
               githubUsername="siloneco"
             />
             <UserProfile
               name="Raifa"
+              iconUrl="/avatars/Raifa.jpg"
               xUsername="raifa_trtr"
               githubUsername="Raifa21"
             />
             <UserProfile
               name="じゃんくま"
+              iconUrl="/avatars/Jan_kuma.jpg"
               xUsername="Jan_kumaVRC"
             />
             <UserProfile
               name="ぷこるふ"
+              iconUrl="/avatars/pukorufu.jpg"
               xUsername="pukorufu"
               githubUsername="puk06"
             />

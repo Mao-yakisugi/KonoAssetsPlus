@@ -67,6 +67,11 @@ it('稼働中で確認済みの接続先が一致した場合だけブラウザ�
     expect(open).not.toHaveBeenCalled()
     expect(openVerifiedBridge(status, origin)).toBe(true)
     expect(open).toHaveBeenCalledWith(origin, '_blank', 'noopener,noreferrer')
+    const validCode = 'a'.repeat(64)
+    expect(openVerifiedBridge(status, origin, validCode)).toBe(true)
+    expect(open).toHaveBeenLastCalledWith(`${origin}/#code=${validCode}`, '_blank', 'noopener,noreferrer')
+    expect(openVerifiedBridge(status, origin, 'invalid-code')).toBe(true)
+    expect(open).toHaveBeenLastCalledWith(origin, '_blank', 'noopener,noreferrer')
   } finally {
     vi.unstubAllGlobals()
   }

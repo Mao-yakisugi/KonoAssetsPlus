@@ -120,6 +120,7 @@ pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
         bridge::open_plugin_folder,
         bridge::open_extension_folder,
         bridge::open_extension_guide,
+        bridge::open_extension_pairing_window,
         bridge::save_unity_projects,
         bridge::send_to_unity,
         bridge::send_outfit_to_unity,

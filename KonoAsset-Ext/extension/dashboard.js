@@ -16,16 +16,64 @@ const ALLOWED_MESSAGE_ORIGINS = new Set([
 ]);
 
 let _apiToken = "";
+const COOKIE_SESSION_SENTINEL = "__cookie__";
 let _tokenResolve = null;
 let _tokenReadyPromise = new Promise((resolve) => {
   _tokenResolve = resolve;
 });
+let _bootstrapAuthStarted = false;
+
+function resolveAuthenticatedToken(token) {
+  _apiToken = token;
+  const gate = document.getElementById("kap-token-gate");
+  if (gate) gate.remove();
+  if (_tokenResolve) {
+    const resolve = _tokenResolve;
+    _tokenResolve = null;
+    resolve(_apiToken);
+  }
+}
+
+function consumeHashExchangeCode() {
+  try {
+    const rawHash = String(location.hash || "");
+    const match = /^#code=([a-f0-9]{64})$/.exec(rawHash);
+    if (!match) return "";
+    if (typeof history?.replaceState === "function") {
+      history.replaceState(null, "", location.pathname + location.search);
+    } else {
+      location.hash = "";
+    }
+    return match[1];
+  } catch {
+    return "";
+  }
+}
+
+async function checkExistingCookieSession() {
+  try {
+    const res = await fetch(API_BASE + "/api/dashboard-session/status", {
+      method: "GET",
+      redirect: "error",
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (data?.ok === true && data?.authenticated === true) {
+      resolveAuthenticatedToken(COOKIE_SESSION_SENTINEL);
+      return true;
+    }
+  } catch {}
+  return false;
+}
 
 async function exchangeDashboardCode(code) {
   if (!/^[a-f0-9]{64}$/.test(code)) throw new Error("Invalid exchange code");
   const res = await fetch(API_BASE + "/api/dashboard-session/exchange", {
     method: "POST",
     redirect: "error",
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code }),
   });
@@ -34,14 +82,7 @@ async function exchangeDashboardCode(code) {
       typeof data.sessionToken !== "string" || !/^kap_dash_[a-f0-9]{64}$/.test(data.sessionToken)) {
     throw new Error("Invalid dashboard session");
   }
-  _apiToken = data.sessionToken;
-  const gate = document.getElementById("kap-token-gate");
-  if (gate) gate.remove();
-  if (_tokenResolve) {
-    const resolve = _tokenResolve;
-    _tokenResolve = null;
-    resolve(_apiToken);
-  }
+  resolveAuthenticatedToken(data.sessionToken);
 }
 
 function resetApiToken(failedToken, errorMessage = "") {
@@ -123,12 +164,28 @@ async function getApiToken() {
     return _tokenReadyPromise;
   }
   if (_apiToken) return _apiToken;
-  if (window.parent === window) {
-    showExchangeCodePrompt();
-  } else {
-    setTimeout(() => {
-      if (!_apiToken) showExchangeCodePrompt();
-    }, 1500);
+  if (!_bootstrapAuthStarted) {
+    _bootstrapAuthStarted = true;
+    (async () => {
+      const hashCode = consumeHashExchangeCode();
+      if (hashCode) {
+        try {
+          await exchangeDashboardCode(hashCode);
+          return;
+        } catch {}
+      }
+      if (await checkExistingCookieSession()) {
+        return;
+      }
+      if (_apiToken) return;
+      if (window.parent === window) {
+        showExchangeCodePrompt();
+      } else {
+        setTimeout(() => {
+          if (!_apiToken) showExchangeCodePrompt();
+        }, 1500);
+      }
+    })();
   }
   return _tokenReadyPromise;
 }
@@ -560,10 +617,11 @@ async function api(path, options = {}) {
   const { _tokenRetryCount = 0, ...fetchOptions } = options;
   const headers = { "Content-Type": "application/json", ...(fetchOptions.headers || {}) };
   const token = await getApiToken();
-  if (token) headers["X-KonoAsset-Token"] = token;
+  if (token && token !== COOKIE_SESSION_SENTINEL) headers["X-KonoAsset-Token"] = token;
   if (displayedLibraryId) headers["X-KonoAsset-Library-Id"] = displayedLibraryId;
   const res = await fetch(`${base}${path}`, {
     ...fetchOptions,
+    credentials: "same-origin",
     headers,
   });
   let data = {};

@@ -10,3 +10,7 @@ pub(crate) const USER_CONFIG_KEYS: &[&str] = &[
     "booth_capture_unpurchased",
     "auto_flush_on_exit",
 ];
+
+// 公式ブラウザ拡張（manifest.json の公開鍵 "key" から一意に決まる固定拡張 ID）。
+#[allow(dead_code)]
+pub(crate) const OFFICIAL_EXTENSION_ID: &str = "mkbmfgiodgebomknolkageifhimohlak";

@@ -5,6 +5,7 @@
     const btnCopyPath = document.getElementById("kp-ext-copy-path");
     const btnOpenFolder = document.getElementById("kp-ext-open-folder");
     const btnOpenGuide = document.getElementById("kp-ext-open-guide");
+    const btnSyncRestart = document.getElementById("kp-ext-sync-restart");
     const btnSaveIds = document.getElementById("kp-ext-save-ids");
     const btnCopyToken = document.getElementById("kp-ext-copy-token");
     if (!badge && !pathEl) return;
@@ -19,6 +20,7 @@
       if (btnCopyPath) btnCopyPath.disabled = true;
       if (btnOpenFolder) btnOpenFolder.disabled = true;
       if (btnOpenGuide) btnOpenGuide.disabled = true;
+      if (btnSyncRestart) btnSyncRestart.disabled = true;
       if (btnSaveIds) btnSaveIds.disabled = true;
       if (btnCopyToken) btnCopyToken.disabled = true;
       return;
@@ -47,6 +49,7 @@
     if (btnCopyPath) btnCopyPath.disabled = !info.extensionDir;
     if (btnOpenFolder) btnOpenFolder.disabled = !manifestOk;
     if (btnOpenGuide) btnOpenGuide.disabled = !info.guideAvailable;
+    if (btnSyncRestart) btnSyncRestart.disabled = false;
     if (btnSaveIds) btnSaveIds.disabled = false;
     if (btnCopyToken) btnCopyToken.disabled = false;
   }
@@ -162,6 +165,41 @@
     }
   }
 
+  async function openExtensionAutoSyncWindow(lang = getActiveUiLang()) {
+    const ipc = getBridgeIpc();
+    if (!ipc || typeof ipc.openExtensionPairingWindow !== "function") return false;
+    const res = await ipc.openExtensionPairingWindow();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok !== true) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    setTimeout(() => { void refreshExtensionSetupInfo(); }, 3000);
+    setTimeout(() => { void refreshExtensionSetupInfo(); }, 8000);
+    return true;
+  }
+
+  async function handleSyncRestartExtension(lang = getActiveUiLang()) {
+    if (!_bridgeOnline) {
+      showKpToast(extensionText("browserExtActionOffline", lang), "warn");
+      return;
+    }
+    const btn = document.getElementById("kp-ext-sync-restart");
+    if (btn) btn.disabled = true;
+    try {
+      const ipc = getBridgeIpc();
+      if (ipc && typeof ipc.setPort === "function") {
+        await ipc.setPort(getBridgePort());
+      }
+      await openExtensionAutoSyncWindow(lang);
+      showKpToast(extensionText("browserExtSyncOpened", lang), "ok");
+      await refreshBridgeStatus();
+    } catch (err) {
+      showKpToast(extensionText("browserExtActionFailed", lang, { error: String(err?.message || err) }), "error");
+    } finally {
+      if (btn) btn.disabled = !_bridgeOnline;
+    }
+  }
+
   async function handleOpenExtensionGuide(lang = getActiveUiLang()) {
     if (!_bridgeOnline) {
       showKpToast(extensionText("browserExtActionOffline", lang), "warn");
@@ -241,6 +279,7 @@
     ["kp-open-dash-shortcut", "kp-go-dash-1", "kp-go-dash-2", "kp-go-dash-3"].forEach((id) => {
       document.getElementById(id).onclick = () => switchKpTab("dashboard");
     });
+    document.getElementById("kp-ext-sync-restart")?.addEventListener("click", () => handleSyncRestartExtension());
     document.getElementById("kp-ext-copy-path")?.addEventListener("click", () => handleCopyExtensionPath());
     document.getElementById("kp-ext-open-folder")?.addEventListener("click", () => handleOpenExtensionFolder());
     document.getElementById("kp-ext-copy-url")?.addEventListener("click", () => handleCopyExtensionsUrl());

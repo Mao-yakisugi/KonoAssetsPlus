@@ -1,5 +1,16 @@
   const themeLayers = new Map();
-  const themeKeys = ["--kap-plugin-accent", "--kap-plugin-border", "--kap-plugin-text"];
+  const themeKeys = [
+    "--kap-plugin-accent",
+    "--kap-plugin-border",
+    "--kap-plugin-text",
+    "--kap-plugin-sidebar-bg",
+    "--kap-plugin-sidebar-text",
+    "--kap-plugin-sidebar-accent",
+    "--kap-plugin-bg",
+    "--kap-plugin-card-bg",
+    "--kap-plugin-fg",
+    "--kap-plugin-muted-fg",
+  ];
   const PLUGIN_FONT_PRESETS = Object.freeze({
     default: "",
     yugothic: '"Yu Gothic UI", "Yu Gothic", "Hiragino Kaku Gothic ProN", sans-serif',
@@ -252,6 +263,7 @@
       rootRules.push(`--primary:${merged["--kap-plugin-accent"]} !important`);
       rootRules.push(`--ring:${merged["--kap-plugin-accent"]} !important`);
       rootRules.push(`--sidebar-ring:${merged["--kap-plugin-accent"]} !important`);
+      rootRules.push(`--kap-accent:${merged["--kap-plugin-accent"]} !important`);
     }
     if (merged["--kap-plugin-text"]) {
       rootRules.push(`--primary-foreground:${merged["--kap-plugin-text"]} !important`);
@@ -259,6 +271,31 @@
     if (merged["--kap-plugin-border"]) {
       rootRules.push(`--border:${merged["--kap-plugin-border"]} !important`);
       rootRules.push(`--sidebar-border:${merged["--kap-plugin-border"]} !important`);
+    }
+    if (merged["--kap-plugin-sidebar-bg"]) {
+      rootRules.push(`--sidebar:${merged["--kap-plugin-sidebar-bg"]} !important`);
+      rootRules.push(`--sidebar-background:${merged["--kap-plugin-sidebar-bg"]} !important`);
+    }
+    if (merged["--kap-plugin-sidebar-text"]) {
+      rootRules.push(`--sidebar-foreground:${merged["--kap-plugin-sidebar-text"]} !important`);
+    }
+    if (merged["--kap-plugin-sidebar-accent"]) {
+      rootRules.push(`--sidebar-accent:${merged["--kap-plugin-sidebar-accent"]} !important`);
+    }
+    if (merged["--kap-plugin-bg"]) {
+      rootRules.push(`--background:${merged["--kap-plugin-bg"]} !important`);
+    }
+    if (merged["--kap-plugin-card-bg"]) {
+      rootRules.push(`--card:${merged["--kap-plugin-card-bg"]} !important`);
+      rootRules.push(`--popover:${merged["--kap-plugin-card-bg"]} !important`);
+    }
+    if (merged["--kap-plugin-fg"]) {
+      rootRules.push(`--foreground:${merged["--kap-plugin-fg"]} !important`);
+      rootRules.push(`--card-foreground:${merged["--kap-plugin-fg"]} !important`);
+      rootRules.push(`--popover-foreground:${merged["--kap-plugin-fg"]} !important`);
+    }
+    if (merged["--kap-plugin-muted-fg"]) {
+      rootRules.push(`--muted-foreground:${merged["--kap-plugin-muted-fg"]} !important`);
     }
 
     if (typeof merged.radius === "number") {
@@ -277,33 +314,69 @@
     const sideOp = typeof merged.sidebarOpacity === "number" ? merged.sidebarOpacity : surfOp;
     const glassBlur = typeof merged.glassBlur === "number" ? merged.glassBlur : 0;
     const tint = merged.surfaceTint && HEX_COLOR_RE.test(merged.surfaceTint) ? merged.surfaceTint : "";
+    const mainBgColor = merged["--kap-plugin-bg"] || "";
+    const cardBgColor = merged["--kap-plugin-card-bg"] || "";
+    const sidebarBgColor = merged["--kap-plugin-sidebar-bg"] || "";
+    const sidebarTextColor = merged["--kap-plugin-sidebar-text"] || "";
+    const fgColor = merged["--kap-plugin-fg"] || "";
+    const mutedFgColor = merged["--kap-plugin-muted-fg"] || "";
+
+    if (mainBgColor && !hasBg) {
+      extraCss.push(
+        `html, body, #root, #root .bg-background { background-color: ${mainBgColor} !important; }`
+      );
+    }
+    if (fgColor) {
+      extraCss.push(
+        `body, #root, .kp-card, .kp-drawer { color: ${fgColor} !important; }`
+      );
+    }
+    if (mutedFgColor) {
+      extraCss.push(
+        `.text-muted-foreground, .kp-setting-desc, .otp-muted { color: ${mutedFgColor} !important; }`
+      );
+    }
+    if (sidebarTextColor) {
+      extraCss.push(
+        `aside, [data-sidebar], .bg-sidebar, aside button:not(.bg-primary):not(.kp-nav-active), [data-sidebar] button:not(.bg-primary):not(.kp-nav-active), .bg-sidebar button:not(.bg-primary):not(.kp-nav-active), aside a, [data-sidebar] a { color: ${sidebarTextColor} !important; }`
+      );
+    }
 
     if (hasBg) {
       const mainPct = Math.round(_clampNum(surfOp, 0.1, 1, 0.82) * 100);
       const rootAlpha = Math.max(0, Math.min(88, Math.round(mainPct * 0.72)));
+      const bgBase = tint || mainBgColor || "var(--background, #ffffff)";
       extraCss.push(
         `html, body { background-color: transparent !important; }`,
-        `#root { position: relative; z-index: 1; min-height: 100vh; background-color: color-mix(in srgb, ${tint || "var(--background, #ffffff)"} ${rootAlpha}%, transparent) !important; }`,
-        `#root .bg-background { background-color: color-mix(in srgb, ${tint || "var(--background, #ffffff)"} ${rootAlpha}%, transparent) !important; }`
+        `#root { position: relative; z-index: 1; min-height: 100vh; background-color: color-mix(in srgb, ${bgBase} ${rootAlpha}%, transparent) !important; }`,
+        `#root .bg-background { background-color: color-mix(in srgb, ${bgBase} ${rootAlpha}%, transparent) !important; }`
       );
     }
 
-    if (surfOp < 0.999 || glassBlur > 0 || tint) {
+    if (surfOp < 0.999 || glassBlur > 0 || tint || cardBgColor || sidebarBgColor) {
       const cardPct = Math.round(_clampNum(surfOp, 0.15, 1, 1) * 100);
       const sidePct = Math.round(_clampNum(sideOp, 0.15, 1, 1) * 100);
       const blurRule = glassBlur > 0
         ? `backdrop-filter: blur(${glassBlur}px) saturate(1.15) !important; -webkit-backdrop-filter: blur(${glassBlur}px) saturate(1.15) !important;`
         : "";
-      const cardColor = tint
-        ? `color-mix(in srgb, ${tint} ${cardPct}%, transparent)`
-        : `color-mix(in srgb, var(--card, #ffffff) ${cardPct}%, transparent)`;
-      const sideColor = tint
-        ? `color-mix(in srgb, ${tint} ${sidePct}%, transparent)`
-        : `color-mix(in srgb, var(--sidebar, var(--card, #ffffff)) ${sidePct}%, transparent)`;
-      extraCss.push(
-        `.bg-card, [data-slot="card"], .kp-card, [role="dialog"]:not(#kap-tutorial-modal):not(#kap-tut-card), .bg-popover { background-color: ${cardColor} !important; ${blurRule} }`,
-        `aside, [data-sidebar], .bg-sidebar { background-color: ${sideColor} !important; ${blurRule} }`
-      );
+      const cardBase = cardBgColor || tint || "var(--card, #ffffff)";
+      const sideBase = sidebarBgColor || tint || "var(--sidebar, var(--card, #ffffff))";
+      const cardColor = cardPct < 100
+        ? `color-mix(in srgb, ${cardBase} ${cardPct}%, transparent)`
+        : cardBase;
+      const sideColor = sidePct < 100
+        ? `color-mix(in srgb, ${sideBase} ${sidePct}%, transparent)`
+        : sideBase;
+      if (surfOp < 0.999 || glassBlur > 0 || tint || cardBgColor) {
+        extraCss.push(
+          `.bg-card, [data-slot="card"], .kp-card, [role="dialog"]:not(#kap-tutorial-modal):not(#kap-tut-card), .bg-popover { background-color: ${cardColor} !important; ${blurRule} }`
+        );
+      }
+      if (surfOp < 0.999 || glassBlur > 0 || tint || sidebarBgColor) {
+        extraCss.push(
+          `aside, [data-sidebar], .bg-sidebar { background-color: ${sideColor} !important; ${blurRule} }`
+        );
+      }
     }
 
     let fontStack = "";

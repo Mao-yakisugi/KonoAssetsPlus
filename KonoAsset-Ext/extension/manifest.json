@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0wLmRzDph/hkvuBhM0OmPE8VGfJB5IYetIXyfgGqLlcGLhZAaa1zQqEOY6yceBqWEOZqJG+RduYibP3VKksJnAE6lLYIIAJAJnyfxQWP8kfFcUIhyABR79HtitapqHW4+VleM28rOpY6hxgYYjo//PQG+74U26RNVEG2cuPisSto72jZafmWVMvCRj4mQD7g7kLjayNf1nImtlcOX/cu1Z/nNNhxmsjCStIxsqFmVt+Or1lRDpRDYSi/Y7X0ughYo5AAHG8l8I/NoOn9giUkxLs24iHehbxDBpXzHcZZJcIKc6OICz1+1eLbFLqKq5ZTiF6dKdsk4DlhRcW3jjQhRQIDAQAB",
   "default_locale": "ja",
   "name": "__MSG_extName__",
   "version": "0.2.0",

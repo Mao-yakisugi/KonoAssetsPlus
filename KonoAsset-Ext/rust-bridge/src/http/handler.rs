@@ -1,7 +1,12 @@
 use super::{
-    LIBRARY, Server, assets, error, mcp, plugins, respond,
+    LIBRARY, Server, assets, error, mcp, plugins,
+    policy::DASHBOARD_COOKIE_NAME,
+    respond,
     routes::{Route, Scope, Target},
-    sessions::{DASHBOARD_CODE_TTL, EXCHANGE_RATE_WINDOW, ExchangeResult},
+    sessions::{
+        DASHBOARD_CODE_TTL, DASHBOARD_COOKIE_TTL_SECS, EXCHANGE_RATE_WINDOW,
+        EXTENSION_PAIRING_TTL, ExchangeResult,
+    },
     single, unknown_endpoint,
 };
 use crate::Context;
@@ -72,10 +77,24 @@ fn exchange_code(server: &Server, patch: Option<&Value>) -> anyhow::Result<Respo
         .and_then(Value::as_str)
         .unwrap_or_default();
     match server.policy.exchange_dashboard_code(code)? {
-        ExchangeResult::Issued(session_token) => Ok(respond(
-            StatusCode::OK,
-            json!({"ok": true, "sessionToken": session_token, "scope": "dashboard"}),
-        )),
+        ExchangeResult::Issued(session_token) => {
+            let mut resp = respond(
+                StatusCode::OK,
+                json!({"ok": true, "sessionToken": session_token, "scope": "dashboard"}),
+            );
+            let cookie_val = server
+                .policy
+                .issue_persistent_dashboard_cookie()?
+                .unwrap_or_else(|| session_token.clone());
+            let set_cookie = format!(
+                "{DASHBOARD_COOKIE_NAME}={cookie_val}; Path=/; HttpOnly; SameSite=Strict; Max-Age={DASHBOARD_COOKIE_TTL_SECS}"
+            );
+            if let Ok(header_val) = axum::http::HeaderValue::from_str(&set_cookie) {
+                resp.headers_mut()
+                    .append(axum::http::header::SET_COOKIE, header_val);
+            }
+            Ok(resp)
+        }
         ExchangeResult::Invalid => Ok(error(
             StatusCode::UNAUTHORIZED,
             "Invalid or expired dashboard exchange code",
@@ -231,7 +250,7 @@ pub(super) fn handle(
         Ok(patch) => patch,
         Err(e) => return Ok(error(StatusCode::BAD_REQUEST, e)),
     };
-    if route.target == Target::IssueCode {
+    if matches!(route.target, Target::IssueCode | Target::ExtensionIssueCode) {
         let code = server.policy.issue_dashboard_code()?;
         return Ok(respond(
             StatusCode::OK,
@@ -240,6 +259,37 @@ pub(super) fn handle(
     }
     if route.target == Target::ExchangeCode {
         return exchange_code(server, patch.as_ref());
+    }
+    if route.target == Target::SessionStatus {
+        let authenticated = server.policy.has_valid_dashboard_session(&parts.headers)
+            || server.policy.has_valid_master_token(&parts.headers);
+        return Ok(respond(
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "authenticated": authenticated,
+                "scope": if authenticated { "dashboard" } else { "" }
+            }),
+        ));
+    }
+    if route.target == Target::ExtensionPairOpen {
+        server.policy.open_extension_pairing_window();
+        return Ok(respond(
+            StatusCode::OK,
+            json!({"ok": true, "expiresInSec": EXTENSION_PAIRING_TTL.as_secs()}),
+        ));
+    }
+    if route.target == Target::ExtensionPairClaim {
+        return Ok(match server.policy.claim_extension_pairing_token() {
+            Some(api_token) => respond(
+                StatusCode::OK,
+                json!({"ok": true, "apiToken": api_token, "port": server.port}),
+            ),
+            None => error(
+                StatusCode::FORBIDDEN,
+                "Pairing window is not open. Click Restart (Sync Auth) in KonoAsset+Plus.",
+            ),
+        });
     }
     if route.target == Target::Config
         && let Some(body) = &patch

@@ -117,6 +117,53 @@ fn validate_local_html_target(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn open_directory_selecting(path: &Path) -> Result<()> {
+    validate_directory_target(path)?;
+    let Some(parent) = path.parent() else {
+        return open_os(path.as_os_str());
+    };
+    if !parent.is_dir() {
+        return open_os(path.as_os_str());
+    }
+    let path_str = path.to_string_lossy();
+    ensure!(
+        !path_str.contains(['"', '\0', '\r', '\n']),
+        "パスに使用できない文字が含まれています"
+    );
+    let system_root = env::var_os("SystemRoot")
+        .or_else(|| env::var_os("WINDIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let explorer = system_root.join("explorer.exe");
+    ensure!(explorer.is_file(), "explorer.exe が見つかりません");
+    let mut select_arg = std::ffi::OsString::from("/select,");
+    select_arg.push(path.as_os_str());
+    let mut child = std::process::Command::new(explorer).arg(select_arg).spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_directory_selecting(path: &Path) -> Result<()> {
+    validate_directory_target(path)?;
+    #[cfg(target_os = "macos")]
+    {
+        let mut child = Command::new("/usr/bin/open").arg("-R").arg(path).spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let target = path.parent().filter(|p| p.is_dir()).unwrap_or(path);
+        open_os(target.as_os_str())
+    }
+}
+
 pub(crate) fn open_directory(path: &Path) -> Result<()> {
     validate_directory_target(path)?;
     open_os(path.as_os_str())
@@ -258,9 +305,15 @@ pub(crate) fn route(
             ensure!(extension.is_absolute(), "拡張機能のパスが不正です");
             if !simulated {
                 drop(io.current(app)?);
-                open_directory(extension)?;
+                open_directory_selecting(extension)?;
             }
-            json!({"ok":true,"path":extension,"simulated":simulated})
+            json!({
+                "ok": true,
+                "path": extension,
+                "parentDir": extension.parent(),
+                "selectedFolder": true,
+                "simulated": simulated
+            })
         }
         ("/api/extension/open-guide", Some(b)) => {
             if guide(extension).is_none() {

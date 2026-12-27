@@ -101,3 +101,18 @@ pub async fn open_extension_guide(
     )
     .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_extension_pairing_window(
+    app: AppHandle,
+) -> Result<LocalBridgeFetchResponse, String> {
+    execute_verified_bridge_fetch(
+        app,
+        "/api/extension/pairing/open".to_string(),
+        "POST",
+        vec![("content-type".to_string(), "application/json".to_string())],
+        Some("{}".to_string()),
+    )
+    .await
+}

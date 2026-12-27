@@ -1036,3 +1036,76 @@ fn f01_health_challenge_proof_binds_token_nonce_and_port() {
     );
     assert!(p_empty.health_challenge_proof(nonce).is_none());
 }
+
+#[test]
+fn official_extension_auto_pairing_and_persistent_dashboard_cookie_boundaries() {
+    let policy = Policy::new(
+        &json!({
+            "api_token": "master-secret-token",
+            "require_auth_token": true
+        }),
+        18321,
+        false,
+    );
+
+    let official_chrome = "chrome-extension://mkbmfgiodgebomknolkageifhimohlak";
+    let unofficial_chrome = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    // 公式固定拡張 ID は既定で許可され、pairing/claim は公式拡張 Origin のみ通過
+    assert!(policy.is_official_extension_origin(official_chrome));
+    assert!(policy.is_allowed_extension_origin(official_chrome));
+    assert!(!policy.is_official_extension_origin(unofficial_chrome));
+
+    let mut claim_req = parts("127.0.0.1:18321", "/api/extension/pairing/claim");
+    claim_req.method = Method::POST;
+    assert!(policy.authorize(&claim_req, official_chrome).is_ok());
+    assert!(policy.authorize(&claim_req, unofficial_chrome).is_err());
+    assert!(policy.authorize(&claim_req, "http://127.0.0.1:18321").is_err());
+
+    // 窓未開放では取得不可、開放後は 1 回限りでトークン取得可能
+    assert!(policy.claim_extension_pairing_token().is_none());
+    policy.open_extension_pairing_window();
+    assert_eq!(
+        policy.claim_extension_pairing_token().as_deref(),
+        Some("master-secret-token")
+    );
+    assert!(policy.claim_extension_pairing_token().is_none());
+
+    // 永続ダッシュボード Cookie は通常 API で有効だが、Admin API では拒否される
+    let cookie_val = policy
+        .issue_persistent_dashboard_cookie()
+        .unwrap()
+        .expect("persistent cookie");
+    let cookie_header = format!("kap_dash_session={cookie_val}");
+
+    let mut stats_req = parts("127.0.0.1:18321", "/api/stats");
+    stats_req
+        .headers
+        .insert(header::COOKIE, HeaderValue::from_str(&cookie_header).unwrap());
+    assert!(policy.authorize(&stats_req, "http://127.0.0.1:18321").is_ok());
+
+    let mut admin_req = parts("127.0.0.1:18321", "/api/mcp/status");
+    admin_req
+        .headers
+        .insert(header::COOKIE, HeaderValue::from_str(&cookie_header).unwrap());
+    assert_eq!(
+        policy
+            .authorize(&admin_req, "http://127.0.0.1:18321")
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // api_token ローテーションで既存の永続 Cookie も即座に無効化される
+    policy.sync_from_config(&json!({
+        "api_token": "rotated-secret-token",
+        "require_auth_token": true
+    }));
+    assert_eq!(
+        policy
+            .authorize(&stats_req, "http://127.0.0.1:18321")
+            .unwrap_err()
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}

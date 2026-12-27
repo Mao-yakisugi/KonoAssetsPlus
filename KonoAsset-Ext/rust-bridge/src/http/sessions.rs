@@ -6,6 +6,8 @@ use subtle::ConstantTimeEq;
 
 pub(super) const DASHBOARD_CODE_TTL: Duration = Duration::from_secs(30);
 const DASHBOARD_SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+pub(super) const DASHBOARD_COOKIE_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+pub(super) const EXTENSION_PAIRING_TTL: Duration = Duration::from_secs(60);
 const MAX_DASHBOARD_CODES: usize = 16;
 const MAX_DASHBOARD_SESSIONS: usize = 32;
 pub(super) const EXCHANGE_RATE_WINDOW: Duration = Duration::from_secs(10);
@@ -35,13 +37,39 @@ pub(super) struct DashboardSessions {
     codes: HashMap<String, Instant>,
     sessions: HashMap<String, Instant>,
     failed_exchanges: VecDeque<Instant>,
+    extension_pair_until: Option<Instant>,
 }
 
 impl DashboardSessions {
     fn prune(&mut self, now: Instant) {
         self.codes.retain(|_, exp| *exp > now);
         self.sessions.retain(|_, exp| *exp > now);
+        if self.extension_pair_until.is_some_and(|exp| exp <= now) {
+            self.extension_pair_until = None;
+        }
         self.prune_failures(now);
+    }
+
+    pub(super) fn open_extension_pairing(&mut self) {
+        self.open_extension_pairing_at(Instant::now());
+    }
+
+    pub(super) fn open_extension_pairing_at(&mut self, now: Instant) {
+        self.prune(now);
+        self.extension_pair_until = Some(now + EXTENSION_PAIRING_TTL);
+    }
+
+    pub(super) fn claim_extension_pairing(&mut self) -> bool {
+        self.claim_extension_pairing_at(Instant::now())
+    }
+
+    pub(super) fn claim_extension_pairing_at(&mut self, now: Instant) -> bool {
+        self.prune(now);
+        if self.extension_pair_until.take().is_some_and(|exp| exp > now) {
+            true
+        } else {
+            false
+        }
     }
 
     fn prune_failures(&mut self, now: Instant) {
@@ -138,6 +166,7 @@ impl DashboardSessions {
         self.codes.clear();
         self.sessions.clear();
         self.failed_exchanges.clear();
+        self.extension_pair_until = None;
     }
 }
 
@@ -207,5 +236,22 @@ mod tests {
         let after_window = t0 + EXCHANGE_RATE_WINDOW + Duration::from_secs(2);
         let res = store.exchange_code_at(&valid_code, after_window).unwrap();
         assert!(matches!(res, ExchangeResult::Issued(_)));
+    }
+
+    #[test]
+    fn extension_pairing_window_is_single_use_and_expires() {
+        let mut store = DashboardSessions::default();
+        let t0 = Instant::now();
+        // 未開放時は拒否
+        assert!(!store.claim_extension_pairing_at(t0));
+
+        // 開放後は 1 回だけ成功し、2 回目は消費済みで拒否
+        store.open_extension_pairing_at(t0);
+        assert!(store.claim_extension_pairing_at(t0 + Duration::from_secs(5)));
+        assert!(!store.claim_extension_pairing_at(t0 + Duration::from_secs(6)));
+
+        // TTL 超過後は自動で失効
+        store.open_extension_pairing_at(t0);
+        assert!(!store.claim_extension_pairing_at(t0 + EXTENSION_PAIRING_TTL + Duration::from_secs(1)));
     }
 }

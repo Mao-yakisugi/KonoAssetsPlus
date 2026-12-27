@@ -60,8 +60,9 @@
                 <div id="kp-ext-manifest-warn" style="display:none;color:#e11d48;font-size:12px;"></div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="kp-btn sm primary" id="kp-ext-copy-path" disabled><span data-kp-label="browserExtCopyPath"></span></button>
+                <button type="button" class="kp-btn sm primary" id="kp-ext-sync-restart" disabled><span data-kp-label="browserExtSyncRestartBtn"></span></button>
                 <button type="button" class="kp-btn sm secondary" id="kp-ext-open-folder" disabled><span data-kp-label="browserExtOpenFolder"></span></button>
+                <button type="button" class="kp-btn sm" id="kp-ext-copy-path" disabled><span data-kp-label="browserExtCopyPath"></span></button>
                 <button type="button" class="kp-btn sm" id="kp-ext-copy-url"><span data-kp-label="browserExtCopyUrl"></span></button>
                 <button type="button" class="kp-btn sm" id="kp-ext-open-guide" disabled><span data-kp-label="browserExtOpenGuide"></span></button>
               </div>
@@ -70,16 +71,18 @@
                 <div data-kp-label="browserExtStep2"></div>
                 <div data-kp-label="browserExtStep3"></div>
               </div>
-              <div style="border-top:1px solid var(--border,hsl(240 5.9% 90%));padding-top:10px;display:flex;flex-direction:column;gap:8px;">
-                <div class="kp-setting-title" style="font-size:13px;margin:0;">ブラウザ拡張ペアリング設定（初回必須）</div>
-                <div class="kp-setting-desc" style="margin:0;line-height:1.5;">拡張機能のポップアップから拡張機能 ID をコピーして下に登録し、API トークンを拡張機能側へ貼り付けてください。</div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                  <input type="text" id="kp-ext-allowed-ids" placeholder="拡張機能 ID（例: abcdef... カンマ区切りで複数可）" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
-                  <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled>拡張 ID を保存</button>
-                  <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled>接続トークンをコピー</button>
+              <details style="border-top:1px solid var(--border,hsl(240 5.9% 90%));padding-top:8px;">
+                <summary class="kp-setting-desc" style="cursor:pointer;font-weight:600;margin:0;"><span data-kp-label="browserExtManualPairing"></span></summary>
+                <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
+                  <div class="kp-setting-desc" style="margin:0;line-height:1.5;">別のカスタム拡張 ID を許可したい場合や、手動で接続トークンを貼り付けたい場合のみ使用します。</div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <input type="text" id="kp-ext-allowed-ids" placeholder="拡張機能 ID（例: abcdef... カンマ区切りで複数可）" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
+                    <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled>拡張 ID を保存</button>
+                    <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled>接続トークンをコピー</button>
+                  </div>
+                  <div id="kp-ext-pairing-status" class="kp-setting-desc" style="margin:0;font-size:12px;"></div>
                 </div>
-                <div id="kp-ext-pairing-status" class="kp-setting-desc" style="margin:0;font-size:12px;"></div>
-              </div>
+              </details>
             </div>
             <div id="kp-tray-settings-card" class="kp-card" style="margin:6px 0;padding:14px 16px;display:flex;flex-direction:column;gap:12px;">
               <div>

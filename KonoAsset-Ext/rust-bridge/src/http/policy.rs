@@ -8,9 +8,12 @@ use subtle::ConstantTimeEq;
 use super::{
     TOKEN,
     routes::{Access, Resolution, Route},
-    sessions::{DashboardSessions, ExchangeResult},
+    sessions::{DASHBOARD_COOKIE_TTL_SECS, DashboardSessions, ExchangeResult},
 };
 use sha2::{Digest, Sha256};
+
+pub(super) const DASHBOARD_COOKIE_NAME: &str = "kap_dash_session";
+const DASHBOARD_COOKIE_PREFIX: &str = "kap_dash_v2_";
 
 fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     const BLOCK_SIZE: usize = 64;
@@ -152,6 +155,15 @@ impl Policy {
 
     fn extension_origins(config: &Value) -> Vec<String> {
         let mut out = Vec::new();
+        // 公式ブラウザ拡張（manifest.json の公開鍵による固定 ID）は既定で許可する。
+        for official in [
+            format!("chrome-extension://{}", config_keys::OFFICIAL_EXTENSION_ID),
+            format!("moz-extension://{}", config_keys::OFFICIAL_EXTENSION_ID),
+        ] {
+            if !out.contains(&official) {
+                out.push(official);
+            }
+        }
         for id in config["allowed_extension_ids"]
             .as_array()
             .into_iter()
@@ -188,6 +200,11 @@ impl Policy {
         out
     }
 
+    pub(super) fn is_official_extension_origin(&self, origin: &str) -> bool {
+        origin == format!("chrome-extension://{}", config_keys::OFFICIAL_EXTENSION_ID)
+            || origin == format!("moz-extension://{}", config_keys::OFFICIAL_EXTENSION_ID)
+    }
+
     pub(super) fn is_allowed_extension_origin(&self, origin: &str) -> bool {
         (origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://"))
             && self
@@ -196,7 +213,7 @@ impl Policy {
                 .is_ok_and(|list| list.iter().any(|o| o == origin))
     }
 
-    fn has_valid_master_token(&self, headers: &HeaderMap) -> bool {
+    pub(super) fn has_valid_master_token(&self, headers: &HeaderMap) -> bool {
         let token = self.token.read().unwrap_or_else(|e| e.into_inner());
         if token.is_empty() {
             return false;
@@ -205,15 +222,129 @@ impl Policy {
         bool::from(supplied.as_bytes().ct_eq(token.as_bytes()))
     }
 
-    fn has_valid_dashboard_session(&self, headers: &HeaderMap) -> bool {
-        let supplied = single(headers, TOKEN).unwrap_or_default();
-        if supplied.is_empty() {
+    pub(super) fn issue_persistent_dashboard_cookie(&self) -> anyhow::Result<Option<String>> {
+        let token = self.token.read().unwrap_or_else(|e| e.into_inner());
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("RNG error: {e}"))?;
+        let mut nonce_hex = String::with_capacity(32);
+        for b in nonce {
+            use std::fmt::Write as _;
+            let _ = write!(&mut nonce_hex, "{b:02x}");
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let exp = now.saturating_add(DASHBOARD_COOKIE_TTL_SECS);
+        let msg = format!("konoasset-dash-cookie-v2:{exp}:{nonce_hex}");
+        let sig = hmac_sha256_hex(token.as_bytes(), msg.as_bytes());
+        Ok(Some(format!("{DASHBOARD_COOKIE_PREFIX}{exp}_{nonce_hex}_{sig}")))
+    }
+
+    fn verify_persistent_dashboard_cookie(&self, raw: &str) -> bool {
+        let Some(rest) = raw.strip_prefix(DASHBOARD_COOKIE_PREFIX) else {
+            return false;
+        };
+        let mut parts = rest.split('_');
+        let (Some(exp_str), Some(nonce_hex), Some(sig_hex), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        if nonce_hex.len() != 32
+            || !nonce_hex.bytes().all(|b| b.is_ascii_hexdigit())
+            || sig_hex.len() != 64
+            || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return false;
         }
+        let Ok(exp) = exp_str.parse::<u64>() else {
+            return false;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if exp <= now {
+            return false;
+        }
+        let token = self.token.read().unwrap_or_else(|e| e.into_inner());
+        if token.is_empty() {
+            return false;
+        }
+        let msg = format!("konoasset-dash-cookie-v2:{exp}:{nonce_hex}");
+        let expected = hmac_sha256_hex(token.as_bytes(), msg.as_bytes());
+        bool::from(sig_hex.as_bytes().ct_eq(expected.as_bytes()))
+    }
+
+    fn extract_dashboard_cookie<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        for value in headers.get_all(header::COOKIE).iter() {
+            let Ok(text) = value.to_str() else {
+                continue;
+            };
+            for pair in text.split(';') {
+                let Some((k, v)) = pair.trim().split_once('=') else {
+                    continue;
+                };
+                if k.trim() == DASHBOARD_COOKIE_NAME {
+                    let trimmed = v.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn has_valid_dashboard_session(&self, headers: &HeaderMap) -> bool {
+        let supplied = single(headers, TOKEN).unwrap_or_default();
+        if !supplied.is_empty()
+            && self
+                .dashboard_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_valid_session(supplied)
+        {
+            return true;
+        }
+        if let Some(cookie_val) = self.extract_dashboard_cookie(headers) {
+            if self.verify_persistent_dashboard_cookie(cookie_val) {
+                return true;
+            }
+            if self
+                .dashboard_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_valid_session(cookie_val)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn open_extension_pairing_window(&self) {
         self.dashboard_sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .is_valid_session(supplied)
+            .open_extension_pairing();
+    }
+
+    pub(super) fn claim_extension_pairing_token(&self) -> Option<String> {
+        let claimed = self
+            .dashboard_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .claim_extension_pairing();
+        if !claimed {
+            return None;
+        }
+        let token = self.token.read().unwrap_or_else(|e| e.into_inner()).clone();
+        (!token.is_empty()).then_some(token)
     }
 
     pub(super) fn health_challenge_proof(&self, challenge: &str) -> Option<String> {
@@ -284,6 +415,9 @@ impl Policy {
         if matches!(route.access, Access::Admin | Access::Exchange) {
             return self.is_local_admin_origin(origin);
         }
+        if route.access == Access::ExtensionPair {
+            return !self.test_mode && self.is_official_extension_origin(origin);
+        }
         self.allows(origin)
             || (!self.test_mode
                 && self.is_allowed_extension_origin(origin)
@@ -336,6 +470,12 @@ impl Policy {
         if matches!(route.access, Access::Admin | Access::Exchange) && !local {
             return Err((StatusCode::FORBIDDEN, "Origin not allowed for local action"));
         }
+        if route.access == Access::ExtensionPair {
+            if self.test_mode || !self.is_official_extension_origin(origin) {
+                return Err(ORIGIN_DENIED);
+            }
+            return Ok(route);
+        }
         if parts.method == Method::OPTIONS {
             return allowed.then_some(route).ok_or(ORIGIN_DENIED);
         }
@@ -347,14 +487,19 @@ impl Policy {
             Access::Public => return Ok(route),
             _ if !allowed => return Err(ORIGIN_DENIED),
             // Bearer は ReadSnapshot と実行直前の検査に委ねる。交換コードは使い切り。
-            Access::Health | Access::Exchange | Access::Bearer => return Ok(route),
+            Access::Health | Access::Exchange | Access::ExtensionPair | Access::Bearer => {
+                return Ok(route);
+            }
             Access::Read if !self.requires_token() && !extension => return Ok(route),
             Access::Read | Access::Write | Access::Admin => (),
         }
         if self.has_valid_master_token(headers) {
             return Ok(route);
         }
-        if extension || !self.has_valid_dashboard_session(headers) {
+        if extension
+            || route.target == super::routes::Target::ExtensionIssueCode
+            || !self.has_valid_dashboard_session(headers)
+        {
             return Err(TOKEN_DENIED);
         }
         if route.access == Access::Admin {

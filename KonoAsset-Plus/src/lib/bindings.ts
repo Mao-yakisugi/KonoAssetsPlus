@@ -106,6 +106,7 @@ export const commands = {
 	openPluginFolder: (pluginId: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("open_plugin_folder", { pluginId })),
 	openExtensionFolder: () => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("open_extension_folder")),
 	openExtensionGuide: (lang: string | null) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("open_extension_guide", { lang })),
+	openExtensionPairingWindow: () => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("open_extension_pairing_window")),
 	saveUnityProjects: (projectsJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("save_unity_projects", { projectsJson })),
 	sendToUnity: (payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("send_to_unity", { payloadJson })),
 	sendOutfitToUnity: (outfitId: string, payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("send_outfit_to_unity", { outfitId, payloadJson })),
