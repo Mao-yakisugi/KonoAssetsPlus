@@ -41,6 +41,7 @@ const sources = [
   'settings/shortcut-controls.js',
   'settings/io.js',
   'settings/updater.js',
+  'settings/tray.js',
   'ui/sidebar.js',
   'ui/tutorial.js',
   'ui/extensions.js',

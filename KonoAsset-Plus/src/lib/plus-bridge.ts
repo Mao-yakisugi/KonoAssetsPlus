@@ -4,6 +4,8 @@ import {
   type BridgePortCheckResult,
   type LocalBridgeStatus,
   type SetBridgePortResult,
+  type TraySettings,
+  type TraySettingsStatus,
 } from './bindings'
 import {
   fetchBridgeCommand,
@@ -13,6 +15,8 @@ import {
 
 type PlusBridge = Readonly<{
   getVerifiedOrigin: () => string | null
+  getTraySettings: () => Promise<TraySettingsStatus>
+  setTraySettings: (settings: TraySettings) => Promise<TraySettingsStatus>
   checkPort: (port: number) => Promise<BridgePortCheckResult>
   setPort: (port: number) => Promise<SetBridgePortResult>
   authorizedFetch: (url: string, init?: RequestInit) => Promise<Response>
@@ -187,6 +191,20 @@ export function startPlusUi() {
   }
   const ipc: PlusBridge = Object.freeze({
     getVerifiedOrigin: () => getVerifiedBridgeOrigin(),
+    getTraySettings: async () => {
+      const res = await commands.getTraySettings()
+      if (res.status === 'error') throw new Error(res.error)
+      return res.data
+    },
+    setTraySettings: async (settings: TraySettings) => {
+      const res = await commands.setTraySettings({
+        minimizeToTray: Boolean(settings?.minimizeToTray),
+        startMinimized: Boolean(settings?.startMinimized),
+        launchOnWindowsStartup: Boolean(settings?.launchOnWindowsStartup),
+      })
+      if (res.status === 'error') throw new Error(res.error)
+      return res.data
+    },
     checkPort: async (port: number) => {
       const res = await commands.checkLocalBridgePort(validatePortArg(port))
       if (res.status === 'error') throw new Error(res.error)

@@ -2030,6 +2030,17 @@
     browserExtOpenedGuide: ["図解ガイドをブラウザで開きました","Opened the visual setup guide in your browser","그림 설치 가이드를 브라우저에서 열었습니다","已在浏览器中打开图文安装指南","已在瀏覽器開啟圖解安裝指南"],
     browserExtActionOffline: ["ローカルブリッジ未接続のため実行できません。接続後に再試行してください。","Cannot run while the local bridge is offline. Reconnect and try again.","로컬 브리지가 연결되지 않아 실행할 수 없습니다. 연결 후 다시 시도하세요.","本地桥接服务未连接，无法执行。请连接后重试。","本機橋接服務未連線，無法執行。請連線後再試。"],
     browserExtActionFailed: ["操作に失敗しました: {error}","Action failed: {error}","작업에 실패했습니다: {error}","操作失败：{error}","操作失敗：{error}"],
+    traySectionTitle: ["システムトレイ常駐・最小モード","System Tray & Minimized Startup","시스템 트레이 상주 · 최소화 시작","系统托盘常驻与最小化启动","系統匣常駐與最小化啟動"],
+    traySectionDesc: ["ウィンドウを閉じてもローカルブリッジを維持し、ブラウザ拡張機能を常時利用できます（完全終了は画面右下のトレイアイコンを右クリック）。","Keep the local bridge running when the window is closed so the browser extension stays connected. Right-click the tray icon in the bottom-right corner to fully quit.","창을 닫아도 로컬 브리지를 유지해 브라우저 확장 기능을 계속 사용할 수 있습니다(완전 종료는 오른쪽 아래 트레이 아이콘 우클릭).","关闭窗口后仍保持本地桥接运行，使浏览器扩展持续可用（完全退出请右键点击右下角托盘图标）。","關閉視窗後仍維持本機橋接運作，讓瀏覽器擴充功能持續可用（完全結束請右鍵點擊右下角系統匣圖示）。"],
+    trayMinimizeToTray: ["閉じる（×）でシステムトレイに常駐","Minimize to system tray on close (×)","닫기(×) 시 시스템 트레이에 상주","点击关闭（×）时最小化到系统托盘","點擊關閉（×）時常駐於系統匣"],
+    trayMinimizeToTrayHelp: ["ウィンドウの「×」を押してもアプリとブリッジを終了せず、右下のシステムトレイに隠して常駐します。","Hide the window to the system tray instead of exiting the app and local bridge when clicking close.","창의 × 버튼을 눌러도 앱과 브리지를 종료하지 않고 시스템 트레이에 숨겨 상주시킵니다.","点击窗口关闭按钮时不退出应用和本地桥接，而是隐藏到右下角系统托盘常驻。","點擊視窗關閉按鈕時不結束應用程式與本機橋接，而是隱藏至右下角系統匣常駐。"],
+    trayStartMinimized: ["最小モードで起動","Start minimized in system tray","최소 모드로 시작","以最小化模式启动","以最小化模式啟動"],
+    trayStartMinimizedHelp: ["KonoAsset+Plus 起動時、ウィンドウを表示せずシステムトレイに常駐した状態で開始します。","Launch KonoAsset+Plus hidden in the system tray without opening the main window.","KonoAsset+Plus 시작 시 창을 표시하지 않고 시스템 트레이에 상주한 상태로 실행합니다.","启动 KonoAsset+Plus 时不显示主窗口，直接常驻于系统托盘。","啟動 KonoAsset+Plus 時不顯示主視窗，直接常駐於系統匣。"],
+    trayWindowsStartup: ["Windows 起動時に最小モードで自動起動","Launch minimized on Windows startup","Windows 시작 시 최소 모드로 자동 실행","Windows 启动时自动以最小化模式运行","Windows 啟動時自動以最小化模式執行"],
+    trayWindowsStartupHelp: ["Windows サインイン時に自動で KonoAsset+Plus を最小モード起動します（--minimized）。","Automatically start KonoAsset+Plus minimized in the tray when you sign in to Windows (--minimized).","Windows 로그인 시 KonoAsset+Plus를 자동으로 최소 모드(--minimized)로 시작합니다.","登录 Windows 时自动以最小化模式（--minimized）启动 KonoAsset+Plus。","登入 Windows 時自動以最小化模式（--minimized）啟動 KonoAsset+Plus。"],
+    traySaved: ["トレイ・起動設定を保存しました。","Saved system tray & startup settings.","트레이 및 시작 설정을 저장했습니다.","已保存托盘与启动设置。","已儲存系統匣與啟動設定。"],
+    trayUnsupported: ["システムトレイ常駐・Windows 自動起動は Windows 環境でのみ利用できます。","System tray residency and Windows startup are only available on Windows.","시스템 트레이 상주 및 Windows 자동 실행은 Windows 환경에서만 지원됩니다.","系统托盘常驻与 Windows 开机启动仅支持 Windows 环境。","系統匣常駐與 Windows 開機啟動僅支援 Windows 環境。"],
+    trayError: ["トレイ設定の保存に失敗しました: {error}","Failed to save tray settings: {error}","트레이 설정 저장 실패: {error}","保存托盘设置失败：{error}","儲存系統匣設定失敗：{error}"],
   };
 
   // plus/i18n/translate.js
@@ -2102,6 +2113,7 @@
     renderExtensionSetupCard(_latestExtensionSetup, lang);
     renderMigrationPreview(lang);
     if (typeof window.__kpRenderPlusUpdaterStatus === "function") window.__kpRenderPlusUpdaterStatus(lang);
+    if (typeof window.__kpRenderTrayStatus === "function") window.__kpRenderTrayStatus(lang);
     if (_bridgeOnline && _langSyncUnsynced) renderBridgeStatusMessage(lang);
     updateThemeBadge(s);
   }
@@ -7100,6 +7112,132 @@
     setTimeout(() => { void syncUpdaterStatus(); }, 800);
   }
 
+  // plus/settings/tray.js
+  function bindTraySettings() {
+    if (window.__kpTraySettingsBound) return;
+    const closeToggle = document.getElementById("kp-tg-tray-close");
+    const startMinToggle = document.getElementById("kp-tg-tray-start-min");
+    const winStartupToggle = document.getElementById("kp-tg-tray-win-startup");
+    const feedbackEl = document.getElementById("kp-tray-status-feedback");
+    if (!closeToggle || !startMinToggle || !winStartupToggle || !feedbackEl) return;
+    window.__kpTraySettingsBound = true;
+
+    let busy = false;
+    let supported = false;
+    let currentState = {
+      minimizeToTray: false,
+      startMinimized: false,
+      launchOnWindowsStartup: false,
+    };
+    let lastStatus = null;
+
+    function renderStatus(lang = getActiveUiLang()) {
+      if (!lastStatus) {
+        feedbackEl.textContent = "";
+        feedbackEl.style.display = "none";
+        feedbackEl.style.color = "";
+        return;
+      }
+      feedbackEl.textContent = extensionText(lastStatus.key, lang, lastStatus.vars || null);
+      feedbackEl.style.display = "block";
+      feedbackEl.style.color =
+        lastStatus.tone === "error" ? "#dc2626" :
+        lastStatus.tone === "warn" ? "#d97706" :
+        lastStatus.tone === "ok" ? "#059669" : "";
+    }
+
+    function setStatus(key, vars, tone) {
+      lastStatus = key ? { key, vars: vars || null, tone: tone || "muted" } : null;
+      renderStatus();
+    }
+
+    function syncControls() {
+      const disabled = busy || !supported;
+      closeToggle.checked = Boolean(currentState.minimizeToTray);
+      startMinToggle.checked = Boolean(currentState.startMinimized);
+      winStartupToggle.checked = Boolean(currentState.launchOnWindowsStartup);
+      closeToggle.disabled = disabled;
+      startMinToggle.disabled = disabled;
+      winStartupToggle.disabled = disabled;
+    }
+
+    window.__kpRenderTrayStatus = renderStatus;
+
+    async function syncTraySettings() {
+      const ipc = getBridgeIpc();
+      if (!ipc || typeof ipc.getTraySettings !== "function") {
+        supported = false;
+        setStatus("trayUnsupported", null, "warn");
+        syncControls();
+        return;
+      }
+      try {
+        const st = await ipc.getTraySettings();
+        supported = Boolean(st && st.supported);
+        currentState = {
+          minimizeToTray: Boolean(st?.minimizeToTray),
+          startMinimized: Boolean(st?.startMinimized),
+          launchOnWindowsStartup: Boolean(st?.launchOnWindowsStartup),
+        };
+        if (!supported) {
+          setStatus("trayUnsupported", null, "warn");
+        } else if (lastStatus?.key === "trayUnsupported") {
+          setStatus(null, null, "muted");
+        }
+      } catch {
+        // Ignore transient startup race
+      } finally {
+        syncControls();
+      }
+    }
+
+    window.__kpSyncTraySettings = syncTraySettings;
+
+    async function handleToggleChange() {
+      if (busy || !supported) {
+        syncControls();
+        return;
+      }
+      const ipc = getBridgeIpc();
+      if (!ipc || typeof ipc.setTraySettings !== "function") {
+        supported = false;
+        setStatus("trayUnsupported", null, "warn");
+        syncControls();
+        return;
+      }
+      const next = {
+        minimizeToTray: Boolean(closeToggle.checked),
+        startMinimized: Boolean(startMinToggle.checked),
+        launchOnWindowsStartup: Boolean(winStartupToggle.checked),
+      };
+      busy = true;
+      syncControls();
+      try {
+        const applied = await ipc.setTraySettings(next);
+        supported = Boolean(applied && applied.supported);
+        currentState = {
+          minimizeToTray: Boolean(applied?.minimizeToTray),
+          startMinimized: Boolean(applied?.startMinimized),
+          launchOnWindowsStartup: Boolean(applied?.launchOnWindowsStartup),
+        };
+        setStatus("traySaved", null, "ok");
+      } catch (err) {
+        setStatus("trayError", { error: String(err?.message || err) }, "error");
+        await syncTraySettings();
+      } finally {
+        busy = false;
+        syncControls();
+      }
+    }
+
+    closeToggle.addEventListener("change", () => { void handleToggleChange(); });
+    startMinToggle.addEventListener("change", () => { void handleToggleChange(); });
+    winStartupToggle.addEventListener("change", () => { void handleToggleChange(); });
+
+    syncControls();
+    void syncTraySettings();
+  }
+
   // plus/ui/sidebar.js
   function injectSettingsMenuItem() {
     if (document.getElementById("kp-settings-nav-btn")) return;
@@ -7744,6 +7882,7 @@
     updateNavActiveStyles();
     switchKpTab(initialTab);
     refreshBridgeStatus();
+    if (typeof window.__kpSyncTraySettings === "function") window.__kpSyncTraySettings();
   }
 
   function bindNavigation() {
@@ -8317,6 +8456,34 @@
                 <div data-kp-label="browserExtStep3"></div>
               </div>
             </div>
+            <div id="kp-tray-settings-card" class="kp-card" style="margin:6px 0;padding:14px 16px;display:flex;flex-direction:column;gap:12px;">
+              <div>
+                <div class="kp-setting-title" style="margin:0;"><span data-kp-label="traySectionTitle"></span></div>
+                <div class="kp-setting-desc" style="margin-top:2px;"><span data-kp-label="traySectionDesc"></span></div>
+              </div>
+              <div class="kp-setting-row" style="padding:4px 0;">
+                <div>
+                  <div class="kp-setting-title" style="font-size:14px;"><span data-kp-label="trayMinimizeToTray"></span></div>
+                  <div class="kp-setting-desc"><span data-kp-label="trayMinimizeToTrayHelp"></span></div>
+                </div>
+                <label class="kp-switch"><input type="checkbox" id="kp-tg-tray-close" disabled /><span class="kp-slider"></span></label>
+              </div>
+              <div class="kp-setting-row" style="padding:4px 0;">
+                <div>
+                  <div class="kp-setting-title" style="font-size:14px;"><span data-kp-label="trayStartMinimized"></span></div>
+                  <div class="kp-setting-desc"><span data-kp-label="trayStartMinimizedHelp"></span></div>
+                </div>
+                <label class="kp-switch"><input type="checkbox" id="kp-tg-tray-start-min" disabled /><span class="kp-slider"></span></label>
+              </div>
+              <div class="kp-setting-row" style="padding:4px 0;">
+                <div>
+                  <div class="kp-setting-title" style="font-size:14px;"><span data-kp-label="trayWindowsStartup"></span></div>
+                  <div class="kp-setting-desc"><span data-kp-label="trayWindowsStartupHelp"></span></div>
+                </div>
+                <label class="kp-switch"><input type="checkbox" id="kp-tg-tray-win-startup" disabled /><span class="kp-slider"></span></label>
+              </div>
+              <div id="kp-tray-status-feedback" class="kp-setting-desc" style="display:none;margin:0;"></div>
+            </div>
             <div class="kp-setting-row">
               <div>
                 <div class="kp-setting-title"><span data-kp-label="language"></span></div>
@@ -8858,6 +9025,7 @@
     bindShortcuts();
     initExtSettingsIo(syncInputs, saveShortcutCfg);
     bindUpdater();
+    bindTraySettings();
     bindWindowEvents();
 
     renderAppShortcutEditor();

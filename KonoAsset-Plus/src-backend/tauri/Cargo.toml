@@ -37,7 +37,7 @@ storage.workspace = true
 task.workspace = true
 zip.workspace = true
 
-tauri.workspace = true
+tauri = { workspace = true, features = ["tray-icon"] }
 percent-encoding.workspace = true
 tokio.workspace = true
 serde.workspace = true

@@ -169,6 +169,7 @@
     updateNavActiveStyles();
     switchKpTab(initialTab);
     refreshBridgeStatus();
+    if (typeof window.__kpSyncTraySettings === "function") window.__kpSyncTraySettings();
   }
 
   function bindNavigation() {

@@ -25,6 +25,7 @@
     bindShortcuts();
     initExtSettingsIo(syncInputs, saveShortcutCfg);
     bindUpdater();
+    bindTraySettings();
     bindWindowEvents();
 
     renderAppShortcutEditor();

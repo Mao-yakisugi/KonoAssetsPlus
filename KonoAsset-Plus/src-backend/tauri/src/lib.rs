@@ -20,7 +20,7 @@ use task::{TaskContainer, TaskStatusChanged};
 use tauri::{AppHandle, Manager, async_runtime::Mutex};
 #[cfg(all(any(windows, target_os = "linux"), not(feature = "e2e")))]
 use tauri_plugin_deep_link::DeepLinkExt;
-use tauri_plugin_window_state::{StateFlags, WindowExt};
+use tauri_plugin_window_state::StateFlags;
 use tauri_specta::{Event, collect_events};
 use updater::update_handler::{UpdateHandler, UpdateProgress, configured_endpoints};
 
@@ -40,6 +40,7 @@ mod library;
 #[cfg(all(windows, not(feature = "e2e")))]
 mod local_bridge;
 mod statistics;
+mod tray;
 mod updater;
 #[cfg(test)]
 #[path = "../updater_config.rs"]
@@ -115,14 +116,12 @@ pub fn run() {
 
     #[cfg(all(desktop, not(feature = "e2e")))]
     let tauri_builder = tauri_builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        } else {
-            log::warn!("Main window not found on single-instance callback");
-        }
-
         let deep_links = parse_args_to_deep_links(&args);
+        if !deep_links.is_empty() || !tray::has_minimized_arg(&args) {
+            if let Err(err) = tray::show_and_focus_main_window(app) {
+                log::warn!("Main window not found on single-instance callback: {err}");
+            }
+        }
         execute_deep_links(app, &deep_links);
     }));
 
@@ -155,11 +154,12 @@ pub fn run() {
         tauri_builder
     };
 
-    tauri_builder
+    let app = tauri_builder
         .plugin(window_state.build())
         .register_asynchronous_uri_scheme_protocol("konoasset-image", image_protocol::handle)
         .plugin(dialog_plugin)
         .plugin(tauri_plugin_deep_link::init())
+        .on_window_event(tray::handle_window_event)
         .invoke_handler(builder.invoke_handler())
         .manage(Mutex::new(BoothFetcher::new(VERSION)))
         .manage(arc_mutex(LocalizationData::default()))
@@ -173,17 +173,15 @@ pub fn run() {
             #[cfg(feature = "e2e")]
             e2e::create_window(app)?;
 
+            let no_ext_mode = std::env::var_os("KAP_NO_EXT").is_some()
+                || std::env::args_os().any(|arg| arg == "--no-ext");
+
             #[cfg(all(windows, not(feature = "e2e")))]
-            if std::env::var_os("KAP_NO_EXT").is_none()
-                && !std::env::args_os().any(|arg| arg == "--no-ext")
-            {
+            if !no_ext_mode {
                 let resources = app.path().resource_dir().ok();
                 let local_data = app_paths::local_data_dir(app.handle()).ok();
                 std::thread::spawn(move || local_bridge::run(resources, local_data));
             }
-
-            show_main_window(app.handle(), window_state_flags)
-                .inspect_err(|e| log::error!("{}", e))?;
 
             set_window_title(
                 app.handle(),
@@ -214,6 +212,7 @@ pub fn run() {
 
             let args = std::env::args().collect::<Vec<_>>();
             let deep_links = parse_args_to_deep_links(&args);
+            let has_startup_deep_links = !deep_links.is_empty();
             let deep_links = StartupDeepLinkStore::new(deep_links);
 
             app.manage(arc_mutex(deep_links));
@@ -223,6 +222,13 @@ pub fn run() {
                 Err(e) => {
                     let error = format!("Failed to get app local data directory: {}", e);
                     log::error!("{}", error);
+                    let fallback_dir = std::env::temp_dir().join("KonoAssetPlus");
+                    app.manage(tray::TrayRuntimeState::new(
+                        &fallback_dir,
+                        tray::TraySettings::default(),
+                        window_state_flags,
+                    ));
+                    let _ = tray::show_and_focus_main_window(app.handle());
                     app.manage(LoadResult::error(false, error));
 
                     // Err を返すとアプリケーションが終了してしまうため Ok を返す
@@ -231,7 +237,22 @@ pub fn run() {
             };
 
             let preference_file_path = app_local_data_dir.join("preference.json");
+            let initial_setup_required = !preference_file_path.exists();
             let state_file_path = app_local_data_dir.join("state.json");
+
+            let tray_settings = tray::load_tray_settings(&app_local_data_dir);
+            let start_hidden = tray::should_start_minimized(
+                &tray_settings,
+                &args,
+                initial_setup_required,
+                has_startup_deep_links,
+                no_ext_mode,
+            );
+            app.manage(tray::TrayRuntimeState::new(
+                &app_local_data_dir,
+                tray_settings,
+                window_state_flags,
+            ));
 
             app.manage(arc_mutex(InitialSetup::new(preference_file_path)));
 
@@ -239,12 +260,34 @@ pub fn run() {
                 Ok(pref_store) => pref_store,
                 Err(err) => {
                     log::error!("{}", err);
+                    if let Err(tray_err) = tray::setup_tray(
+                        app.handle(),
+                        &tray_settings,
+                        false,
+                        &model::preference::LanguageCode::JaJp,
+                    ) {
+                        log::warn!("Failed to initialize tray icon: {}", tray_err);
+                    }
+                    let _ = tray::show_and_focus_main_window(app.handle());
                     app.manage(LoadResult::error(false, err));
 
                     // Err を返すとアプリケーションが終了してしまうため Ok を返す
                     return Ok(());
                 }
             };
+
+            if let Err(tray_err) =
+                tray::setup_tray(app.handle(), &tray_settings, start_hidden, &pref_store.language)
+            {
+                log::warn!("Failed to initialize tray icon: {}", tray_err);
+                tray::show_and_focus_main_window(app.handle())
+                    .inspect_err(|e| log::error!("{}", e))?;
+            } else if !start_hidden {
+                tray::show_and_focus_main_window(app.handle())
+                    .inspect_err(|e| log::error!("{}", e))?;
+            } else {
+                log::info!("Starting minimized to system tray");
+            }
 
             let data_dir = pref_store.get_data_dir().clone();
             let state_handler = StateHandler::load_or_default(state_file_path);
@@ -263,6 +306,7 @@ pub fn run() {
                 Ok(store_provider) => store_provider,
                 Err(err) => {
                     log::error!("{}", err);
+                    let _ = tray::show_and_focus_main_window(app.handle());
                     app.manage(LoadResult::error(true, err));
 
                     // Err を返すとアプリケーションが終了してしまうため Ok を返す
@@ -278,24 +322,17 @@ pub fn run() {
 
             Ok(())
         })
-        .run(context)
-        .expect("error while running tauri application");
-}
+        .build(context)
+        .expect("error while building tauri application");
 
-fn show_main_window(app: &AppHandle, flags: StateFlags) -> tauri::Result<()> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or(tauri::Error::WindowNotFound)?;
-
-    if let Err(err) = window.restore_state(flags) {
-        log::warn!("Failed to restore window state: {}", err);
-    }
-    window.show()?;
-    if let Err(err) = window.set_focus() {
-        log::warn!("Failed to focus window: {}", err);
-    }
-
-    Ok(())
+    app.run(|_app, event| {
+        #[cfg(all(windows, not(feature = "e2e")))]
+        if let tauri::RunEvent::Exit = event {
+            local_bridge::shutdown_managed_bridge();
+        }
+        #[cfg(not(all(windows, not(feature = "e2e"))))]
+        let _ = event;
+    });
 }
 
 fn set_window_title<S>(app: &AppHandle, title: S)

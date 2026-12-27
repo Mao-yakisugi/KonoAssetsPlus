@@ -9,6 +9,7 @@ mod language;
 mod preference;
 mod state;
 mod suggest;
+mod tray;
 mod update;
 
 pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
@@ -121,5 +122,8 @@ pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
         bridge::save_unity_projects,
         bridge::send_to_unity,
         bridge::send_outfit_to_unity,
+        // システムトレイ・最小起動関係
+        tray::get_tray_settings,
+        tray::set_tray_settings,
     ])
 }

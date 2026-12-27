@@ -27,7 +27,7 @@ pub use approval::approve_local_full_token;
 pub use dialogs::*;
 pub use files::{read_configured_mcp_token, read_configured_token};
 pub use ports::probe_bridge_port;
-pub use process::{run, verified_managed_port};
+pub use process::{run, shutdown_managed_bridge, verified_managed_port};
 
 use crate::bridge_types::{
     BridgePortCheckResult, BridgePortState, LocalBridgeStatus, SetBridgePortResult,

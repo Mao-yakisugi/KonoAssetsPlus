@@ -67,6 +67,7 @@
     renderExtensionSetupCard(_latestExtensionSetup, lang);
     renderMigrationPreview(lang);
     if (typeof window.__kpRenderPlusUpdaterStatus === "function") window.__kpRenderPlusUpdaterStatus(lang);
+    if (typeof window.__kpRenderTrayStatus === "function") window.__kpRenderTrayStatus(lang);
     if (_bridgeOnline && _langSyncUnsynced) renderBridgeStatusMessage(lang);
     updateThemeBadge(s);
   }

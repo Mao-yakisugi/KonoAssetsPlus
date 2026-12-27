@@ -104,6 +104,8 @@ export const commands = {
 	saveUnityProjects: (projectsJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("save_unity_projects", { projectsJson })),
 	sendToUnity: (payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("send_to_unity", { payloadJson })),
 	sendOutfitToUnity: (outfitId: string, payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("send_outfit_to_unity", { outfitId, payloadJson })),
+	getTraySettings: () => typedError<TraySettingsStatus, string>(__TAURI_INVOKE("get_tray_settings")),
+	setTraySettings: (settings: TraySettings) => typedError<TraySettingsStatus, string>(__TAURI_INVOKE("set_tray_settings", { settings })),
 };
 
 /** Events */
@@ -487,6 +489,19 @@ export type TaskStatusChanged = {
 };
 
 export type Theme = "light" | "dark" | "system";
+
+export type TraySettings = {
+	minimizeToTray?: boolean,
+	startMinimized?: boolean,
+	launchOnWindowsStartup?: boolean,
+};
+
+export type TraySettingsStatus = {
+	supported: boolean,
+	minimizeToTray: boolean,
+	startMinimized: boolean,
+	launchOnWindowsStartup: boolean,
+};
 
 export type UpdateChannel = "Stable" | "PreRelease";
 

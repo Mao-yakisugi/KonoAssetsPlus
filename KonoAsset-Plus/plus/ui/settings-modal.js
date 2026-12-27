@@ -71,6 +71,34 @@
                 <div data-kp-label="browserExtStep3"></div>
               </div>
             </div>
+            <div id="kp-tray-settings-card" class="kp-card" style="margin:6px 0;padding:14px 16px;display:flex;flex-direction:column;gap:12px;">
+              <div>
+                <div class="kp-setting-title" style="margin:0;"><span data-kp-label="traySectionTitle"></span></div>
+                <div class="kp-setting-desc" style="margin-top:2px;"><span data-kp-label="traySectionDesc"></span></div>
+              </div>
+              <div class="kp-setting-row" style="padding:4px 0;">
+                <div>
+                  <div class="kp-setting-title" style="font-size:14px;"><span data-kp-label="trayMinimizeToTray"></span></div>
+                  <div class="kp-setting-desc"><span data-kp-label="trayMinimizeToTrayHelp"></span></div>
+                </div>
+                <label class="kp-switch"><input type="checkbox" id="kp-tg-tray-close" disabled /><span class="kp-slider"></span></label>
+              </div>
+              <div class="kp-setting-row" style="padding:4px 0;">
+                <div>
+                  <div class="kp-setting-title" style="font-size:14px;"><span data-kp-label="trayStartMinimized"></span></div>
+                  <div class="kp-setting-desc"><span data-kp-label="trayStartMinimizedHelp"></span></div>
+                </div>
+                <label class="kp-switch"><input type="checkbox" id="kp-tg-tray-start-min" disabled /><span class="kp-slider"></span></label>
+              </div>
+              <div class="kp-setting-row" style="padding:4px 0;">
+                <div>
+                  <div class="kp-setting-title" style="font-size:14px;"><span data-kp-label="trayWindowsStartup"></span></div>
+                  <div class="kp-setting-desc"><span data-kp-label="trayWindowsStartupHelp"></span></div>
+                </div>
+                <label class="kp-switch"><input type="checkbox" id="kp-tg-tray-win-startup" disabled /><span class="kp-slider"></span></label>
+              </div>
+              <div id="kp-tray-status-feedback" class="kp-setting-desc" style="display:none;margin:0;"></div>
+            </div>
             <div class="kp-setting-row">
               <div>
                 <div class="kp-setting-title"><span data-kp-label="language"></span></div>

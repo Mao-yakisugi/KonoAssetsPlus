@@ -167,6 +167,16 @@ pub(super) fn wait_until_managed_running(timeout: Duration) -> Option<u16> {
     verified_managed_port().filter(|&p| probe_konoasset_health(p).is_some())
 }
 
+pub fn shutdown_managed_bridge() {
+    let port = {
+        let slot = MANAGED_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref().map(|m| m.port)
+    };
+    if let Some(port) = port {
+        let _ = stop_managed_bridge(port);
+    }
+}
+
 pub(super) fn stop_managed_bridge(old_port: u16) -> bool {
     let managed = {
         let mut slot = MANAGED_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
