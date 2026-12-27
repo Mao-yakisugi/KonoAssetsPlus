@@ -123,7 +123,7 @@ Phase 4A の `tests/plugins.py`、`tests/native.py`、`tests/mcp.py`、`tests/hu
 
 ## Phase 4B（最終切替・配布構成）
 
-- **起動バッチの Rust 優先化**: `KonoAsset-Ext/Start_Bridge.bat`、`Start_Windows.bat`、`Start_Windows_Test.bat` は同階層の `KonoAsset-Bridge.exe`（開発時は `rust-bridge/KonoAsset-Bridge.exe`）を最優先で起動します。`Start_Windows.bat` / `Start_Windows_Test.bat` は `--open` オプションを渡し、PowerShell のポーリング待機なしで既定ブラウザーを開きます。`KonoAsset-Bridge.exe` が無く、かつ開発用の `backend/server.py` が存在する場合のみ Python へフォールバックします。
-- **配布物の完全脱 Python 化**: `KonoAsset-Plus/src-backend/tauri/tauri.conf.json` の `bundle.resources` を `backend/*.py` から `KonoAsset-Ext/KonoAsset-Bridge.exe` 単体同梱へ切り替えました。リポジトリ内の `backend/*.py` は開発・Python 互換テスト・CI 用に維持し、`KonoAsset-Bridge.exe` 自体は Git 管理外のリリースビルド成果物として管理します。
+- **起動バッチの Rust 単一バイナリ化**: `KonoAsset-Ext/Start_Bridge.bat`、`Start_Windows.bat`、`Start_Windows_Test.bat` は同階層の `KonoAsset-Bridge.exe`（開発時は `rust-bridge/KonoAsset-Bridge.exe`）を起動します。`Start_Windows.bat` / `Start_Windows_Test.bat` は `--open` オプションを渡し、既定ブラウザーを開きます。バイナリが見つからない場合はフェイルクローズで終了します（旧 Python バックエンドは撤去済み）。
+- **配布物の完全脱 Python 化**: `KonoAsset-Plus/src-backend/tauri/tauri.conf.json` の `bundle.resources` は `KonoAsset-Ext/KonoAsset-Bridge.exe` 単体同梱となっています。旧 Python `backend/*.py` は撤去済みで、`KonoAsset-Bridge.exe` 自体は Git 管理外のリリースビルド成果物として管理します。
 - **Python 製ネイティブプラグイン**: 本体動作には Python 不要です。ユーザーが Python 製ネイティブプラグイン（`runner: "python"`）を導入した場合のみ `PATH` から `py -3` / `python` / `python3` を自動検出します。
-- **Tauri ビルド前の準備**: `cargo build --locked --release --target x86_64-pc-windows-msvc`（`RUSTFLAGS='-C target-feature=+crt-static'`）で生成したバイナリを `KonoAsset-Ext/KonoAsset-Bridge.exe` に配置してから `pnpm tauri build` を実行してください。
+- **Tauri ビルド前の準備**: `powershell -File KonoAsset-Ext\rust-bridge\sync_bridge.ps1` で `KonoAsset-Ext/KonoAsset-Bridge.exe` をビルド・配置・SHA-256 同期してから `pnpm tauri build` を実行してください。

@@ -1,8 +1,8 @@
 # KonoAssets+Plus All-in-One ファイルマップ（FILE_MAP.md）
 
 > **目的**: あとから機能追加・不具合修正・UI調整をするときに「どのファイルに何が入っているか」をすぐ特定するためのファイル別マップです。  
-> **対象ルート**: `KonoAssetsPlus_AllInOne/`（更新日: 2026-12-23 / Phase 4B）  
-> **構成**: `KonoAsset-Plus/`（Tauri + React + Rust 本体）と `KonoAsset-Ext/`（Rust 単一バイナリ `KonoAsset-Bridge.exe`［Python 不要］＋開発/互換テスト用 `backend/*.py`＋Chrome 拡張＋Web ダッシュボード＋プラグイン基盤）の 2 本立て。
+> **対象ルート**: `KonoAssetsPlus_AllInOne/`（更新日: 2026-12-27 / v0.2）  
+> **構成**: `KonoAsset-Plus/`（Tauri + React + Rust 本体）と `KonoAsset-Ext/`（Rust 単一バイナリ `KonoAsset-Bridge.exe`［Python 不要］＋Chrome 拡張＋Web ダッシュボード＋プラグイン基盤）の 2 本立て。
 
 ---
 
@@ -10,17 +10,17 @@
 
 | やりたいこと・直したい箇所 | 主な編集対象ファイル |
 |---|---|
-| トップ画面のボックスバー・ボックス作成/削除・Discord短縮共有コード/JSONの書き出し＆インポート・R-18フィルター | `KonoAsset-Plus/src/components/models/box-bar/StatusBarBoxPopover.tsx`<br>`KonoAsset-Plus/src/components/models/box-bar/AssetBoxBar.tsx`<br>`KonoAsset-Plus/src/components/models/box-bar/AssetQuickBoxButton.tsx`<br>`KonoAsset-Plus/src/stores/AssetBoxStore/index.ts` |
-| ボックス共有コード（`KAPB:...`）の圧縮・復元・前後互換パーサー | `KonoAsset-Ext/backend/box_share_codec.py` |
+| トップ画面のボックスバー・ボックス作成/削除・Discord短縮共有コード/JSONの書き出し＆インポート・R-18フィルター | `KonoAsset-Plus/src/components/models/box-bar/StatusBarBoxPopover.tsx`<br>`KonoAsset-Plus/src/components/models/box-bar/Box{Create,Edit,Share,Import}Modal.tsx`<br>`KonoAsset-Plus/src/components/models/box-bar/AssetBoxBar.tsx`<br>`KonoAsset-Plus/src/components/models/box-bar/AssetQuickBoxButton.tsx`<br>`KonoAsset-Plus/src/stores/AssetBoxStore/index.ts` |
+| ボックス共有コード（`KAPB:...`）の圧縮・復元・前後互換パーサー | `KonoAsset-Ext/rust-bridge/src/boxes/codec.rs` |
 | 設定画面の拡張機能、プラグイン、MCP・外部 REST API、移行、テーマ、ショートカット | `KonoAsset-Plus/plus/`（機能別の編集先は 3-2 を参照） |
 | プラグイン用 iframe サンドボックスのホスト側通信 | `KonoAsset-Plus/public/plus-plugins.js`<br>`KonoAsset-Ext/extension/plugin-frame.js` |
-| Webダッシュボード画面（一括整理・自動分別・BOOTH/VTYLE・DL履歴・コーデ・Unity・更新・監視・バックアップ・設定） | `KonoAsset-Ext/extension/dashboard.html`<br>`KonoAsset-Ext/extension/dashboard.js` |
-| ローカルHTTPサーバーの API エンドポイント追加・認証・CORS | `KonoAsset-Ext/backend/server.py` |
-| MCP ツール・外部 REST API (`/api/v1/*`)・OpenAPI・AIプロンプト | `KonoAsset-Ext/backend/mcp_server.py` |
-| R-18 / センシティブ判定・外部AI向け秘匿サニタイズ | `KonoAsset-Ext/backend/sensitive_filter.py` |
-| サイドカー SQLite DB（ボックス・ライセンス・ハッシュ・コーデ・履歴・監査等） | `KonoAsset-Ext/backend/hash_index.py` |
-| プラグイン読み込み・権限管理・同梱パック・アンインストール | `KonoAsset-Ext/backend/plugin_loader.py`<br>`KonoAsset-Ext/backend/plugin_process_manager.py` |
-| お引っ越し丸ごとバックアップ（エクスポート/プレビュー/インポート） | `KonoAsset-Ext/backend/migration_bundle.py` |
+| Webダッシュボード画面（一括整理・自動分別・BOOTH/VTYLE・DL履歴・コーデ・Unity・更新・監視・バックアップ・設定） | `KonoAsset-Ext/extension/dashboard.html`<br>`KonoAsset-Ext/extension/dashboard.css`<br>`KonoAsset-Ext/extension/dashboard.js`（＋機能別 `dashboard-*.js`） |
+| ローカルHTTPサーバーの API エンドポイント追加・認証・CORS | `KonoAsset-Ext/rust-bridge/src/http/{routes,policy,sessions,handler,assets}.rs` |
+| MCP ツール・外部 REST API (`/api/v1/*`)・OpenAPI・管理承認 | `KonoAsset-Ext/rust-bridge/src/mcp/{mod,tools,admin/mod,admin/approval}.rs` |
+| R-18 / センシティブ判定・外部AI向け秘匿サニタイズ | `KonoAsset-Ext/rust-bridge/src/boxes/filter.rs`<br>`KonoAsset-Ext/rust-bridge/src/mcp/tools/privacy.rs` |
+| サイドカー SQLite DB（ボックス・ライセンス・ハッシュ・コーデ・履歴等） | `KonoAsset-Ext/rust-bridge/src/assets/sidecar.rs`<br>`KonoAsset-Ext/rust-bridge/src/storage.rs` |
+| プラグイン読み込み・権限管理・同梱パック・ネイティブ実行 | `KonoAsset-Ext/rust-bridge/src/plugins/{mod,catalog,install,manifest,native}.rs` |
+| お引っ越し丸ごとバックアップ（エクスポート/プレビュー/インポート） | `KonoAsset-Ext/rust-bridge/src/migration/{mod,state,import}.rs` |
 | 言語追加・翻訳（韓国語・繁体字・拡張UI文言） | `KonoAsset-Plus/public/plus-locales/*.json`<br>`KonoAsset-Ext/extension/locales/*.json`<br>`KonoAsset-Plus/src/components/context/LocalizationContext/plus.ts` |
 | KonoAsset+Plus 本体の保存先切替・本家とのデータ共存（Rust） | `KonoAsset-Plus/src-backend/tauri/src/library.rs` |
 
@@ -41,11 +41,11 @@
 | `docs/README.{en,ko,zh-CN,zh-TW}.md` | 英語・韓国語・簡体字・繁体字版の多言語 README（日本語は直下 `README.md`） |
 | `docs/SETUP_GUIDE.{ja,en,ko,zh-CN,zh-TW}.md` | 5 言語対応の設定・使い方総合ガイド（初回起動・本家共存・拡張・ボックス共有・R-18・MCP・移行・FAQ） |
 | `docs/compatibility.md` | 本家 KonoAsset とのデータ互換・保存先・共存運用ガイド |
+| `docs/csp-defense-in-depth.md` | Content Security Policy（CSP）多層防御の設計メモ |
 | `docs/extension-setup-guide.html` | Chrome / Edge 拡張機能の導入手順ページ（HTML） |
 | `docs/plugin-mcp-hybrid-design.md` | ハイブリッドプラグイン＆内蔵 MCP ハブ（Phase 3）設計書 |
-| `docs/review-results.md` | 過去レビューで修正した不具合と原因・対策の記録 |
 | `docs/upstream-differences.txt` | 本家との差分ファイル一覧スナップショット |
-| `.github/workflows/test-backend.yml` | GitHub Actions によるバックエンド自動テストワークフロー |
+| `.github/workflows/test-backend.yml` | GitHub Actions による自動テスト・ビルドワークフロー |
 
 ---
 
@@ -66,61 +66,39 @@
 
 現行の HTTP 処理は `KonoAsset-Ext/rust-bridge/src/http/` にあります。`routes.rs` にメソッド、経路、認可、処理先、ライブラリの照合要否を登録し、`tests/matrix.rs` に独立した期待値を追加します。`policy.rs` は認可と CORS、`sessions.rs` は交換コードとセッション、`transport.rs` と `handler.rs` はリクエストの受信と実行を担当します。
 
-### 2-2. 旧 `KonoAsset-Ext/backend/` の対応表（Python 実装は削除済み）
+### 2-2. `KonoAsset-Ext/rust-bridge/src/`（Rust ローカルブリッジ主要モジュール）
 
-| ファイル | 行数 | 中身・主な責務 |
-|---|---:|---|
-| `__init__.py` | 1 | `backend` パッケージ初期化 |
-| `server.py` | 3506 | **ローカル HTTP REST API サーバー本体**（標準ライブラリのみ・ポート 18321 既定）。認証（セッション/トークン）、CORS、全 `/api/*`・`/api/v1/*`・`/mcp`・`/plugin-frame`・静的配信を統括 |
-| `plugin_loader.py` | 1821 | **サンドボックス型プラグイン基盤（Phase 1〜3）**。マニフェスト検証、権限評価、ZIP/フォルダ/ファイル導入、同梱パック導入、アンインストール（データ保持/削除・孤立ストレージ管理）、設定/KV 読み書き |
-| `hash_index.py` | 1376 | **SQLite サイドカー DB（`SidecarDB`）**。アセットの SHA-256 ハッシュ重複管理、ボックス定義/所属/順序、R-18 フラグ、ライセンス情報、BOOTH 巡回リスト、監視キュー、コーデ、Unity 送信履歴、拡張メタ情報などを永続化 |
-| `mcp_server.py` | 922 | **内蔵 MCP ハブ＆外部 REST API v1 サービス層**。JSON-RPC (`/mcp`) ツール群、`/api/v1/*` ハンドラ、OpenAPI JSON 生成、AI 連携プロンプト生成、監査ログ記録、緊急全停止（kill-switch）連携 |
-| `shared_bodies.py` | 847 | **共通素体アバター辞書・部位別互換展開エンジン**。35 種以上の共通素体グループ＆近似体型管理、互換アセット検索・対応アバター提案 |
-| `download_importer.py` | 604 | **Chrome / Edge ダウンロード履歴一括インポート＆オリジナル ZIP アーカイブ**。履歴 DB 自動検出、BOOTH/VTYLE URL 判定、元ファイル移動/コピー＆Undo |
-| `booth_importer.py` | 603 | **BOOTH URL 一括取り込み＆巡回リスト管理**。URL 解析、商品 JSON 取得、サムネイル保存、自動キャプチャ、KonoAsset メタデータ登録 |
-| `box_share_codec.py` | 587 | **バージョン非依存ボックス共有コーデック**。Discord 向け超圧縮コード（`KAPB:...`）のエンコード/デコード（zlib + Base64URL）、従来 JSON・BOOTH URL 羅列・将来拡張フォーマットを吸収する前後互換パーサー |
-| `window_switcher.py` | 578 | **Windows グローバルホットキー切替**。`F9` 等 1 キーで Unity ⇔ KonoAsset+Plus を往復切替（Win32 API 経由のウィンドウ列挙・フォーカス制御） |
-| `auto_categorizer.py` | 574 | **カテゴリ自動分別エンジン**。階層ジャンル・複数特徴チェーン・対応アバター自動検出、プレビュー＆一括適用、ルール辞書ストア |
-| `plugin_process_manager.py` | 552 | **ネイティブ／MCP プラグインプロセス監視**。ユーザー明示承認済みプラグインの子プロセス起動・環境変数フィルタリング・stdio JSON-RPC 通信・ログ収集 |
-| `migration_bundle.py` | 480 | **お引っ越し丸ごとバックアップ＆復元**。ボックス・コーデ・ライセンス・拡張メタ・タグ辞書・プラグイン設定等を 1 つの JSON バンドルに書き出し、検証・プレビュー・マージ/上書き復元 |
-| `sensitive_filter.py` | 289 | **R-18 / センシティブ判定＆外部出力サニタイザー**。キーワード/タグ/個別フラグ判定、外部 AI/MCP 向け R-18 遮断ポリシー、ローカルファイルパスや拡張子露出の自動スクラブ |
-| `kap_plus_helpers.py` | 261 | **共通ユーティリティ**。バックアップ世代ローテーション/削除、リアルタイム DL 自動紐付け、価格/通貨パース、アイテムメタ正規化 |
-| `unity_handoff.py` | 261 | **Unity プロジェクト受け渡し**。Unity プロジェクト検出、アセット内 `.unitypackage` 等の一覧化、プロジェクトへのコピー導線／関連付け起動、ライセンスメモ生成 |
-| `config.py` | 221 | **プラグイン設定管理（`PluginConfig`）**。本体とは完全分離した `config.json` の読み書き、UI 言語正規化、MCP/REST API/CORS/トークン/ホットキー/自動モード等の設定値管理 |
-| `backup_manager.py` | 214 | **KonoAsset メタデータのスナップショットバックアップ＆復元**（`BackupManager`） |
-| `vtyle_importer.py` | 214 | **VTYLE Shop インポーター**。`shop.vtyle.com` URL 解析、商品メタ取得、KonoAsset 登録 |
-| `update_checker.py` | 198 | **BOOTH アップデート検知＆スペック抽出**。ショップ説明文からポリゴン数・マテリアル数などを正規表現抽出し更新差分を検知 |
-| `konoasset_store.py` | 187 | **KonoAsset 純正 `metadata/*.json` 非破壊読み書きレイヤー**（`KonoAssetStore`）。本体起動検知・アトミック書き込み・スナップショット読込 |
-| `library_identity.py` | 167 | **ライブラリ識別・共有フォルダ対応付け**。Plus UUID と共有保存領域の対応付け・整合性管理 |
-| `outfit_manager.py` | 164 | **コーデ（改変プリセット）管理**。Markdown クレジット一括生成、コーデ構成アセットの Unity 一括送り |
-| `record_builder.py` | 162 | **KonoAsset v3 アセットレコード生成ヘルパー**。BOOTH URL 正規化、タグ/共通素体マージ、v3 スキーマ組み立て |
-| `organizer.py` | 161 | **未分類アセット抽出＆一括整理**。未設定項目（カテゴリ/タグ/対応アバター等）の検出とドライラン付き一括更新 |
-| `folder_watcher.py` | 128 | **サンドボックスフォルダ監視**。標準ライブラリのみのポーリング方式で新規ファイルを検知し監視キューへ投入 |
-| `license_manager.py` | 122 | **ライセンス条件サイドカー管理**。改変/商用/再配布等の条件検証・一括保存・純正タグ同期 |
-| `migrate_library.py` | 120 | **旧版ライブラリ移行補助**。登録先を確認したうえでのデータ移行処理 |
-| `protection.py` | 112 | **共有メタデータ排他ロック＆ v3 バリデーション**。ファイルロック、一意書き込み/コピー、トランザクション保護 |
-| `storage_analyzer.py` | 98 | **ストレージ容量＆スペック集計**。アセット別ディスク使用量・ポリゴン数一覧の集計 |
-| `mcp_stdio_bridge.py` | 74 | **MCP stdio ⇔ Streamable-HTTP ブリッジ**。Claude Desktop 等の stdio クライアントからローカル `/mcp` へ接続する軽量ラッパー |
-| `statistics_api.py` | 32 | **統計 API 集計**。`/api/stats` 向けのサマリーデータ生成 |
+> 旧 Python 実装（`KonoAsset-Ext/backend/*.py`）は撤去済みです。現行ブリッジはすべて Rust 単一バイナリで実装されています。
+
+| モジュールパス | 中身・主な責務 |
+|---|---|
+| `http/{routes,policy,sessions,transport,handler,assets}.rs` | ローカル HTTP サーバー本体。認可表・CORS・交換コード/セッション・静的配信（CSP 付与） |
+| `config.rs`, `config/{acl,validation,shortcuts}.rs` | 設定 JSON の読み書き・保護 DACL・オリジン/パス/許可リスト検証・ショートカット設定 |
+| `assets.rs`, `assets/{sidecar,archive,health/mod,health/zip_scan,health/unitypackage}.rs` | アセット検索・サイドカー SQLite DB・ZIP/UnityPackage 安全解析・健全性チェック |
+| `booth.rs`, `booth/{crawl,register/mod,register/media,register/backfill}.rs` | BOOTH/VTYLE 巡回・商品登録・サムネイル取得/補完・ステージング復旧 |
+| `boxes/{mod,codec,filter}.rs` | ボックス管理・`KAPB:` 共有コーデック・R-18 / センシティブ判定フィルタ |
+| `plugins/{mod,catalog,install,manifest,media,native}.rs` | サンドボックス型プラグイン基盤・同梱パック導入・権限管理・ネイティブプロセス制御 |
+| `mcp/{mod,tools,stdio,admin/mod,admin/approval}.rs` | 内蔵 MCP ハブ・REST API v1・監査ログ・親プロセス HMAC 承認チケット検証・Kill Switch |
+| `downloads/{mod,imports}.rs`, `storage.rs`, `storage/backups.rs` | DL 履歴取り込み・オリジナル ZIP 管理・スナップショットバックアップ＆復元 |
+| `migration/{mod,state,import}.rs`, `desktop/{mod,unity,shortcuts}.rs` | お引っ越しバンドル・Unity プロジェクト受け渡し・ホットキー制御 |
 
 ### 2-3. `KonoAsset-Ext/extension/`（Chrome 拡張＆Web ダッシュボード）
 
-| ファイル | 行数 | 中身・役割 |
-|---|---:|---|
-| `manifest.json` | 66 | Chrome / Edge 拡張（MV3）マニフェスト（権限・コンテンツスクリプト・多言語定義） |
-| `background.js` | 84 | Service Worker。ダウンロード完了を検知してローカルブリッジへリアルタイム自動紐付けを送信 |
-| `content_booth.js` | 337 | BOOTH 商品ページ用コンテンツスクリプト。商品情報の自動キャプチャ・巡回リスト追加ボタン・ワンクリック登録 |
-| `content_vtyle.js` | 151 | VTYLE Shop 商品ページ用コンテンツスクリプト。商品情報取得・ブリッジ送信 |
-| `popup.html` | 159 | ブラウザ拡張ポップアップ UI マークアップ |
-| `popup.js` | 288 | ブラウザ拡張ポップアップ制御（接続確認・現在の BOOTH/VTYLE ページ取り込み・ダッシュボード起動） |
-| `dashboard.html` | 995 | **Web ダッシュボード全 10 タブの HTML/CSS**：<br>① `tab-organize`（アセット一覧＆一括整理/ライセンス） ② `tab-autocat`（カテゴリ自動分別） ③ `tab-booth`（BOOTH/VTYLE 取り込み） ④ `tab-downloads`（DL 履歴インポート＆zip 移動） ⑤ `tab-outfits`（コーデ管理） ⑥ `tab-unity`（Unity 受け渡し） ⑦ `tab-insights`（更新チェック＆容量） ⑧ `tab-watcher`（フォルダ監視＆重複検出） ⑨ `tab-backups`（バックアップ＆復元） ⑩ `tab-settings`（設定＆プラグイン要約）＋アセット詳細/互換モーダル |
-| `dashboard.js` | 2367 | **Web ダッシュボード制御本体**。API 通信・タブ切替・一覧検索/ソート/関連度スコア・一括編集・自動分別・BOOTH 巡回・コーデ・Unity 送信・更新チェック・設定・バックアップ操作 |
-| `dashboard-health.js` | 22 | ダッシュボードヘッダーのブリッジ稼働ステータス・ライブラリパス表示 |
-| `dashboard-storage.js` | 51 | 「更新チェック＆容量」タブ内のストレージ容量サマリー＆一覧描画 |
-| `plugin-frame.js` | 134 | プラグイン用 opaque-origin サンドボックス iframe 内ランナー（nonce 検証・`postMessage` RPC） |
-| `i18n.js` | 136 | 拡張・ダッシュボード共通のゼロ依存多言語ヘルパー（`window.KapI18n`） |
-| `locales/{ja,en,ko,zh-CN,zh-TW}.json` | — | ダッシュボード・コンテンツスクリプト向け翻訳辞書（5 言語） |
-| `_locales/{ja,en,ko,zh_CN,zh_TW}/messages.json` | — | Chrome 拡張マニフェスト用公式メッセージ辞書（5 言語） |
+| ファイル | 中身・役割 |
+|---|---|
+| `manifest.json` | Chrome / Edge 拡張（MV3）マニフェスト（権限・コンテンツスクリプト・多言語定義） |
+| `background.js` | Service Worker。ダウンロード完了を検知してローカルブリッジへリアルタイム自動紐付けを送信 |
+| `content_booth.js` / `content_vtyle.js` | BOOTH / VTYLE 商品ページ用コンテンツスクリプト |
+| `popup.html` / `popup.js` | ブラウザ拡張ポップアップ UI と制御 |
+| `dashboard.html` / `dashboard.css` | Web ダッシュボード全 10 タブの HTML マークアップと外部スタイルシート（インライン CSS なし） |
+| `dashboard.js` | ダッシュボード核（認証・Origin/テーマ検証・ハンドシェイク・タブ切替・API・起動初期化・アクセント同期） |
+| `dashboard-ui.js` / `dashboard-health.js` / `dashboard-storage.js` | DOM/サムネ/ライセンスバッジ共通描画、稼働ステータス表示、ストレージ容量表示 |
+| `dashboard-organize.js` | アセット一覧・検索/ソート/関連度・一括編集・ライセンス操作 |
+| `dashboard-unity-booth.js` | Unity 受け渡し・BOOTH 巡回・フォルダ監視キュー・バックアップ・プラグイン要約・設定 |
+| `dashboard-autocat-modal.js` | カテゴリ自動分別・共通素体・アセット詳細モーダル＆アバター互換検索 |
+| `dashboard-downloads-outfits.js` | VTYLE・Chrome/Edge DL 履歴インポート・コーデ管理・BOOTH アップデートチェッカー |
+| `plugin-frame.js` / `i18n.js` / `port_sync.js` | プラグイン iframe サンドボックス、多言語ヘルパー、ポート同期 |
+| `locales/{ja,en,ko,zh-CN,zh-TW}.json`・`_locales/*` | 5 言語の翻訳辞書 |
 
 ### 2-4. `KonoAsset-Ext/bundled_plugins/`（公式同梱プラグイン 5 種）
 
@@ -149,9 +127,9 @@
 
 | グループ | ファイル一覧 | 検証対象 |
 |---|---|---|
-| **機能・API 単体/統合テスト (`test_*.py`)** | `test_phase1.py` 〜 `test_phase7_outfits_updates_storage.py`, `test_auto_categorizer.py`, `test_shared_bodies.py`, `test_protection.py`, `test_security_and_fixes.py`, `test_option_a_meta.py`, `test_library_review.py`, `test_review_three.py` 〜 `test_review_five.py` | 各 Phase 機能、自動分別、共通素体、排他保護、セキュリティ修正 |
-| **プラグイン・MCP・ボックス・R-18・ショートカット (`test_*.py`)** | `test_plugin_loader.py`, `test_plugin_phase2.py`, `test_mcp_and_native_plugins.py`, `test_boxes_r18_and_api_v1.py`, `test_shortcuts_uninstall_bundled.py` | プラグイン基盤、MCP/REST v1/監査ログ/緊急停止/移行バンドル、ボックス/共有コード/R-18、ショートカット/同梱パック/削除 |
-| **実画面 E2E / ブラウザ検証 (`verify_*`, `*.cjs`)** | `verify_mcp_ui.{py,cjs}`, `verify_boxes_r18_ui.{py,cjs}`, `verify_booth_tag_dict_ui.{py,cjs}`, `verify_preference_ui.{py,cjs}`, `verify_real_app_ui.{py,cjs}`, `verify_shortcuts_bundled_ui.{py,cjs}`, `verify_theme_studio_ui.{py,cjs}`, `browser_review.py`, `review_http.py`, `download_review.cjs`, `languages.cjs`, `plugin_browser.cjs` | Playwright 等による実画面の動作確認・多言語検証・プラグイン実働チェック |
+| **配布・ランチャー・CI 検証 (`test_*.py`)** | `test_bridge_lifecycle.py`, `test_launcher.py`, `test_launchers.py`, `test_workflow_security.py` | NSIS 同梱構成、旧 `backend/` 撤去確認、Windows ランチャー引数安全化、GitHub Actions 固定・セキュリティ確認 |
+| **セキュリティ・設定・互換単体検証 (`*.cjs`)** | `frontend_settings.cjs`, `port_sync.cjs`, `sanitize_css.cjs`, `theme_pack_state.cjs`, `dashboard_observer.cjs`, `download_review.cjs`, `languages.cjs`, `v02_i18n_and_locale.cjs`, `v02_perf_equivalence.cjs`, `v02_plugins.cjs` | 設定同期・CSP/XSS/プロトタイプ汚染・ポート検証・多言語辞書整合・検索等価性・同梱プラグイン検証 |
+| **実機ブラウザ / 実ブリッジ E2E 検証 (`verify_*.cjs`, `plugin_browser.cjs`)** | `ui-bridge.js`, `verify_bridge_security.cjs`, `verify_mcp_ui.cjs`, `verify_boxes_r18_ui.cjs`, `verify_booth_tag_dict_ui.cjs`, `verify_preference_ui.cjs`, `verify_real_app_ui.cjs`, `verify_shortcuts_bundled_ui.cjs`, `verify_theme_studio_ui.cjs`, `plugin_browser.cjs` | Playwright / 実ビルド `KonoAsset-Bridge.exe` による実画面・セキュリティ境界・プラグイン動作確認 |
 
 ---
 
@@ -168,7 +146,8 @@
 | `public/plus-locales/zh-TW.json` | — | Plus 独自の繁体字中国語 UI 翻訳ファイル |
 | `public/konoassets-plus-icon.png` | — | KonoAsset+Plus 独自アプリアイコン |
 | `src/stores/AssetBoxStore/index.ts` | 548 | **ボックス・R-18・共有インポートの Zustand ストア**。ボックス CRUD、並び替え/フィルタ、R-18 モード切替、共有コード/JSON の書き出し・プレビュー・インポート（`/api/boxes*` 連携） |
-| `src/components/models/box-bar/StatusBarBoxPopover.tsx` | 1386 | **ステータスバーのボックス管理ポップオーバー UI**。ボックス作成/編集/削除、アセット一括追加、共有（Discord 短縮コード `KAPB:` / `.konoasset-box.json` 書き出し＆受け入れインポート）、R-18 表示保護切替 |
+| `src/components/models/box-bar/StatusBarBoxPopover.tsx` | 578 | **ステータスバーのボックス管理ポップオーバー UI**（一覧・検索・R-18 表示保護切替・各モーダル呼び出し） |
+| `src/components/models/box-bar/Box{Create,Edit,Share,Import}Modal.tsx`, `boxIcons.tsx` | — | ボックス作成・編集・共有（Discord 短縮コード `KAPB:` / `.konoasset-box.json`）・受け入れインポートの各モーダルとアイコン部品 |
 | `src/components/models/box-bar/AssetBoxBar.tsx` | 368 | **アセット一覧上部のボックス切替タブバー**（表示中アセット件数・並べ替え・フィルタ連携） |
 | `src/components/models/box-bar/AssetQuickBoxButton.tsx` | 251 | **各アセットカード上のワンクリック・ボックス登録ボタン** |
 | `src/components/context/LocalizationContext/plus.ts` | 30 | Plus 独自言語（韓国語・繁体字等）を本家の多言語コンテキストへ合流させるフック（`usePlusLanguages`） |
