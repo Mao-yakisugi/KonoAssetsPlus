@@ -8,7 +8,7 @@ use super::{
     files::{
         BRIDGE_EXE, BRIDGE_SUBDIR, GENERIC_WRITE, WRITE_DAC, build_roots_with_fallback,
         config_path, port_file_matches, read_configured_field_in_roots,
-        read_configured_token_in_roots, write_port_file_atomic,
+        read_configured_token_in_roots, strip_verbatim_disk_prefix, write_port_file_atomic,
     },
     logs::{BRIDGE_LOG_FILE, append_bridge_log_line_with_cap},
     ports::{
@@ -1017,4 +1017,37 @@ fn probe_bridge_port_rejects_unauthenticated_health_spoof_and_requires_hmac_or_m
     assert_eq!(wrong_tok_res.state, BridgePortState::OccupiedByOther);
     assert!(!wrong_tok_res.is_available);
     let _ = h_real.join();
+}
+
+#[test]
+fn find_bridge_normalizes_verbatim_disk_resource_dir_for_config_path() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(BRIDGE_SUBDIR);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(BRIDGE_EXE), b"MZ").unwrap();
+
+    // Tauri の resource_dir() が Windows で返す `\\?\C:\...` 形式を再現する
+    let verbatim_root = fs::canonicalize(root.path()).unwrap();
+    assert!(
+        verbatim_root.to_string_lossy().starts_with(r"\\?\"),
+        "expected canonicalize to produce verbatim prefix: {verbatim_root:?}"
+    );
+    let bridge = find_bridge([verbatim_root]).expect("bridge should be found from verbatim root");
+    assert!(!bridge.dir.to_string_lossy().starts_with(r"\\?\"));
+    let local = root.path().join("local_data");
+    let cfg = config_path(&bridge.dir, Some(local))
+        .expect("config_path must succeed after normalizing verbatim disk prefix");
+    assert!(!cfg.to_string_lossy().starts_with(r"\\?\"));
+
+    // UNC / デバイスパス / 親ディレクトリ参照は変換せず安全側で拒否されたままにする
+    for keep_raw in [
+        r"\\?\UNC\server\share\dir",
+        r"\\.\C:\Windows",
+        r"\\server\share\dir",
+        r"\\?\C:\foo\..\bar",
+    ] {
+        let p = PathBuf::from(keep_raw);
+        assert_eq!(strip_verbatim_disk_prefix(p.clone()), p);
+        assert!(validate_local_safe_dir(&p).is_err());
+    }
 }
