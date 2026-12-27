@@ -12,8 +12,8 @@
 
 ## 릴리스 안내 (`v0.2.0`)
 
-- 현재 베타 테스트 버전입니다. 원본 데이터와 공유하거나 테스트하기 전에 반드시 원본 폴더의 **백업을 다른 위치에 생성**하세요.
-- **기본 권장(일상 사용) 구성은 「원본 KonoAsset + 도킹 확장(`KonoAsset-Ext` / Addon ZIP)」**입니다. 개조된 본체가 포함된 **Portable ZIP / NSIS 설치판(`KonoAsset+Plus`)은 테스트·검증 환경 전용**으로 분리되어 있습니다.
+- 원본 데이터와 공유하거나 테스트하기 전에 반드시 원본 폴더의 **백업을 다른 위치에 생성**하세요.
+- **기본 권장(일상 사용) 구성은 「원본 KonoAsset + 도킹 확장(`KonoAsset-Ext` / Addon ZIP)」**입니다. 개조된 본체가 포함된 **NSIS 설치판(`KonoAsset+Plus`)은 테스트·검증 환경 전용**으로 분리되어 있습니다.
 - Windows에서는 단일 바이너리 **`KonoAsset-Bridge.exe`(Rust)** 가 포함되어 **Python 설치 없이 동작**합니다.(*Python 기반 네이티브 플러그인을 사용할 때만 Python 3가 필요합니다.*)
 - 테스트 목적으로 원본과 저장 폴더를 공유하는 경우, **원본 KonoAsset과 KonoAsset+Plus를 동시에 실행하거나 편집하지 마세요**.
 - 본 프로젝트는 원본 KonoAsset 개발자와 무관한 비공식 포크 및 확장 도구입니다. 코드 라이선스는 [`LICENSE`](../LICENSE) 및 [`KonoAsset-Plus/LICENSE`](../KonoAsset-Plus/LICENSE)(MIT License), 앱 아이콘 라이선스는 [`LICENSE (icon)`](../LICENSE%20(icon))([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/))을 참고하세요.
@@ -25,13 +25,13 @@
 | 항목 | 필수 / 선택 | 설명 |
 |---|---|---|
 | **OS** | **필수** | Windows 10 / 11 (64-bit) ※ macOS / Linux 지원은 `v0.3.0` 이후 구현 예정 |
-| **원본 KonoAsset** | **기본 구성 시 필수** | 기본 권장인 **도킹 구성(Addon ZIP / `KonoAsset-Ext`)**은 공식 원본 KonoAsset과 함께 사용합니다. 테스트·검증용 **Portable ZIP / NSIS 판**만 개조된 본체를 포함해 단독 실행할 수 있습니다 |
+| **원본 KonoAsset** | **기본 구성 시 필수** | 기본 권장인 **도킹 구성(Addon ZIP / `KonoAsset-Ext`)**은 공식 원본 KonoAsset과 함께 사용합니다. 테스트·검증용 **NSIS 설치판**만 개조된 본체를 포함해 단독 실행할 수 있습니다 |
 | **Python 3 (3.9+ 권장)** | **선택(Python 네이티브 플러그인 사용 시에만)** | Windows 배포판은 단일 바이너리 **`KonoAsset-Bridge.exe`가 내장되어 Python 없이 동작**합니다. Python 기반 네이티브 플러그인(`runner: "python"`)이나 개발용 소스 실행·호환 테스트 시에만 필요합니다(표준 라이브러리만 사용, `pip` 불필요) |
 | **Chrome / Edge** | 선택 | BOOTH / VTYLE 자동 가져오기 및 다운로드 기록 가져오기 브라우저 확장 사용 시 필요 |
 | **WebView2 Runtime** | 테스트용 본체만 필수 | Microsoft Edge WebView2 Runtime (테스트용 `KonoAsset+Plus` 본체 실행 시 필요, Windows 11 기본 포함) |
 | **사전 백업** | **강력 권장** | 원본 KonoAsset 데이터와 공유·병행하기 전에 반드시 원본 폴더를 다른 위치에 백업하세요 |
 
-> **참고**: `KonoAsset-Ext`는 PC 내부 전용 `127.0.0.1:18321` 포트만 사용합니다. 미서명 베타 빌드이므로 Windows SmartScreen 경고가 뜨면 `SHA256SUMS.txt` 확인 후 **추가 정보 → 실행**을 선택하세요.
+> **참고**: `KonoAsset-Ext`는 PC 내부 전용 `127.0.0.1:18321` 포트만 사용합니다. Windows 코드 서명(Authenticode)이 적용되지 않아 Windows SmartScreen 경고가 뜨면 GitHub Releases의 `SHA256SUMS.txt` 확인 후 **추가 정보 → 실행**을 선택하세요.
 
 ---
 
@@ -43,7 +43,7 @@
    ![박스 관리 및 R-18 팝오버](images/01_top_boxes.png)
 2. **버전 비의존 Discord 공유 코드 (`KAPB:...`)** — 외부 서버 없이 공유 코드와 BOOTH URL 목록만 안전하게 공유합니다(어셋 원본 파일 미포함).
    ![Discord 공유 코드 모달](images/02_box_share_discord.png)
-3. **공식 플러그인 5종 및 내장 MCP 허브** — Safe 모드(기본 ON), R-18 차단, REST API(`/api/v1/*`), 원클릭 Kill Switch를 제공합니다.
+3. **공식 플러그인 9종 및 내장 MCP 허브** — Safe 모드(기본 ON), R-18 차단, REST API(`/api/v1/*`), 원클릭 Kill Switch를 제공합니다.
    ![플러그인 및 내장 MCP 허브](images/03_plugins_mcp.png)
 4. **KonoAsset-Ext 웹 대시보드** — BOOTH/VTYLE 자동 가져오기, 중복 검사, `F9` Unity 즉시 전환, 통합 이사 백업을 한곳에서 관리합니다.
    ![KonoAsset-Ext 웹 대시보드](images/04_ext_dashboard.png)
@@ -82,7 +82,7 @@
 | 방식 / 패키지 | 용도 | 설명 |
 |---|---|---|
 | **A. 원본 도킹 구성** (`KonoAsset-Ext` / **Addon ZIP**) | **기본 권장 (일상 사용)** | 공식 원본 KonoAsset과 저장 폴더를 그대로 유지한 채 `KonoAsset-Ext`(로컬 브리지·웹 대시보드·Chrome/Edge 확장·MCP·플러그인)를 연동합니다. 원본 업데이트를 안전하게 따라갈 수 있습니다 |
-| **B. 개조 본체 포함판** (`KonoAsset+Plus` / **Portable ZIP · NSIS**) | **테스트·검증 전용** | 본체 UI 확장이 필요한 기능(메인 박스 바·R-18 원클릭 필터·테마 등)을 검증하는 테스트 환경용 패키지입니다. 별도 앱 ID(`dev.konoassets.plus.app`)로 동작하며 실제 데이터 보호를 위해 **「Plus 전용으로 복사」** 또는 격리 폴더 사용을 권장합니다 |
+| **B. 개조 본체 포함판** (`KonoAsset+Plus` / **NSIS 설치판**) | **테스트·검증 전용** | 본체 UI 확장이 필요한 기능(메인 박스 바·R-18 원클릭 필터·테마 등)을 검증하는 테스트 환경용 패키지입니다. 별도 앱 ID(`dev.konoassets.plus.app`)로 동작하며 실제 데이터 보호를 위해 **「Plus 전용으로 복사」** 또는 격리 폴더 사용을 권장합니다 |
 
 ---
 
@@ -99,7 +99,7 @@
 3. 대시보드(`http://127.0.0.1:18321`) 설정에서 **API Token**을 복사해 브라우저 확장의 API Token 입력란에 붙여 넣습니다.
 4. 그림 안내서: [`docs/extension-setup-guide.html`](extension-setup-guide.html) (5개 언어 · 오프라인 지원)
 
-### 3. 테스트·검증용(Portable ZIP / NSIS `KonoAsset+Plus`) 실행
+### 3. 테스트·검증용(NSIS 설치판 `KonoAsset+Plus`) 실행
 - 테스트용 본체 + 확장 실행: `Start_KonoAsset_Plus.bat` (확장 비활성화: `Start_KonoAsset_Plus.bat --no-ext`)
 - 소스 개발 실행: `Start_KonoAsset_Dev.bat`
 
@@ -111,11 +111,11 @@ pnpm install
 pnpm tauri dev
 # pnpm tauri build
 
-# 백엔드 단위 테스트 (Python)
+# 확장·워크플로 검증 테스트 (Python unittest)
 cd ..\KonoAsset-Ext
 python -m unittest discover -s tests -v
 
-# Rust 브리지 단위·호환 테스트 (단계 전환 중)
+# Rust 브리지 단위·호환 테스트
 cd rust-bridge
 cargo test --locked
 ```
@@ -126,6 +126,7 @@ cargo test --locked
 
 | 문서 | 내용 |
 |---|---|
+| **[릴리스 노트 (`v0.2.0` · 5개 언어)](RELEASE_NOTES_v0.2.md)** | `v0.1` 대비 변경 사항(사용자/개발자 관점), 구 베타 철회 안내, `v0.3+` macOS/Linux 로드맵 |
 | **[설정 및 사용 가이드 (한국어)](SETUP_GUIDE.ko.md)** | 초기 설정, 저장 위치 공존, 브라우저 확장, 박스 공유, R-18, MCP/AI 연동, 이사 백업, FAQ |
 | [`docs/compatibility.md`](compatibility.md) | 원본 호환성, 라이브러리 UUID 관리, 구버전 마이그레이션, 업그레이드 체크리스트 (일본어) |
 | [`docs/extension-setup-guide.html`](extension-setup-guide.html) | Chrome / Edge 확장 기능 그림 설치 가이드 (5개 언어 · 오프라인) |

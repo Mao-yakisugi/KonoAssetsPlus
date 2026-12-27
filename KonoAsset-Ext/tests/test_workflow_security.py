@@ -48,3 +48,14 @@ class WorkflowSecurityTest(TestCase):
         self.assertLess(job.index("pnpm run verify:bridge-sync"), tests)
         self.assertLess(job.index("pnpm build"), tests)
         self.assertTrue((workflow.parents[2] / "KonoAsset-Ext/tests/verify_bridge_security.cjs").is_file())
+
+    def test_release_workflow_stages_draft_with_addon_zip_and_checksums(self):
+        root = Path(__file__).resolve().parents[2]
+        release_yml = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("./KonoAsset-Plus/scripts/package-release-assets.ps1", release_yml)
+        self.assertIn("draft: true", release_yml)
+        self.assertIn("body_path: ${{ steps.release_notes.outputs.body_path }}", release_yml)
+        self.assertIn("publish-updater-manifests:", release_yml)
+        self.assertIn("github.event_name == 'release' && github.event.action == 'published'", release_yml)
+        self.assertIn("github.event.release.tag_name != 'updater-manifests'", release_yml)
+        self.assertTrue((root / "KonoAsset-Plus/scripts/package-release-assets.ps1").is_file())

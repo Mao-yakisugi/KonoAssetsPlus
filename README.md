@@ -12,8 +12,8 @@
 
 ## ご利用にあたってのご注意（`v0.2.0`）
 
-- 本バージョンはテスト公開中の β 版です。本家データと併用・共有する前に、必ず本家フォルダの**バックアップを別の場所へ作成**してください。
-- **標準推奨（本番利用）は「本家 KonoAsset ＋ ドッキング拡張（`KonoAsset-Ext`）」**です。改変済み本体を同梱する **Portable ZIP / NSIS 版（`KonoAsset+Plus`）はテスト・検証環境向け**の位置づけとなります。
+- 本家データと併用・共有する前に、必ず本家フォルダの**バックアップを別の場所へ作成**してください。
+- **標準推奨（本番利用）は「本家 KonoAsset ＋ ドッキング拡張（`KonoAsset-Ext` / Addon ZIP）」**です。改変済み本体を同梱する **NSIS インストーラー版（`KonoAsset+Plus`）はテスト・検証環境向け**の位置づけとなります。
 - Windows では単一バイナリ **`KonoAsset-Bridge.exe`（Rust 製）** を同梱しており、**Python のインストールなしで動作**します（※ Python 製ネイティブプラグインを利用する場合のみ Python 3 が必要です）。
 - テスト用に本家と保存先を共有する場合は、**本家 KonoAsset と KonoAsset+Plus を同時に起動・編集しないでください**。
 - 本リポジトリは本家 KonoAsset 開発者様とは無関係の非公式フォークおよび追加拡張ツールです。コードのライセンスは [`LICENSE`](LICENSE) および [`KonoAsset-Plus/LICENSE`](KonoAsset-Plus/LICENSE)（MIT License）、アプリアイコンのライセンスは [`LICENSE (icon)`](LICENSE%20(icon))（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）を参照してください。
@@ -25,7 +25,7 @@
 | 項目 | 必須 / 任意 | 内容 |
 |---|---|---|
 | **OS** | **必須** | Windows 10 / 11（64-bit）※ macOS / Linux 対応は `v0.3.0` 以降で実装予定 |
-| **本家 KonoAsset** | **標準構成では必須** | 標準推奨の **ドッキング構成（Addon ZIP / `KonoAsset-Ext`）** は本家公式アプリと組み合わせて使います。テスト・検証用の **Portable ZIP / NSIS 版** のみ改変済み本体を同梱しており単独動作します |
+| **本家 KonoAsset** | **標準構成では必須** | 標準推奨の **ドッキング構成（Addon ZIP / `KonoAsset-Ext`）** は本家公式アプリと組み合わせて使います。テスト・検証用の **NSIS インストーラー版** のみ改変済み本体を同梱しており単独動作します |
 | **Python 3（3.9 以上推奨）** | **任意（Python 製ネイティブプラグイン利用時のみ）** | Windows 通常利用・配布版は **単一バイナリ `KonoAsset-Bridge.exe` 同梱により Python 不要で動作**します。Python 製ネイティブプラグイン（`runner: "python"`）または開発時のソース起動・互換テストを利用する場合のみ必要です（標準ライブラリのみ・`pip` 追加導入不要） |
 | **Google Chrome / Microsoft Edge** | 任意 | BOOTH / VTYLE 自動取り込み・DL 履歴取り込み用ブラウザ拡張を使う場合に必要 |
 | **WebView2 Runtime** | テスト用本体のみ必須 | Microsoft Edge WebView2 Runtime（テスト用の `KonoAsset+Plus` 本体起動時に必要。Windows 11 は標準搭載） |
@@ -33,7 +33,7 @@
 
 > **補足**
 > - **ローカルポート**: `KonoAsset-Ext` は PC 内限定で `127.0.0.1:18321` を使用します（外部公開されません）。
-> - **Windows SmartScreen**: β 版はコード署名を行っていないため、初回起動時に警告が出る場合があります。Releases の `SHA256SUMS.txt` でハッシュを確認のうえ「詳細情報」→「実行」で起動してください。
+> - **Windows SmartScreen**: Windows 向けコード署名（Authenticode）を行っていないため、初回起動時に警告が出る場合があります。GitHub Releases 同梱の `SHA256SUMS.txt` でハッシュを確認のうえ「詳細情報」→「実行」で起動してください。
 
 ---
 
@@ -95,7 +95,7 @@
 | スタイル / 配布形式 | 位置づけ | 概要 |
 |---|---|---|
 | **A. 本家ドッキング構成**（`KonoAsset-Ext` / **Addon ZIP**） | **標準推奨（本番利用）** | 本家 KonoAsset 本体と保存先を無改造のまま維持し、`KonoAsset-Ext`（ローカルブリッジ・Web ダッシュボード・Chrome / Edge 拡張・MCP・プラグイン）を横付けします。本家のアップデートへ安全に追従できます |
-| **B. 改変済み本体同梱版**（`KonoAsset+Plus` / **Portable ZIP・NSIS**） | **テスト・検証用（限定用途）** | 本体 UI 改造を伴う機能（トップ画面ボックスバー・R-18 ワンクリックフィルター・テーマ等）を検証するためのテスト環境向けパッケージです。別アプリ ID（`dev.konoassets.plus.app`）で動作するため、本番データ保護のため初回起動時は **「Plus専用にコピー」** または隔離データフォルダでの検証を推奨します |
+| **B. 改変済み本体同梱版**（`KonoAsset+Plus` / **NSIS インストーラー**） | **テスト・検証用（限定用途）** | 本体 UI 改造を伴う機能（トップ画面ボックスバー・R-18 ワンクリックフィルター・テーマ等）を検証するためのテスト環境向けパッケージです。別アプリ ID（`dev.konoassets.plus.app`）で動作するため、本番データ保護のため初回起動時は **「Plus専用にコピー」** または隔離データフォルダでの検証を推奨します |
 
 ---
 
@@ -112,7 +112,7 @@
 3. ダッシュボード（`http://127.0.0.1:18321`）の設定から **API Token** をコピーし、ブラウザ拡張の API Token 欄へ貼り付けます。
 4. 図解つき手順: [`docs/extension-setup-guide.html`](docs/extension-setup-guide.html)（5 言語・オフライン対応）
 
-### 3. テスト・検証用（Portable ZIP / NSIS の `KonoAsset+Plus`）を起動する
+### 3. テスト・検証用（NSIS インストーラー版 `KonoAsset+Plus`）を起動する
 - テスト用本体＋拡張起動: `Start_KonoAsset_Plus.bat`（拡張なしで起動する場合は `Start_KonoAsset_Plus.bat --no-ext`）
 - ソースから開発起動: `Start_KonoAsset_Dev.bat`
 
@@ -128,7 +128,7 @@ pnpm install
 pnpm tauri dev
 # pnpm tauri build
 
-# バックエンド単体テスト（Python 版）
+# 拡張・ワークフロー検証テスト（Python unittest）
 cd ..\KonoAsset-Ext
 python -m unittest discover -s tests -v
 
@@ -143,6 +143,7 @@ cargo test --locked
 
 | ドキュメント | 内容 |
 |---|---|
+| **[リリースノート（`v0.2.0`・5 言語）](docs/RELEASE_NOTES_v0.2.md)** | `v0.1` からの変更点（ユーザー目線／開発者目線）・旧 β 撤回案内・`v0.3+` Mac/Linux 方針 |
 | **[設定・使い方ガイド（日本語）](docs/SETUP_GUIDE.ja.md)** | 初回設定・保存先共存・拡張機能・ボックス共有・R-18・MCP/AI 連携・お引っ越し・FAQ |
 | [`docs/compatibility.md`](docs/compatibility.md) | 本家とのデータ互換・UUID 管理・旧版移行・アップグレード確認手順 |
 | [`docs/extension-setup-guide.html`](docs/extension-setup-guide.html) | Chrome / Edge 拡張機能の図解導入ガイド（5 言語・オフライン対応） |

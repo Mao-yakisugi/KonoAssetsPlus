@@ -12,8 +12,8 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 
 ## Release Notes & Notice (`v0.2.0`)
 
-- This is a beta release. Always **create a separate backup** of your upstream KonoAsset folder before sharing or testing with real data.
-- **Recommended for daily use**: **Upstream KonoAsset + docked `KonoAsset-Ext` (Addon ZIP)**. The bundled modified desktop app builds (**Portable ZIP / NSIS installer** for `KonoAsset+Plus`) are positioned for **testing and evaluation environments**.
+- Always **create a separate backup** of your upstream KonoAsset folder before sharing or testing with real data.
+- **Recommended for daily use**: **Upstream KonoAsset + docked `KonoAsset-Ext` (Addon ZIP)**. The bundled modified desktop app (**NSIS installer** for `KonoAsset+Plus`) is positioned for **testing and evaluation environments**.
 - On Windows, the bundled single binary **`KonoAsset-Bridge.exe` (Rust)** runs **without installing Python**. *(Python 3 is required only if you use Python-based native plugins.)*
 - If you share a library folder with upstream KonoAsset during testing, **never run or edit upstream KonoAsset and KonoAsset+Plus at the same time**.
 - This is an unofficial fork/extension unaffiliated with the upstream KonoAsset developer. Code is licensed under the MIT License ([`LICENSE`](../LICENSE), [`KonoAsset-Plus/LICENSE`](../KonoAsset-Plus/LICENSE)), and the app icon is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ([`LICENSE (icon)`](../LICENSE%20(icon))).
@@ -25,7 +25,7 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 | Requirement | Status | Details |
 |---|---|---|
 | **OS** | **Required** | Windows 10 / 11 (64-bit) — *macOS / Linux support planned for `v0.3.0+`* |
-| **Upstream KonoAsset** | **Required (Standard Mode)** | The recommended **docked mode (Addon ZIP / `KonoAsset-Ext`)** attaches alongside official upstream KonoAsset. Only the test-oriented **Portable ZIP / NSIS builds** bundle the modified app executable for standalone testing |
+| **Upstream KonoAsset** | **Required (Standard Mode)** | The recommended **docked mode (Addon ZIP / `KonoAsset-Ext`)** attaches alongside official upstream KonoAsset. Only the test-oriented **NSIS installer** bundles the modified app executable for standalone testing |
 | **Python 3 (3.9+ recommended)** | **Optional (Python native plugins only)** | Windows distributions bundle the standalone **`KonoAsset-Bridge.exe`**, so **no Python installation is required**. Python 3 is only needed for Python-based native plugins (`runner: "python"`), running from source during development, or compatibility tests (standard library only — no `pip` packages) |
 | **Chrome / Edge** | Optional | Required only if you use the browser extension for BOOTH / VTYLE auto-import |
 | **WebView2 Runtime** | Required for Test App Only | Microsoft Edge WebView2 Runtime (needed only for the test `KonoAsset+Plus` desktop app; pre-installed on Windows 11) |
@@ -33,7 +33,7 @@ Without altering the upstream KonoAsset app, its settings, or its `metadata/*.js
 
 > **Notes**
 > - **Local port**: `KonoAsset-Ext` listens locally on `127.0.0.1:18321` only (not exposed externally).
-> - **Windows SmartScreen**: As an unsigned beta build, Windows may show a SmartScreen warning on first launch. Verify the file against `SHA256SUMS.txt` on Releases and choose **More info → Run anyway**.
+> - **Windows SmartScreen**: Because Windows Authenticode code signing is not applied, Windows may show a SmartScreen warning on first launch. Verify the file against `SHA256SUMS.txt` on GitHub Releases and choose **More info → Run anyway**.
 
 ---
 
@@ -51,8 +51,8 @@ Export serverless share codes and BOOTH URL lists (**no asset files are included
 
 ![Box Share Modal with Discord Share Code](images/02_box_share_discord.png)
 
-### 3. 5 Official Bundled Plugins & Built-in MCP Hub
-Includes 5 sandboxed official plugins plus a built-in MCP Hub & REST API (`/api/v1/*`) for Claude Desktop, Cursor, or local LLMs, protected by **Safe Mode (ON by default)** and a **one-click Emergency Kill Switch**.
+### 3. 9 Official Bundled Plugins & Built-in MCP Hub
+Includes 9 sandboxed official plugins plus a built-in MCP Hub & REST API (`/api/v1/*`) for Claude Desktop, Cursor, or local LLMs, protected by **Safe Mode (ON by default)** and a **one-click Emergency Kill Switch**.
 
 ![Plugins & Built-in MCP Hub Settings](images/03_plugins_mcp.png)
 
@@ -95,7 +95,7 @@ Manage BOOTH/VTYLE auto-import, browser download history import, duplicate scann
 | Mode / Package | Role | Overview |
 |---|---|---|
 | **A. Docked with Upstream** (`KonoAsset-Ext` / **Addon ZIP**) | **Recommended (Daily Use)** | Keeps official upstream KonoAsset and its data untouched while docking `KonoAsset-Ext` (local bridge, Web Dashboard, Chrome/Edge extension, MCP, plugins) alongside it. Tracks upstream updates safely without modifying the app |
-| **B. Bundled Modified App** (`KonoAsset+Plus` / **Portable ZIP & NSIS**) | **Testing / Evaluation Only** | Test-environment builds for trying UI-level features (Top-view Box bar, one-click R-18 filter, themes, etc.). Runs under a separate App ID (`dev.konoassets.plus.app`); use **Copy for Plus** or an isolated test folder to protect live data |
+| **B. Bundled Modified App** (`KonoAsset+Plus` / **NSIS Installer**) | **Testing / Evaluation Only** | Test-environment build for trying UI-level features (Top-view Box bar, one-click R-18 filter, themes, etc.). Runs under a separate App ID (`dev.konoassets.plus.app`); use **Copy for Plus** or an isolated test folder to protect live data |
 
 ---
 
@@ -112,7 +112,7 @@ Manage BOOTH/VTYLE auto-import, browser download history import, duplicate scann
 3. Open the Dashboard (`http://127.0.0.1:18321`), copy the **API Token** in Settings, and paste it into the extension's API Token field.
 4. Illustrated offline guide: [`docs/extension-setup-guide.html`](extension-setup-guide.html) (5 languages).
 
-### 3. Launch Test / Evaluation Builds (Portable ZIP / NSIS `KonoAsset+Plus`)
+### 3. Launch Test / Evaluation Build (NSIS Installer `KonoAsset+Plus`)
 - Bundled test app + bridge: `Start_KonoAsset_Plus.bat` (use `Start_KonoAsset_Plus.bat --no-ext` to disable the bridge)
 - Dev launch from source: `Start_KonoAsset_Dev.bat`
 
@@ -124,11 +124,11 @@ pnpm install
 pnpm tauri dev
 # pnpm tauri build
 
-# Backend unit tests (Python)
+# Extension & workflow verification tests (Python unittest)
 cd ..\KonoAsset-Ext
 python -m unittest discover -s tests -v
 
-# Rust bridge unit & compatibility tests (staged migration)
+# Rust bridge unit & compatibility tests
 cd rust-bridge
 cargo test --locked
 ```
@@ -139,6 +139,7 @@ cargo test --locked
 
 | Document | Description |
 |---|---|
+| **[Release Notes (`v0.2.0`, 5 Languages)](RELEASE_NOTES_v0.2.md)** | User & developer changelog from `v0.1`, v0.1 beta withdrawal notice, and `v0.3+` macOS/Linux roadmap |
 | **[Setup & Configuration Guide (English)](SETUP_GUIDE.en.md)** | First-run setup, library coexistence, browser extension, Box sharing, R-18, MCP/AI, migration, FAQ |
 | [`docs/compatibility.md`](compatibility.md) | Upstream compatibility, library UUIDs, legacy migration, and upgrade checklist (Japanese) |
 | [`docs/extension-setup-guide.html`](extension-setup-guide.html) | Illustrated Chrome/Edge extension setup guide (5 languages, offline) |
