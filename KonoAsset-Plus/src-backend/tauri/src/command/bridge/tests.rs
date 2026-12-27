@@ -237,12 +237,22 @@ fn f01_privileged_paths_and_bypass_variants_are_blocked_from_generic_proxy() {
         status: 200,
         content_type: Some("application/json".to_string()),
         body_base64: encode_base64(
-            br#"{"plugins":[{"id":"sb","runtime":"sandbox"},{"id":"nat","runtime":"native"}]}"#,
+            serde_json::json!({"plugins":[
+                {"id":"sb","runtime":"sandbox","contentHash":format!("sha256:{}", "a".repeat(64))},
+                {"id":"unverified","runtime":"sandbox"},
+                {"id":"nat","runtime":"native"}
+            ]})
+            .to_string()
+            .as_bytes(),
         ),
     };
-    assert!(!is_native_plugin_in_list(&plugins_resp, "sb"));
-    assert!(is_native_plugin_in_list(&plugins_resp, "nat"));
-    assert!(is_native_plugin_in_list(&plugins_resp, "unknown-id"));
+    assert_eq!(
+        sandbox_hash(&plugins_resp, "sb"),
+        Some(format!("sha256:{}", "a".repeat(64)))
+    );
+    for id in ["nat", "unknown-id", "unverified"] {
+        assert!(sandbox_hash(&plugins_resp, id).is_none());
+    }
 
     assert_eq!(
         resolve_mcp_reveal_path("read_only").unwrap(),

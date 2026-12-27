@@ -87,6 +87,14 @@ test("配布用ブリッジで認証、フォルダー取り込み、サムネ�
         return fetch(target, { method: options.method, headers, body: options.body });
       },
     });
+    const toggle = "/api/plugins/media-fixture/toggle";
+    const listed = await (await fetch(origin + "/api/plugins", { headers })).json();
+    const { contentHash } = listed.plugins.find(p => p.id === manifest.id);
+    const expected = { enabled: true, expectedRuntime: "sandbox", expectedHash: contentHash };
+    assert.equal((await post(toggle, { ...expected, expectedRuntime: "native" })).status, 409);
+    assert.equal((await post(toggle, expected)).status, 200);
+    fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ ...manifest, version: "2" }));
+    assert.equal((await post(toggle, { ...expected, enabled: false })).status, 409);
     const png = fs.readFileSync(path.join(images, "0.png"));
     const item = await api.theme.uploadMedia("banner", "日本語の背景.png", png);
     assert.equal(item.filename, "日本語の背景.png");

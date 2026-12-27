@@ -23,26 +23,23 @@ pub(super) fn resolve_plugin_install_path(mode: &str) -> Result<&'static str, St
 }
 
 #[cfg(any(test, all(windows, not(feature = "e2e"))))]
-pub(super) fn is_native_plugin_in_list(resp: &LocalBridgeFetchResponse, plugin_id: &str) -> bool {
+pub(super) fn sandbox_hash(resp: &LocalBridgeFetchResponse, plugin_id: &str) -> Option<String> {
     if resp.status != 200 {
-        return true;
+        return None;
     }
-    let Ok(bytes) = decode_base64_bytes(&resp.body_base64) else {
-        return true;
-    };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return true;
-    };
-    let Some(items) = val.get("plugins").and_then(serde_json::Value::as_array) else {
-        return true;
-    };
-    match items
+    let bytes = decode_base64_bytes(&resp.body_base64).ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let mut matches = val["plugins"]
+        .as_array()?
         .iter()
-        .find(|p| p.get("id").and_then(serde_json::Value::as_str) == Some(plugin_id))
-    {
-        Some(item) => item.get("runtime").and_then(serde_json::Value::as_str) != Some("sandbox"),
-        None => true,
+        .filter(|p| p["id"] == plugin_id);
+    let item = matches.next()?;
+    if matches.next().is_some() || !item["error"].is_null() || item["runtime"] != "sandbox" {
+        return None;
     }
+    let hash = item["contentHash"].as_str()?;
+    let digits = hash.strip_prefix("sha256:")?;
+    (digits.len() == 64 && digits.bytes().all(|c| c.is_ascii_hexdigit())).then(|| hash.to_owned())
 }
 
 #[tauri::command]
@@ -106,7 +103,7 @@ pub async fn toggle_plugin(
 ) -> Result<LocalBridgeFetchResponse, String> {
     let id = validate_plugin_id(&plugin_id)?.to_string();
     #[cfg(all(windows, not(feature = "e2e")))]
-    {
+    let body = {
         let list_resp = execute_verified_bridge_fetch(
             app.clone(),
             "/api/plugins".to_string(),
@@ -115,11 +112,9 @@ pub async fn toggle_plugin(
             None,
         )
         .await;
-        let needs_confirm = match list_resp {
-            Ok(resp) => is_native_plugin_in_list(&resp, &id),
-            Err(_) => true,
-        };
-        if needs_confirm {
+        if let Some(hash) = list_resp.ok().and_then(|resp| sandbox_hash(&resp, &id)) {
+            serde_json::json!({"enabled":enabled, "expectedRuntime":"sandbox", "expectedHash":hash})
+        } else {
             let id_for_dialog = id.clone();
             let confirmed = tokio::task::spawn_blocking(move || {
                 crate::local_bridge::confirm_native_plugin_toggle(&id_for_dialog, enabled)
@@ -127,9 +122,12 @@ pub async fn toggle_plugin(
             .await
             .map_err(|e| format!("Failed to run native confirmation: {e}"))?;
             ensure_native_confirmation(confirmed, "Native plugin toggle")?;
+            serde_json::json!({"enabled":enabled})
         }
     }
-    let body = serde_json::json!({ "enabled": enabled }).to_string();
+    .to_string();
+    #[cfg(not(all(windows, not(feature = "e2e"))))]
+    let body = serde_json::json!({"enabled": enabled}).to_string();
     execute_verified_bridge_fetch(
         app,
         format!("/api/plugins/{id}/toggle"),

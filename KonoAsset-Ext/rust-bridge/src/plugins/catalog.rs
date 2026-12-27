@@ -393,7 +393,27 @@ pub(super) fn revoke(dir: &Path, pid: &str) -> Result<Value> {
 }
 
 pub(super) fn enable(dir: &Path, pid: &str, on: bool, allow: bool) -> Result<Value> {
-    let (m, warnings) = parse(&find(dir, pid)?)?;
+    enable_checked(dir, pid, on, allow, None)
+}
+
+pub(super) fn enable_checked(
+    dir: &Path,
+    pid: &str,
+    on: bool,
+    allow: bool,
+    expected: Option<(&str, Option<&str>)>,
+) -> Result<Value> {
+    let path = find(dir, pid)?;
+    let (m, warnings) = parse(&path)?;
+    if let Some((runtime, digest)) = expected
+        && (m["runtime"] != runtime || (digest.is_some() && digest != Some(hash(&path)?.as_str())))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "プラグインの種類または内容が変更されました。一覧を更新してください",
+        )
+        .into());
+    }
     if on && m["runtime"] == "native" {
         verified(dir, pid, allow)?;
     }

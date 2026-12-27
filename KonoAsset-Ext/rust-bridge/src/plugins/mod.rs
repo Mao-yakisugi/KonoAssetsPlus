@@ -175,9 +175,17 @@ fn scan(dir: &Path, native: &native::Manager, bundled: &Path, allow: bool) -> Re
     Ok(result)
 }
 
-fn toggle(dir: &Path, pid: &str, native: &native::Manager, on: bool, allow: bool) -> Result<Value> {
-    let mut result = match enable(dir, pid, on, allow) {
+fn toggle(
+    dir: &Path,
+    pid: &str,
+    native: &native::Manager,
+    on: bool,
+    allow: bool,
+    expected: Option<(&str, Option<&str>)>,
+) -> Result<Value> {
+    let mut result = match catalog::enable_checked(dir, pid, on, allow, expected) {
         Ok(v) => v,
+        Err(e) if is_conflict(&e) => return Err(e),
         Err(e) => {
             native.stop(pid);
             return Err(e);
@@ -346,7 +354,7 @@ fn route(
                 (true, "approve") => {
                     let mut result = approve(dir, pid, &body, allow)?;
                     if body["enable"] == true {
-                        let enabled = toggle(dir, pid, native, true, allow)?;
+                        let enabled = toggle(dir, pid, native, true, allow, None)?;
                         result["enabled"] = json!(true);
                         result["process"] = enabled["process"].clone();
                     }
@@ -378,6 +386,20 @@ fn route(
                         .as_bool()
                         .context("enabled must be a boolean")?,
                     allow,
+                    match (body.get("expectedRuntime"), body.get("expectedHash")) {
+                        (None, None) => None,
+                        (Some(Value::String(runtime)), digest)
+                            if matches!(runtime.as_str(), "sandbox" | "native") =>
+                        {
+                            Some((
+                                runtime,
+                                digest
+                                    .map(|v| v.as_str().context("expectedHash must be a string"))
+                                    .transpose()?,
+                            ))
+                        }
+                        _ => bail!("Invalid expected plugin runtime"),
+                    },
                 )?,
                 _ => return Ok(unknown()),
             }
