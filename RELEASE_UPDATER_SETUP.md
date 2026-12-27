@@ -1,61 +1,49 @@
-# 自動アップデート（署名付き Tauri Updater）有効化ガイド
+# KonoAsset+Plus の署名付き自動更新
 
-KonoAsset+Plus 本体には、**KonoAsset+Plus 専用の署名付き自動アップデート機能（Tauri Updater）** と、一般設定および拡張機能設定（`#kp-plus-updater-card`）双方から連動操作できる更新チャンネル設定・手動確認機能が組み込まれています。
+更新設定は [tauri.conf.json](KonoAsset-Plus/src-backend/tauri/tauri.conf.json) で管理します。配布先は `Mao-yakisugi/KonoAssetsPlus`、更新マニフェストは `https://github.com/Mao-yakisugi/KonoAssetsPlus/releases/latest/download/latest.json` です。初回の署名付き正式リリースでこの URL にファイルを公開するまでは、自動更新を取得できません。以前の手動更新版からは、署名付きの初回版を手動でインストールします。
 
-現在はテスト構成として、`KonoAsset-Plus/src-backend/tauri/tauri.conf.json` の `plugins.updater` 1か所に仮エンドポイントと仮公開鍵を集約しています（`bundle.createUpdaterArtifacts` は `false`）。仮設定のままでも起動時・手動確認時にクラッシュせず、ビルド時には `cargo:warning` で「自動更新無効（手動更新のみ）」を明示警告し、アプリ UI 上（`#kp-plus-updater-card`）にも「自動更新無効（手動更新のみ）」状態を常時表示します。
+## 鍵の保管
 
-## 安全ガードと更新確認の動作
+署名鍵は設定済みです。リリースのたびに作り直すと、既存のアプリが次の署名を検証できなくなります。本家 KonoAsset の鍵や更新先は使用しません。
 
-- **本家 KonoAsset との完全分離**: `siloneco/KonoAsset` および `konoasset.dev` 系のエンドポイントは URL 正規化後に自動拒否され、`get_changelog` も本家 `releases.konoasset.dev` へ通信しません。
-- **暗号学的境界**: 本家 KonoAsset とは別の **KonoAsset+Plus 専用 Minisign キーペア** を使用するため、本家や第三者の署名ファイルは検証に失敗しインストールできません。
-- **未設定・OFF 時の非通信**: 仮の `YOUR_OWNER` / `YOUR_REPO` / `YOUR_PUBKEY` のままの場合、公開鍵が不正な場合、HTTPS 以外・証明書検証無効化の場合、または設定が「アップデートしない（`autoUpdate = false`）」および E2E 実行時は更新通信を一切行いません。
-- **ビルド時誤出荷ガード＆警告**: `bundle.createUpdaterArtifacts` を `true` にしてリリースビルドを実行した場合（または環境変数 `KAP_ENFORCE_UPDATER_CONFIG=1` を指定した場合）、`tauri.conf.json` に `YOUR_PUBKEY` / `YOUR_OWNER` / `YOUR_REPO` が残っていると `build.rs` がビルドを即座に停止します。`createUpdaterArtifacts: false` のビルドでもプレースホルダが残存している場合は `cargo:warning` で自動更新無効（手動更新のみ）であることをビルドログに明示します。
-- **UI 明示表示**: 未設定ビルドでは、`#kp-plus-updater-card` の初期表示時点で「自動更新無効（手動更新のみ）」ステータスを表示し、黙って無効化される状態を防ぎます。
-- **起動時／手動確認**: 起動時は初回のみ非同期確認（タイムアウト 5 秒）。拡張機能設定の「今すぐ確認」からは手動再確認（タイムアウト 10 秒・多重実行防止付き）を行えます。
+| 用途 | Windows の保存先 |
+|---|---|
+| 署名用の秘密鍵 | `%USERPROFILE%\.tauri\konoassets-plus.key` |
+| アプリに設定する公開鍵 | `%USERPROFILE%\.tauri\konoassets-plus.key.pub` |
+| Windows DPAPI で保護したパスワード | `%USERPROFILE%\.tauri\konoassets-plus.key.password.dpapi` |
 
----
+リポジトリには公開鍵だけを設定します。GitHub Actions のリポジトリシークレット `TAURI_SIGNING_PRIVATE_KEY` と `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` には、対応する秘密鍵とパスワードを登録します。パスワードの DPAPI ファイルは作成した Windows ユーザーと環境に依存します。PC の移行前に、秘密鍵とパスワードを復元できる安全なバックアップを用意してください。秘密鍵やパスワードをログ、チャット、Git に残さないでください。
 
-## 1. KonoAsset+Plus 専用の署名用キーペアを 1 回だけ生成する
+## リリース前の検証
 
-`KonoAsset-Plus` ディレクトリで以下を実行します（秘密鍵は Git にコミットせず、安全な場所・GitHub Actions Secrets に保管してください）。
-
-```powershell
-pnpm tauri signer generate -w "$env:USERPROFILE\.tauri\konoassets-plus.key"
-```
-
-生成された **公開鍵（`.pub` ファイルの中身）** を控えます。
-
----
-
-## 2. `tauri.conf.json` の仮設定（1か所）を本番値へ差し替える
-
-`KonoAsset-Plus/src-backend/tauri/tauri.conf.json` を開き、以下の 2 点を本番値へ更新します。
-
-1. `bundle.createUpdaterArtifacts` を `true` に変更：
-   ```json
-   "createUpdaterArtifacts": true
-   ```
-2. `plugins.updater` の仮 `pubkey` と `YOUR_OWNER/YOUR_REPO` を本番リポジトリと公開鍵に差し替え：
-   ```json
-   "updater": {
-     "pubkey": "ここに生成した公開鍵文字列を貼り付け",
-     "endpoints": [
-       "https://github.com/YOUR_OWNER/YOUR_REPO/releases/latest/download/latest.json"
-     ]
-   }
-   ```
-   ※チャンネル別配信を行う場合は `.../{channel}.json` と書くと、`stable.json` / `pre-release.json` に自動置換されます。
-
----
-
-## 3. 署名付きビルドを作成して GitHub Releases へ `latest.json` を配置
-
-秘密鍵とパスワードを環境変数へ設定して `pnpm tauri build` を実行すると、インストーラ（`*-setup.exe`）と一緒に `.sig` 署名ファイルが自動生成されます。
+リポジトリのルートで実行します。
 
 ```powershell
-$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\konoassets-plus.key" -Raw
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "設定したパスワード"
-pnpm tauri build
+node KonoAsset-Plus/scripts/verify-updater-config.mjs --strict --repo Mao-yakisugi/KonoAssetsPlus
+node KonoAsset-Plus/scripts/verify-bridge-sync.mjs
 ```
 
-GitHub Releases のリリースアセットに、生成されたインストーラ（`*-setup.exe`）と `latest.json`（バージョン・公開日時・`.sig` の署名文字列・インストーラのダウンロード URL を記載）をアップロードすると、KonoAsset+Plus の自動更新および「今すぐ確認」が有効化されます。
+`bundle.createUpdaterArtifacts` を `true` にし、`plugins.updater.pubkey` に専用の公開鍵、`plugins.updater.endpoints` に上記の HTTPS URL を設定します。未設定、プレースホルダー、不正な公開鍵、本家の更新先、別リポジトリの URL は厳格検査で拒否されます。
+
+[リリースワークフロー](.github/workflows/release.yml) は公式の `v*` タグに両方のシークレットと厳格検査の成功を要求します。タグはアプリのバージョンに合わせます。署名用の値は署名付きインストーラーのビルド工程だけに渡します。配布物は `*-setup.exe`、対応する `.sig`、`latest.json` です。公開後は更新元のアプリから更新チェックと署名検証を確認してください。
+
+手動配布は `workflow_dispatch` の `allow_unsigned_manual_release` を明示して実行します。この場合はビルド時だけ `createUpdaterArtifacts` を `false`、`pubkey` を空文字列、`endpoints` を空配列に設定し、インストーラーだけを配布します。署名付きリリースに失敗しても自動で手動配布には移行しません。
+
+## 署名用 PC でのローカルビルド
+
+`KonoAsset-Plus` ディレクトリで次の処理を実行します。ビルド後に署名用の環境変数を消去するので、専用の PowerShell セッションを使用してください。
+
+```powershell
+$keyPath = Join-Path $env:USERPROFILE '.tauri\konoassets-plus.key'
+$secure = Get-Content -LiteralPath "$keyPath.password.dpapi" -Raw | ConvertTo-SecureString
+try {
+    $env:KAP_ENFORCE_UPDATER_CONFIG = '1'
+    $env:TAURI_SIGNING_PRIVATE_KEY = [IO.File]::ReadAllText($keyPath).Trim()
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Net.NetworkCredential]::new('', $secure).Password
+    pnpm tauri build
+    if ($LASTEXITCODE -ne 0) { throw '署名付きビルドに失敗しました' }
+} finally {
+    Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD, Env:KAP_ENFORCE_UPDATER_CONFIG -ErrorAction SilentlyContinue
+    $secure.Dispose()
+}
+```

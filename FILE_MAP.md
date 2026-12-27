@@ -12,7 +12,7 @@
 |---|---|
 | トップ画面のボックスバー・ボックス作成/削除・Discord短縮共有コード/JSONの書き出し＆インポート・R-18フィルター | `KonoAsset-Plus/src/components/models/box-bar/StatusBarBoxPopover.tsx`<br>`KonoAsset-Plus/src/components/models/box-bar/AssetBoxBar.tsx`<br>`KonoAsset-Plus/src/components/models/box-bar/AssetQuickBoxButton.tsx`<br>`KonoAsset-Plus/src/stores/AssetBoxStore/index.ts` |
 | ボックス共有コード（`KAPB:...`）の圧縮・復元・前後互換パーサー | `KonoAsset-Ext/backend/box_share_codec.py` |
-| 設定画面内の「拡張機能 / プラグイン / MCP＆外部REST API / 監査ログ / 緊急停止 / お引っ越しバックアップ / テーマ / ショートカット」UI | `KonoAsset-Plus/public/konoasset-plus.js`（※末尾にファイル内セクション行番号表あり） |
+| 設定画面の拡張機能、プラグイン、MCP・外部 REST API、移行、テーマ、ショートカット | `KonoAsset-Plus/plus/`（機能別の編集先は 3-2 を参照） |
 | プラグイン用 iframe サンドボックスのホスト側通信 | `KonoAsset-Plus/public/plus-plugins.js`<br>`KonoAsset-Ext/extension/plugin-frame.js` |
 | Webダッシュボード画面（一括整理・自動分別・BOOTH/VTYLE・DL履歴・コーデ・Unity・更新・監視・バックアップ・設定） | `KonoAsset-Ext/extension/dashboard.html`<br>`KonoAsset-Ext/extension/dashboard.js` |
 | ローカルHTTPサーバーの API エンドポイント追加・認証・CORS | `KonoAsset-Ext/backend/server.py` |
@@ -64,7 +64,9 @@
 | `KonoAsset-Ext/KonoAsset-Bridge.exe` | Windows x64 単一バイナリ（Rust 製・`crt-static`・配布物同梱対象・Git 管理外） |
 | `KonoAsset-Ext/rust-bridge/` | Rust ブリッジのソースコード・テスト・ビルド構成（詳細: `rust-bridge/README.md`） |
 
-### 2-2. `KonoAsset-Ext/backend/`（開発・互換テスト用 Python バックエンド全 32 ファイル / 配布物除外）
+現行の HTTP 処理は `KonoAsset-Ext/rust-bridge/src/http/` にあります。`routes.rs` にメソッド、経路、認可、処理先、ライブラリの照合要否を登録し、`tests/matrix.rs` に独立した期待値を追加します。`policy.rs` は認可と CORS、`sessions.rs` は交換コードとセッション、`transport.rs` と `handler.rs` はリクエストの受信と実行を担当します。
+
+### 2-2. 旧 `KonoAsset-Ext/backend/` の対応表（Python 実装は削除済み）
 
 | ファイル | 行数 | 中身・主な責務 |
 |---|---:|---|
@@ -159,7 +161,8 @@
 
 | ファイルパス | 行数 | 中身・役割 |
 |---|---:|---|
-| `public/konoasset-plus.js` | 5739 | **Plus 独自 UI・プラグインホストの中核スクリプト**（`index.html` から読込）。設定画面への「拡張機能」「プラグイン」注入、テーマ/背景メディア/カスタムフォント適用、MCP＆外部 REST API 設定集約、監査ログ、緊急全停止、お引っ越しバックアップ、Unity ワンキー切替、ショートカット一覧、プラグイン詳細/承認/アンインストール UI（詳細は下表「3-2」参照） |
+| `plus/`、`scripts/bundle-plus.mjs` | — | Plus 独自 UI とプラグインホストの編集元、結合処理（3-2 を参照） |
+| `public/konoasset-plus.js` | — | `index.html` が読み込む公開用スクリプト。編集元から自動生成する |
 | `public/plus-plugins.js` | 151 | プラグイン iframe フレームのライフサイクル・ホストテーマ同期（`computeHostTheme`, `pushHostTheme`, `showFrame`, `hideFrame`） |
 | `public/plus-locales/ko-KR.json` | — | Plus 独自の韓国語 UI 翻訳ファイル |
 | `public/plus-locales/zh-TW.json` | — | Plus 独自の繁体字中国語 UI 翻訳ファイル |
@@ -173,24 +176,31 @@
 | `src/components/context/LocalizationContext/bridge.test.js` | — | 言語設定ブリッジ同期のテスト |
 | `src-backend/tauri/src/library.rs` | 748 | **Rust 側ライブラリ保存先管理**。本家 KonoAsset と Plus のデータ保存先判定（`initial_path`, `prepare_target`, `change_target`, `commit_target`, `is_private`, `backup_path`）による安全な共存・切替 |
 
-### 3-2. `KonoAsset-Plus/public/konoasset-plus.js` の内部セクション早見表（編集用）
+### 3-2. Plus の設定画面とプラグインの編集先
 
-5,739 行あるため、機能ブロックごとの目安行番号を控えています：
-
-| 行番号目安 | セクション・主な関数 |
+| `KonoAsset-Plus/plus/` 内のパス | 担当する処理 |
 |---|---|
-| `L1 - L315` | ブリッジ通信ラッパー（`_bridgeFetch`）、認証トークン取得、共通定数 |
-| `L316 - L512` | 言語正規化、設定永続化（`loadSettings` / `saveSettings`）、テーマ＆ブランドアイコン適用 |
-| `L513 - L1088` | サイドバー探索、拡張UI向け多言語辞書（`extensionText` / `kpPluginT`）、トースト表示 |
-| `L1089 - L1547` | プラグイン権限チェック、背景画像/GIF/動画レイヤー、カスタムフォント読込、プラグインテーマ CSS 生成 |
-| `L1548 - L1908` | プラグイン公開 API 生成（`createPluginAPI`）、並び順保存、プラグインフレームのマウント/アンマウント |
-| `L1909 - L2171` | 権限バッジ、**MCP 監査ログ描画（`renderMcpAuditLogs`）**、**MCP＆外部 REST API＆ネイティブポリシー更新（`refreshMcpAndPolicyPanel`）** |
-| `L2172 - L2593` | ネイティブプラグイン承認モーダル、ログ表示モーダル、アンインストール（データ保持選択）、同梱パックパネル、孤立ストレージ管理 |
-| `L2594 - L2790` | ショートカット一覧モーダル、Unity ホットキー状態更新、プラグイン出処（URL/署名分類）表示 |
-| `L2791 - L3541` | プラグイン詳細ビュー、サイドバーへのプラグイン項目・設定メニュー注入、プラグイン一覧リフレッシュ |
-| `L3542 - L3863` | チュートリアル、ブリッジ稼働状態更新（`refreshBridgeStatus`）、モーダルタブ切替 |
-| `L3864 - L4776` | **設定画面・拡張モーダルの HTML テンプレート群（`mountUI`）**：<br>・`L4361-` 拡張設定＆お引っ越しバックアップ＆Unity ホットキー<br>・`L4494-` カスタムテーマ設定<br>・`L4560-L4740` **プラグイン管理＋MCP＆外部 REST API 統合パネル（トークン/R-18/書込許可/CORS/OpenAPI/AIプロンプト/監査ログ/緊急全停止）**<br>・`L4744-` プラグイン詳細ビュー |
-| `L4777 - L5739` | 各種ボタン・トグルのイベント結線、移行インポート実行（`runMigrationImport`）、R-18 許可確認モーダル（`openMcpR18WarningModal`）、再接続処理（`reconnect`） |
+| `startup.js` | 設定の読み込み、画面の組み立て、イベント登録の順序 |
+| `i18n/` | 言語判定、翻訳辞書、言語切り替え |
+| `settings/` | 保存と検証、設定の入出力、移行、ショートカット、更新 |
+| `bridge/` | 接続先とポートの検証、IPC、iframe との同期、再接続 |
+| `theme/` | プリセット、テーマ適用、入力欄の制御 |
+| `plugins/` | プラグイン API と権限確認、読み込み、背景・フォント、一覧、詳細、導入 |
+| `mcp/` | MCP と REST API の状態、監査ログ、設定操作 |
+| `ui/` | 設定・プラグイン画面の静的 HTML、スタイル、サイドバー、チュートリアル |
+
+`scripts/bundle-plus.mjs` の `sources` が結合順を定めます。全ファイルは同じ即時実行関数（IIFE）のスコープを共有します。内部の宣言名は重複を避け、`window` に追加しません。起動処理は最後の `startup.js` にまとめます。
+
+`KonoAsset-Plus/` で `pnpm run bundle:plus` を実行し、編集元と `public/konoasset-plus.js` を一緒に更新します。`pnpm dev` と `pnpm build` でも自動で同期します。`pnpm run verify:plus` は個別・結合後の構文、ファイルの登録漏れ、公開ファイルとの一致を検査します。
+
+**テスト前に配布ファイルを更新します。** `src/lib/publicDistSync.test.ts` は `dist/` が存在すると `public/` の全ファイルと配布ファイルの SHA-256 を比較します。以前のビルドが残っていると、公開ファイルの変更後に不一致が発生します。CI と同じ順序で以下を実行してください。
+
+```sh
+pnpm run verify:plus
+pnpm build
+pnpm run verify:dist-sync
+pnpm test:run
+```
 
 ### 3-3. 本家 `KonoAsset` から変更したファイル（全件）
 
@@ -218,6 +228,9 @@
 #### Rust バックエンド `src-backend/`（主な変更ファイル）
 | ファイルパス | 変更内容の要点 |
 |---|---|
+| `src-backend/tauri/src/command/bridge/` | `proxy.rs` の許可表、`http.rs` の検証済み通信、操作別の専用コマンド |
+| `src-backend/tauri/src/local_bridge/` | 子プロセスと Job Object、ポート、承認、ダイアログ、ログ、ファイル操作 |
+| リポジトリ直下の `shared/bridge_security/` | 両 Rust プロジェクトが共有する DACL、パス検証、設定キー、秘密情報の判定、ポート定数 |
 | `src-backend/tauri/tauri.conf.json` / `Cargo.toml` / `Cargo.lock` | アプリ名（`KonoAsset+Plus`）・識別子（`dev.konoassets.plus`）・アイコン・依存設定 |
 | `src-backend/tauri/src/lib.rs` | `library.rs` 組み込み・初期化フロー調整 |
 | `src-backend/tauri/src/command/preference/{common.rs, reset.rs}` | 保存先切替・初期化時の Plus 保存領域保護 |
@@ -261,13 +274,13 @@
 
 ---
 
-## 5. API エンドポイント＆MCP ツール全一覧表（`server.py` / `mcp_server.py`）
+## 5. API エンドポイントと MCP ツールの旧実装対応表
 
 既定ベース URL: `http://127.0.0.1:18321`（テスト環境は `18322`）。  
-認証方式は大きく 3 種類です：
-- **認証不要**: ヘルスチェック・静的アセット・セッション発行（許可オリジンのみ）
-- **内部トークン (`X-KonoAsset-Token` 等)**: Plus 本体・ダッシュボード・拡張機能からの `/api/*` 呼び出し
-- **外部 Bearer (`Authorization: Bearer <token>`)**: 外部 AI / ツール向けの `/mcp` と `/api/v1/*`（標準 Safe トークン／ローカル LLM フルアクセストークンの 2 系統＋CORS 許可オリジン制御）
+以下の Python 行番号と認証欄は旧版の参考情報です。現行の認可条件は [Rust の経路表](KonoAsset-Ext/rust-bridge/src/http/routes.rs) で確認できます。
+- 公開 GET はヘルスチェックと指定された静的アセットに限られます。ダッシュボードには遷移元の制限もあります。
+- 内部 API は `X-KonoAsset-Token` を使用します。ダッシュボードのセッションは管理操作には使えません。
+- 外部 API の `/mcp` と `/api/v1/*` は Bearer 認証を使用し、`standard` と `local_full` を区別します。
 
 ### 5-1. 静的配信・ヘルス・セッション・基本設定
 
@@ -278,7 +291,9 @@
 | `GET` | `/locales/<lang>.json` | `L1086` | 不要 | 多言語翻訳辞書 JSON 配信 |
 | `GET` | `/plugin-frame` | `L1064` | 不要 | プラグイン用サンドボックス iframe HTML（nonce 付） |
 | `GET` | `/api/health` | `L1024` | 不要 | ブリッジ稼働状態・ライブラリパス・バージョン確認 |
-| `GET` | `/api/session` | `L1058` | 許可オリジン | 内部 API トークン・セッション・`libraryId` 取得 |
+| 全メソッド | `/api/session` | 廃止 | 常に拒否 | 旧トークン発行経路 |
+| `POST` | `/api/dashboard-session/issue` | Rust | ローカル管理権限 | 使い切りコードを発行 |
+| `POST` | `/api/dashboard-session/exchange` | Rust | ローカルかつ有効なコード | ダッシュボード専用セッションに交換 |
 | `GET` | `/api/config` | `L1357` | 内部 | プラグイン設定 (`config.json`) 取得 |
 | `POST` | `/api/config` | `L2951` | 内部 | プラグイン設定の更新 |
 | `GET` | `/api/stats` | `L1353` | 内部 | ライブラリ統計サマリー取得 |
