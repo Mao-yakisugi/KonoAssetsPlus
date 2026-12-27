@@ -2,6 +2,70 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
+fn percent_decode_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// F-04: ランタイム (`update_handler.rs`) と同じ基準で、最大 3 回の反復パーセントデコード・
+/// 末尾ドット除去・区切り正規化により本家 `konoasset.dev` / `siloneco/konoasset*` およびプレースホルダを遮断する。
+fn is_disallowed_endpoint_url(raw_url: &str, host: &str) -> bool {
+    let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
+    if normalized_host.is_empty()
+        || normalized_host == "konoasset.dev"
+        || normalized_host.ends_with(".konoasset.dev")
+    {
+        return true;
+    }
+    let mut current = raw_url.to_ascii_lowercase();
+    for depth in 0..=3 {
+        if current.contains("konoasset.dev")
+            || current.contains("siloneco/konoasset")
+            || contains_placeholder(&current)
+            || current
+                .split(['/', '\\', '?', '#', '&', '='])
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| pair[0] == "siloneco" && pair[1].starts_with("konoasset"))
+        {
+            return true;
+        }
+        if depth == 3 {
+            break;
+        }
+        let decoded = percent_decode_once(&current);
+        if decoded == current {
+            break;
+        }
+        current = decoded.to_ascii_lowercase();
+    }
+    false
+}
+
 fn contains_placeholder(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     [
@@ -64,7 +128,7 @@ pub(super) fn validate(root: &Value, enforced: bool) -> Result<(), &'static str>
     if !enabled {
         if enforced {
             return Err(
-                "bundle.createUpdaterArtifacts must be true when KAP_ENFORCE_UPDATER_CONFIG is enabled",
+                "bundle.createUpdaterArtifacts must be true for enforced/release builds unless KAP_ALLOW_MANUAL_UPDATER=1 is set",
             );
         }
         // trim 前の値を比較する。欠落・空白・片方だけの設定は手動更新として扱わない。
@@ -99,9 +163,7 @@ pub(super) fn validate(root: &Value, enforced: bool) -> Result<(), &'static str>
                 .split(['?', '#'])
                 .next()
                 .is_some_and(|p| p.ends_with(".json"))
-            || url.contains("konoasset.dev")
-            || url.contains("siloneco/konoasset")
-            || contains_placeholder(&url)
+            || is_disallowed_endpoint_url(&url, host)
         {
             return Err("invalid updater manifest endpoint");
         }
@@ -154,10 +216,18 @@ mod tests {
         for endpoint in [
             "http://updates.invalid/latest.json",
             "https://konoasset.dev/latest.json",
+            "https://releases.konoasset.dev./latest.json",
+            "https://github.com/siloneco/KonoAsset/releases/latest/download/latest.json",
+            "https://github.com/siloneco/konoasset-plus/releases/latest/download/latest.json",
+            "https://github.com/siloneco%2fKonoAsset/releases/latest/download/latest.json",
+            "https://github.com/siloneco%252fKonoAsset/releases/latest/download/latest.json",
+            "https://github.com/siloneco//KonoAsset/releases/latest/download/latest.json",
+            "https://updates.invalid/latest.json?next=konoasset%252edev",
             "https://placeholder.invalid/latest.json",
+            "https://updates.invalid/your%255Frepo/latest.json",
         ] {
             cfg["plugins"]["updater"]["endpoints"] = json!([endpoint]);
-            assert!(validate(&cfg, false).is_err());
+            assert!(validate(&cfg, false).is_err(), "must reject {endpoint}");
         }
         cfg["plugins"]["updater"]["endpoints"] = json!(["https://updates.invalid/latest.json"]);
         assert!(validate(&cfg, true).is_ok());

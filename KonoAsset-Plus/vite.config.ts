@@ -16,6 +16,7 @@ export default defineConfig(async () => ({
         codeSplitting: {
           // 複数のグループが使う React とグラフの計算処理を先に分離する。
           groups: [
+            { name: 'plus', test: /virtual:konoasset-plus$/ },
             {
               name: 'react',
               test: /\/node_modules\/(?:react|react-dom|scheduler|use-sync-external-store)\//,

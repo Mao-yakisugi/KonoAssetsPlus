@@ -43,23 +43,33 @@ fn is_disallowed_endpoint(url: &Url) -> bool {
         return true;
     }
 
-    let decoded_full = percent_decode_str(url.as_str())
-        .decode_utf8_lossy()
-        .to_ascii_lowercase();
-    if PLACEHOLDER_TOKENS
-        .iter()
-        .any(|token| decoded_full.contains(token))
-    {
-        return true;
+    // 生の URL と各デコード段階を確認し、入力に比例しない反復を避ける。
+    // LOW-03: verify-updater-config.mjs / updater_config.rs と一貫して本家オーナー配下の
+    // `siloneco/konoasset*` 参照をすべて拒否する。
+    let mut current = url.as_str().to_ascii_lowercase();
+    for depth in 0..=3 {
+        if current.contains("konoasset.dev")
+            || current.contains("siloneco/konoasset")
+            || PLACEHOLDER_TOKENS.iter().any(|token| current.contains(token))
+            || current
+                .split(['/', '\\', '?', '#', '&', '='])
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| pair[0] == "siloneco" && pair[1].starts_with("konoasset"))
+        {
+            return true;
+        }
+        if depth == 3 {
+            break;
+        }
+        let decoded = percent_decode_str(&current).decode_utf8_lossy();
+        if decoded == current {
+            break;
+        }
+        current = decoded.to_ascii_lowercase();
     }
-
-    let decoded_path = percent_decode_str(url.path())
-        .decode_utf8_lossy()
-        .to_ascii_lowercase();
-    let segments: Vec<&str> = decoded_path.split('/').filter(|s| !s.is_empty()).collect();
-    segments
-        .windows(2)
-        .any(|pair| pair[0] == "siloneco" && pair[1] == "konoasset")
+    false
 }
 
 // プラグイン登録前に、Updater と同じ設定型と公開鍵形式で検査する。
@@ -410,26 +420,16 @@ impl UpdateHandler {
         }
     }
 
-    pub fn install_update(&self) -> Result<(), String> {
-        if self.update_handler.is_none() {
-            return Err("No update available".to_string());
-        }
-        if self.downloaded_update_data.is_none() {
-            return Err("No update downloaded".to_string());
-        }
-
-        let Some(update) = self.update_handler.as_ref() else {
-            return Err("No update available".to_string());
-        };
-        let Some(data) = self.downloaded_update_data.as_ref() else {
+    pub fn take_for_install(&mut self) -> Result<(Update, Vec<u8>, InFlightGuard), String> {
+        // 確認中の更新との入れ替わりを防ぎ、復旧が終わるまで次の確認を開始させない。
+        let guard = InFlightGuard::try_acquire(&self.check_in_flight)
+            .ok_or("Update operation already in progress")?;
+        let update = self.update_handler.take().ok_or("No update available")?;
+        let Some(data) = self.downloaded_update_data.take() else {
+            self.update_handler = Some(update);
             return Err("No update downloaded".to_string());
         };
-
-        update
-            .install(data)
-            .map_err(|e| format!("Failed to install update: {:?}", e))?;
-
-        Ok(())
+        Ok((update, data, guard))
     }
 
     pub fn update_available(&self) -> bool {
@@ -525,6 +525,7 @@ mod tests {
         let disallowed = [
             make_https("github.com", "siloneco/KonoAsset/releases/latest/download/latest.json"),
             make_https("github.com", "SILONECO/konoasset/releases/latest/download/latest.json"),
+            make_https("github.com", "siloneco/konoasset-plus/releases/latest/download/latest.json"),
             make_https("api.github.com", "repos/siloneco/KonoAsset/releases/latest"),
             make_https("github.com", "siloneco%2fKonoAsset/releases/latest/download/latest.json"),
             make_https("github.com", "/siloneco//KonoAsset/releases/latest/download/latest.json"),
@@ -543,11 +544,28 @@ mod tests {
     }
 
     #[test]
+    fn rejects_repeatedly_encoded_endpoints() {
+        for path in [
+            "siloneco%252fKonoAsset/latest.json",
+            "SILONECO%25252fKono%2541sset/latest.json",
+            "latest.json?next=konoasset%252edev",
+            "your%255Frepo/latest.json",
+            "%252572eplace_with_owner/latest.json",
+        ] {
+            let url = Url::parse(&make_https("updates.example.org", path)).unwrap();
+            assert!(is_disallowed_endpoint(&url), "{path}");
+        }
+    }
+
+    #[test]
     fn accepts_valid_konoasset_plus_endpoints() {
         let allowed = [
             make_https("updates.example.org", "releases/latest/download/latest.json"),
             make_https("updates.example.org", "releases/latest/download/{channel}.json"),
-            make_https("github.com", "siloneco/konoasset-plus/releases/latest/download/latest.json"),
+            make_https(
+                "github.com",
+                "Mao-yakisugi/KonoAssetsPlus/releases/download/updater-manifests/{channel}.json",
+            ),
         ];
         for url in allowed {
             let config = json!({
@@ -556,7 +574,8 @@ mod tests {
             });
             let endpoints = configured_endpoints(Some(&config));
             assert!(endpoints.is_some(), "should accept valid endpoint: {url}");
-            assert!(resolve_endpoints(endpoints, UpdateChannel::Stable).is_some());
+            assert!(resolve_endpoints(endpoints.clone(), UpdateChannel::Stable).is_some());
+            assert!(resolve_endpoints(endpoints, UpdateChannel::PreRelease).is_some());
         }
     }
 
@@ -570,7 +589,19 @@ mod tests {
         assert_eq!(endpoints.len(), 1);
         assert_eq!(
             endpoints[0].as_str(),
-            "https://github.com/Mao-yakisugi/KonoAssetsPlus/releases/latest/download/latest.json"
+            "https://github.com/Mao-yakisugi/KonoAssetsPlus/releases/download/updater-manifests/%7Bchannel%7D.json"
+        );
+        let stable = resolve_endpoints(Some(endpoints.clone()), UpdateChannel::Stable)
+            .expect("Stable チャンネル URL を解決できること");
+        assert_eq!(
+            stable[0].as_str(),
+            "https://github.com/Mao-yakisugi/KonoAssetsPlus/releases/download/updater-manifests/stable.json"
+        );
+        let prerelease = resolve_endpoints(Some(endpoints), UpdateChannel::PreRelease)
+            .expect("PreRelease チャンネル URL を解決できること");
+        assert_eq!(
+            prerelease[0].as_str(),
+            "https://github.com/Mao-yakisugi/KonoAssetsPlus/releases/download/updater-manifests/pre-release.json"
         );
     }
 

@@ -46,7 +46,7 @@ pub(crate) fn allowed_in(dirs: &[PathBuf], path: &Path) -> bool {
     dirs.iter().any(|dir| check_path(dir, path).is_ok())
 }
 
-pub(crate) fn allowed(ctx: &Context, path: &Path) -> bool {
+fn allowed(ctx: &Context, path: &Path) -> bool {
     allowed_in(&allowed_dirs(ctx), path)
 }
 

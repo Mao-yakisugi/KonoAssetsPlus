@@ -3,13 +3,12 @@
  * 多言語対応・XSS安全な textContent 代入
  */
 (() => {
-  const API_BASE = "http://127.0.0.1:18321";
   const i18n = window.KapI18n;
   const t = (k, v) => (i18n ? i18n.t(k, v) : k);
 
   let displayedLibraryId;
-  async function bridgeFetch(url, options = {}) {
-    const reply = await chrome.runtime.sendMessage({type: "kap-request", path: new URL(url).pathname, body: options.body, libraryId: displayedLibraryId});
+  async function bridgeFetch(path, options = {}) {
+    const reply = await chrome.runtime.sendMessage({type: "kap-request", path, body: options.body, libraryId: displayedLibraryId});
     if (!reply?.status) throw new Error("Bridge unavailable");
     return new Response(reply.text, {status: reply.status});
   }
@@ -18,7 +17,7 @@
     if (!i18n) return;
     let lang = "";
     try {
-      const res = await bridgeFetch(`${API_BASE}/api/config`);
+      const res = await bridgeFetch("/api/config");
       if (res.ok) {
         const cfg = await res.json();
         displayedLibraryId ??= cfg.libraryId;
@@ -121,7 +120,7 @@
       msg.textContent = t("content.vtyle.registering");
       try {
         const current = extractVtyleProduct() || item;
-        const res = await bridgeFetch(`${API_BASE}/api/vtyle/register`, {
+        const res = await bridgeFetch("/api/vtyle/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ items: [current], assetType: "AvatarWearable" }),

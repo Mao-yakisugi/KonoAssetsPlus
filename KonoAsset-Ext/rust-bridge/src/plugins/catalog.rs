@@ -1,7 +1,31 @@
 use super::*;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex, Weak},
+};
+
 const STATE: &str = "plugins_state.json";
 
-pub(super) fn state(dir: &Path) -> Result<Value> {
+type PluginStateLocks = HashMap<PathBuf, Weak<Mutex<()>>>;
+static STATE_LOCKS: LazyLock<Mutex<PluginStateLocks>> = LazyLock::new(Mutex::default);
+
+/// `plugins_dir` 単位の排他ロックを返す。
+/// ロック順序規約: `state_lock(dir)` -> `app.lock()` -> `native.state`。
+pub(super) fn state_lock(dir: &Path) -> Result<Arc<Mutex<()>>> {
+    check_path(dir, dir)?;
+    fs::create_dir_all(dir)?;
+    let key = crate::resolve(dir)?;
+    let mut locks = STATE_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    Ok(lock)
+}
+
+pub(super) fn state_locked(dir: &Path) -> Result<Value> {
     check_path(dir, &dir.join(STATE))?;
     fs::create_dir_all(dir)?;
     let mut data = match fs::read(dir.join(STATE)) {
@@ -27,8 +51,27 @@ pub(super) fn state(dir: &Path) -> Result<Value> {
     Ok(data)
 }
 
-pub(super) fn save(dir: &Path, data: &Value) -> Result<()> {
+pub(super) fn save_locked(dir: &Path, data: &Value) -> Result<()> {
     crate::config::save(&dir.join(STATE), data)
+}
+
+#[cfg(test)]
+pub(super) fn state(dir: &Path) -> Result<Value> {
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    state_locked(dir)
+}
+
+#[cfg(test)]
+pub(super) fn save(dir: &Path, data: &Value) -> Result<()> {
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    save_locked(dir, data)
+}
+
+#[cfg(test)]
+pub(super) fn approve(dir: &Path, pid: &str, body: &Value, allow: bool) -> Result<Value> {
+    approve_with_policy(dir, pid, body, allow, || Ok(()))
 }
 
 pub(super) fn entry<'a>(data: &'a mut Value, pid: &str) -> &'a mut Value {
@@ -109,8 +152,10 @@ pub(super) fn info(storage: &Value) -> Value {
 }
 
 pub(super) fn storage(dir: &Path, pid: &str, body: Option<&Value>) -> Result<Value> {
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     require(dir, pid, "storage")?;
-    let mut data = state(dir)?;
+    let mut data = state_locked(dir)?;
     let storage = &mut entry(&mut data, pid)["storage"];
     let Some(body) = body else {
         return Ok(json!({"id":pid,"storage":storage}));
@@ -132,7 +177,9 @@ pub(super) fn storage(dir: &Path, pid: &str, body: Option<&Value>) -> Result<Val
         len <= 256 * 1024,
         "Plugin storage exceeds limit (262144 bytes)"
     );
-    save(dir, &data)?;
+    #[cfg(test)]
+    crate::library_io::pause_for_test("plugins_storage_before_save");
+    save_locked(dir, &data)?;
     Ok(json!({"ok":true,"id":pid,"key":key,"sizeBytes":len}))
 }
 
@@ -156,6 +203,8 @@ fn orphans(data: &Value, installed: &HashSet<String>) -> Vec<Value> {
 }
 
 pub(super) fn orphaned(dir: &Path) -> Result<Value> {
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let installed = dirs(dir)?
         .into_iter()
         .map(|p| {
@@ -164,12 +213,14 @@ pub(super) fn orphaned(dir: &Path) -> Result<Value> {
                 .unwrap_or_else(|_| filename(&p).to_owned())
         })
         .collect();
-    let items = orphans(&state(dir)?, &installed);
+    let items = orphans(&state_locked(dir)?, &installed);
     Ok(json!({"count":items.len(),"items":items}))
 }
 
 pub(super) fn purge(dir: &Path, pid: &str) -> Result<Value> {
-    let mut data = state(dir)?;
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut data = state_locked(dir)?;
     if data[pid].is_null() {
         return Err(missing(format!("Saved data not found for plugin: {pid}")));
     }
@@ -186,14 +237,16 @@ pub(super) fn purge(dir: &Path, pid: &str) -> Result<Value> {
         }
         Err(e) => return Err(e),
     };
-    save(dir, &data)?;
+    save_locked(dir, &data)?;
     media::delete(dir, pid, None)?;
     Ok(json!({"ok":true,"id":pid,"purged":true,"pluginInstalled":installed}))
 }
 
 pub(super) fn uninstall(dir: &Path, pid: &str, delete: bool) -> Result<Value> {
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let path = find(dir, pid)?;
-    let mut data = state(dir)?;
+    let mut data = state_locked(dir)?;
     let summary = info(&data[pid]["storage"]);
     let keep = !delete && summary["hasData"] == true;
     fs::remove_dir_all(path)?;
@@ -205,7 +258,7 @@ pub(super) fn uninstall(dir: &Path, pid: &str, delete: bool) -> Result<Value> {
     } else if let Some(obj) = data.as_object_mut() {
         obj.remove(pid);
     }
-    save(dir, &data)?;
+    save_locked(dir, &data)?;
     if delete {
         media::delete(dir, pid, None)?;
     }
@@ -264,7 +317,9 @@ fn invalidate(item: &mut Value) {
 }
 
 pub(crate) fn list(dir: &Path, allow: bool, bundled: Option<&Path>) -> Result<Value> {
-    let mut data = state(dir)?;
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut data = state_locked(dir)?;
     let mut dirty = false;
     let hashes = install::official(bundled);
     let mut seen = HashSet::new();
@@ -312,7 +367,7 @@ pub(crate) fn list(dir: &Path, allow: bool, bundled: Option<&Path>) -> Result<Va
         }
     }
     if dirty {
-        save(dir, &data)?;
+        save_locked(dir, &data)?;
     }
     Ok(
         json!({"pluginsDir":dir,"allowNativePlugins":allow,"plugins":plugins,
@@ -321,7 +376,7 @@ pub(crate) fn list(dir: &Path, allow: bool, bundled: Option<&Path>) -> Result<Va
     )
 }
 
-pub(crate) fn verified(dir: &Path, pid: &str, allow: bool) -> Result<Value> {
+fn verified_locked(dir: &Path, pid: &str, allow: bool) -> Result<Value> {
     ensure!(allow, "Native plugins are disabled by policy");
     let path = find(dir, pid)?;
     let (m, _) = parse(&path)?;
@@ -330,11 +385,11 @@ pub(crate) fn verified(dir: &Path, pid: &str, allow: bool) -> Result<Value> {
         "Plugin '{pid}' is not a native plugin"
     );
     let digest = hash(&path)?;
-    let mut data = state(dir)?;
+    let mut data = state_locked(dir)?;
     let (status, _) = trust(&m, &digest, &data[pid], allow);
     if status == "tampered" {
         invalidate(&mut data[pid]);
-        save(dir, &data)?;
+        save_locked(dir, &data)?;
         bail!("Native plugin files changed since approval; re-approval required");
     }
     ensure!(
@@ -347,11 +402,25 @@ pub(crate) fn verified(dir: &Path, pid: &str, allow: bool) -> Result<Value> {
     )
 }
 
-pub(super) fn approve(dir: &Path, pid: &str, body: &Value, allow: bool) -> Result<Value> {
+pub(crate) fn verified(dir: &Path, pid: &str, allow: bool) -> Result<Value> {
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    verified_locked(dir, pid, allow)
+}
+
+pub(super) fn approve_with_policy(
+    dir: &Path,
+    pid: &str,
+    body: &Value,
+    allow: bool,
+    check_commit: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
     ensure!(
         allow,
         "Native plugins are disabled by policy. Enable the master switch first."
     );
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let p = find(dir, pid)?;
     let (m, warnings) = parse(&p)?;
     ensure!(
@@ -375,34 +444,42 @@ pub(super) fn approve(dir: &Path, pid: &str, body: &Value, allow: bool) -> Resul
             "Plugin permissions changed during approval; please review again"
         );
     }
-    let mut data = state(dir)?;
+    #[cfg(test)]
+    crate::library_io::pause_for_test("plugins_approve_before_commit");
+    check_commit()?;
+    let mut data = state_locked(dir)?;
     let trust = json!({"runtime":"native","approved":true,"approvedHash":digest,"approvedPermissions":m["permissions"],
         "approvedCommand":m["backend"]["commandPreview"],"approvedAt":crate::now()});
     entry(&mut data, pid)["trust"] = trust.clone();
-    save(dir, &data)?;
+    save_locked(dir, &data)?;
     Ok(json!({"ok":true,"id":pid,"trustStatus":"approved","trust":trust,"warnings":warnings}))
 }
 
 pub(super) fn revoke(dir: &Path, pid: &str) -> Result<Value> {
-    let mut data = state(dir)?;
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut data = state_locked(dir)?;
     let item = entry(&mut data, pid);
     item["enabled"] = json!(false);
     item["trust"]["approved"] = json!(false);
-    save(dir, &data)?;
+    save_locked(dir, &data)?;
     Ok(json!({"ok":true,"id":pid,"enabled":false,"approved":false}))
 }
 
 pub(super) fn enable(dir: &Path, pid: &str, on: bool, allow: bool) -> Result<Value> {
-    enable_checked(dir, pid, on, allow, None)
+    enable_checked_with_policy(dir, pid, on, allow, None, |_| Ok(()))
 }
 
-pub(super) fn enable_checked(
+pub(super) fn enable_checked_with_policy(
     dir: &Path,
     pid: &str,
     on: bool,
     allow: bool,
     expected: Option<(&str, Option<&str>)>,
+    check_commit: impl FnOnce(bool) -> Result<()>,
 ) -> Result<Value> {
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let path = find(dir, pid)?;
     let (m, warnings) = parse(&path)?;
     if let Some((runtime, digest)) = expected
@@ -414,11 +491,17 @@ pub(super) fn enable_checked(
         )
         .into());
     }
-    if on && m["runtime"] == "native" {
-        verified(dir, pid, allow)?;
+    let is_native = m["runtime"] == "native";
+    #[cfg(test)]
+    crate::library_io::pause_for_test("plugins_toggle_before_commit");
+    if on {
+        check_commit(is_native)?;
     }
-    let mut data = state(dir)?;
+    if on && is_native {
+        verified_locked(dir, pid, allow)?;
+    }
+    let mut data = state_locked(dir)?;
     entry(&mut data, pid)["enabled"] = json!(on);
-    save(dir, &data)?;
+    save_locked(dir, &data)?;
     Ok(json!({"ok":true,"id":pid,"runtime":m["runtime"],"enabled":on,"warnings":warnings}))
 }

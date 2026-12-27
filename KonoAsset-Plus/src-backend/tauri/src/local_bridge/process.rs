@@ -11,6 +11,15 @@ use super::{
     logs::{BRIDGE_LOG_FILE, spawn_bridge_log_forwarder},
     ports::{is_tcp_open, pick_safe_launch_port, probe_konoasset_health},
 };
+#[cfg(any(test, not(debug_assertions)))]
+use sha2::{Digest, Sha256};
+#[cfg(any(test, not(debug_assertions)))]
+use std::{
+    fs::{File, OpenOptions},
+    io::Read,
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
 use std::{
     os::windows::process::CommandExt,
     path::PathBuf,
@@ -24,7 +33,79 @@ use std::{
 
 const APPROVAL_SECRET_ENV_LEGACY: &str = "KAP_APPROVAL_SECRET";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(any(test, not(debug_assertions)))]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(any(test, not(debug_assertions)))]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+#[cfg(any(test, not(debug_assertions)))]
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+#[cfg(any(test, not(debug_assertions)))]
+pub(super) const BUNDLED_BRIDGE_SHA256: &str = env!("KAP_BUNDLED_BRIDGE_SHA256");
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// M-01: 実行対象の `KonoAsset-Bridge.exe` がリパースポイントでない通常ファイルであることを検証しつつ
+/// SHA-256 ダイジェストを算出し、書き込み共有を禁止したハンドルを返して起動直前の TOCTOU を抑止する。
+#[cfg(any(test, not(debug_assertions)))]
+pub(super) fn sha256_regular_file_locked(path: &Path) -> Result<(String, File), String> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|e| format!("Failed to open bridge binary for SHA-256 verification: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to read bridge binary metadata: {e}"))?;
+    if !meta.is_file() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(
+            "Refusing to launch bridge binary: target is not a regular file or is a reparse point"
+                .into(),
+        );
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read bridge binary for SHA-256 verification: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok((hex, file))
+}
+
+/// M-01: 実ファイルの SHA-256 ダイジェストが期待値と完全一致するかフェイルクローズで検証する。
+#[cfg(any(test, not(debug_assertions)))]
+pub(super) fn verify_bridge_binary_integrity(
+    exe_path: &Path,
+    expected_hex: &str,
+) -> Result<File, String> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(
+            "Bundled bridge SHA-256 digest is missing or malformed; refusing to launch".into(),
+        );
+    }
+    let (actual, locked_file) = sha256_regular_file_locked(exe_path)?;
+    let mut diff = 0u8;
+    for (a, b) in actual.as_bytes().iter().zip(expected.as_bytes().iter()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        return Err(format!(
+            "Bridge binary SHA-256 mismatch (expected {expected}, actual {actual}); refusing to launch"
+        ));
+    }
+    Ok(locked_file)
+}
 pub(super) static STARTING: AtomicBool = AtomicBool::new(false);
 pub(super) static LAST_EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 static MANAGED_BRIDGE: Mutex<Option<ManagedBridge>> = Mutex::new(None);
@@ -148,7 +229,7 @@ pub fn run(resources: Option<PathBuf>, local_data: Option<PathBuf>) {
     if verified_managed_port().is_some() {
         return;
     }
-    let Some(config) = config_path(&dir, local_data) else {
+    let Some(config) = config_path(&dir, local_data.clone()) else {
         log::warn!("Refusing to start bridge with unsafe configuration path");
         return;
     };
@@ -167,6 +248,19 @@ pub fn run(resources: Option<PathBuf>, local_data: Option<PathBuf>) {
             "Preferred bridge port {preferred_port} is occupied by an unverified listener; falling back to port {active_port}"
         );
     }
+    // M-01: リリースビルドでは子プロセス起動・KAP_APPROVAL_SECRET 送信直前に実バイナリの SHA-256 を検証する。
+    #[cfg(not(debug_assertions))]
+    let verified_binary_lock =
+        match verify_bridge_binary_integrity(&exe_path, BUNDLED_BRIDGE_SHA256) {
+            Ok(file) => file,
+            Err(err) => {
+                log::error!(
+                    "Bridge integrity check failed for {:?}: {err}",
+                    exe_path
+                );
+                return;
+            }
+        };
     let approval_secret = generate_approval_secret();
     let mut command = Command::new(&exe_path);
     command.env_remove("KAP_DEV_SERVER");
@@ -185,6 +279,8 @@ pub fn run(resources: Option<PathBuf>, local_data: Option<PathBuf>) {
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+    #[cfg(not(debug_assertions))]
+    drop(verified_binary_lock);
     let mut child = match child {
         Ok(child) => child,
         Err(err) => {
@@ -233,7 +329,7 @@ pub fn run(resources: Option<PathBuf>, local_data: Option<PathBuf>) {
     if wait_until_running(active_port, Duration::from_secs(3))
         && verified_managed_port() == Some(active_port)
     {
-        write_extension_port_file(&dir, active_port);
+        write_extension_port_file(&dir, local_data.as_deref(), active_port);
     }
     drop(_guard);
     loop {

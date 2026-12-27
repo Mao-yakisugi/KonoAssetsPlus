@@ -234,7 +234,10 @@ fn make_policy(required: bool) -> Policy {
 
 fn session(policy: &Policy) -> String {
     let code = policy.issue_dashboard_code().unwrap();
-    policy.exchange_dashboard_code(&code).unwrap().unwrap()
+    match policy.exchange_dashboard_code(&code).unwrap() {
+        super::super::sessions::ExchangeResult::Issued(token) => token,
+        other => panic!("expected issued session token, got {other:?}"),
+    }
 }
 
 #[test]

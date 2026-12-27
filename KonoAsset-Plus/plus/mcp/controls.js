@@ -18,7 +18,7 @@
     const REDACTED_TOKEN_PLACEHOLDER = "<REVEAL_OR_ROTATE_TOKEN>";
     async function revealMcpToken(kind) {
       const normalizedKind = kind === "local_full" ? "local_full" : "read_only";
-      const ipc = window.__KAP_BRIDGE_IPC__;
+      const ipc = getBridgeIpc();
       if (!ipc || typeof ipc.revealMcpToken !== "function") {
         throw new Error("Dedicated MCP token reveal IPC unavailable");
       }
@@ -183,7 +183,7 @@
     });
     document.getElementById("kp-mcp-kill-switch")?.addEventListener("click", async () => {
       try {
-        const ipc = window.__KAP_BRIDGE_IPC__;
+        const ipc = getBridgeIpc();
         if (!ipc || typeof ipc.triggerMcpKillSwitch !== "function") {
           throw new Error("Dedicated MCP kill-switch IPC unavailable");
         }

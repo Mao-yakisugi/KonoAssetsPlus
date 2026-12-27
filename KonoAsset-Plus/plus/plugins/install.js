@@ -223,7 +223,12 @@
       if (!file) return;
       try {
         const zipBase64 = arrayBufferToBase64(await file.arrayBuffer());
-        const send = (overwrite) => requireBridgeIpc("installPluginPackage").installPluginPackage("zip", { zipBase64, overwrite });
+        const send = (overwrite) =>
+          requireBridgeIpc("installPluginPackage").installPluginPackage("zip", {
+            zipBase64,
+            fileName: file.name,
+            overwrite,
+          });
         let res = await send(false);
         let d = await res.json();
         if (res.status === 409 && d.conflict) {

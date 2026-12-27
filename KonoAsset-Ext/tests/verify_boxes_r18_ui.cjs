@@ -1,4 +1,4 @@
-require("./ui-bridge.js")(__filename, async ({ chromium, port, connect }) => {
+require("./ui-bridge.js")(__filename, async ({ chromium, port, read, connect }) => {
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
@@ -6,7 +6,6 @@ const assert = require("node:assert/strict");
 const bridge = "http://127.0.0.1:" + port;
 const origin = "http://tauri.localhost";
 const shotDir = process.env.SHOT_DIR || "";
-const read = (p) => fs.readFileSync(p, "utf8");
 const csp = JSON.parse(read("src-backend/tauri/tauri.conf.json")).app.security.csp.replaceAll("18321", port);
 
 async function saveShot(page, name) {
@@ -187,6 +186,7 @@ async function saveShot(page, name) {
             };
           }
           if (cmd === "check_for_update" || cmd === "do_not_notify_update") return false;
+          if (cmd === "get_avatar_wearable_supported_avatars") return [];
           if (cmd.startsWith("get_all_") || cmd.endsWith("_categories") || cmd === "get_creator_names") return [];
           if (cmd.startsWith("plugin:event|")) return 1;
           return null;

@@ -265,19 +265,6 @@ fn load_booth_items_by_id(ctx: &Context, captured: &[Value]) -> Result<HashMap<i
     Ok(by_id)
 }
 
-pub(super) fn booth(
-    ctx: &Context,
-    opts: &Value,
-    ids: &[i64],
-    captured: &[Value],
-    allow_if_running: bool,
-) -> Result<Value> {
-    ctx.check_import_with(allow_if_running)?;
-    let by_id = load_booth_items_by_id(ctx, captured)?;
-    let items = ids.iter().filter_map(|id| by_id.get(id));
-    register_with_thumbs(ctx, opts, items, None, false, allow_if_running)
-}
-
 pub(crate) fn booth_unlocked(app: &crate::App, body: &Value) -> Result<Value> {
     let target_ids = ids(body)?;
     let allow_if_running = {

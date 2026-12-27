@@ -11,9 +11,11 @@ const repoRoot = path.resolve(scriptDir, '../..')
 const extRoot = path.join(repoRoot, 'KonoAsset-Ext')
 const bridgeRoot = path.join(extRoot, 'rust-bridge')
 const sharedRoot = path.join(repoRoot, 'shared', 'bridge_security')
-// config.rs と http/policy.rs が #[path] で参照するファイルは個別の欠落も検出する。
+// config.rs・manifest.rs・http/policy.rs が #[path] で参照するファイルは個別の欠落も検出する。
 const requiredSharedSources = [
   'config_keys.rs',
+  'origin.rs',
+  'plugin_id.rs',
   'ports.rs',
   'safe_path.rs',
   'secrets.rs',
@@ -92,6 +94,11 @@ export function checkBridgeFreshness() {
       const mtime = fs.statSync(p).mtimeMs
       if (mtime > latestSourceMtime) latestSourceMtime = mtime
     }
+  }
+  const embeddedGuide = path.join(repoRoot, 'docs', 'extension-setup-guide.html')
+  if (fs.existsSync(embeddedGuide)) {
+    const mtime = fs.statSync(embeddedGuide).mtimeMs
+    if (mtime > latestSourceMtime) latestSourceMtime = mtime
   }
 
   const builtMtime = fs.statSync(builtExe).mtimeMs

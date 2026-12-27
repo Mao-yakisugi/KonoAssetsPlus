@@ -69,9 +69,11 @@ pub(crate) fn route(
             json!({"deletedOutfitId":id})
         }
         (p, _) if p == "/api/backups" || p.starts_with("/api/backups/") => {
-            let lock = library_lock(&ctx.library_root)?;
+            let io = crate::library_io::LibraryIo::capture(&ctx);
+            drop(ctx);
+            let lock = library_lock(&io.view().library_root)?;
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            return backups::route(&ctx, p, body);
+            return backups::route(io.view(), p, body);
         }
         _ => return Ok(None),
     };

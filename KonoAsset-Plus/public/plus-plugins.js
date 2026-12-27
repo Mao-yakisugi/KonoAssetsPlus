@@ -50,11 +50,12 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
     return `http://127.0.0.1:${port}`;
   }
   const verifiedBridgeOrigin = verifyPluginBridgeOrigin(bridge);
-  const {port1:port, port2} = new MessageChannel();
+  let port = null;
   let disposed = false;
   let hasPanel = false;
   let frameReady = false;
   let handshakeVerified = false;
+  let removeHelloListener = null;
   function computeHostTheme() {
     const rootStyle = getComputedStyle(document.documentElement);
     const isColor = (v) => /^(#|rgb|hsl|oklch|oklab)/i.test(v);
@@ -124,11 +125,12 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
   ]);
   const withLang = plugin.permissions.includes("i18n");
   const off = withLang && api.i18n.onLangChange(lang => {
-    if (!disposed && handshakeVerified) port.postMessage({ op: "language", lang });
+    if (!disposed && handshakeVerified && port) port.postMessage({ op: "language", lang });
   });
   function remove() {
+    if (removeHelloListener) { removeHelloListener(); removeHelloListener = null; }
     if (themeObserver) { themeObserver.disconnect(); themeObserver = null; }
-    port.close();
+    if (port) { try { port.close(); } catch {} port = null; }
     if (dialog) dialog.remove();
     else frame.remove();
   }
@@ -136,10 +138,15 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
     if (disposed) return;
     disposed = true;
     handshakeVerified = false;
+    if (removeHelloListener) { removeHelloListener(); removeHelloListener = null; }
     if (off) off();
     if (dialog && dialog.open) dialog.close();
-    try { port.postMessage({ op: "dispose" }); } catch {}
-    setTimeout(remove, 100);
+    if (port) {
+      try { port.postMessage({ op: "dispose" }); } catch {}
+      setTimeout(remove, 100);
+    } else {
+      remove();
+    }
   }
   return {
     frame,
@@ -180,68 +187,107 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
           rejectOnce(err instanceof Error ? err : new Error(String(err)));
           return;
         }
-        port.onmessage = async ({ data }) => {
-          if (disposed) {
-            if (data?.op === "disposed") remove();
-            return;
-          }
-          const { op, args, seq } = data || {};
-          if (op === "ready") {
-            clearTimeout(timer);
-            if (typeof data?.handshakeToken !== "string" || data.handshakeToken !== handshakeToken) {
-              disposeFrame();
-              rejectOnce(new Error("Plugin handshake token mismatch"));
+        const parentOrigin =
+          typeof window !== "undefined" &&
+          window.location &&
+          typeof window.location.origin === "string" &&
+          window.location.origin !== "null"
+            ? window.location.origin
+            : "";
+        const hashPayload = parentOrigin
+          ? `${encodeURIComponent(handshakeToken)}&${encodeURIComponent(parentOrigin)}`
+          : encodeURIComponent(handshakeToken);
+        const frameUrl = typeof window !== "undefined" && typeof window.__KAP_BUILD_BRIDGE_URL__ === "function"
+          ? window.__KAP_BUILD_BRIDGE_URL__(`/plugin-frame#${hashPayload}`, verifiedBridgeOrigin)
+          : `${verifiedBridgeOrigin}/plugin-frame#${hashPayload}`;
+
+        let initSent = false;
+        const attachPort = (channelPort) => {
+          port = channelPort;
+          port.onmessage = async ({ data }) => {
+            if (disposed) {
+              if (data?.op === "disposed") remove();
               return;
             }
-            handshakeVerified = true;
-            resolveOnce();
-            return;
-          }
-          if (op === "error") {
-            clearTimeout(timer);
-            if (!handshakeVerified) disposeFrame();
-            rejectOnce(new Error(data?.message || "Plugin error"));
-            return;
-          }
-          if (!handshakeVerified) {
-            if (seq !== undefined) {
-              try { port.postMessage({ seq, error: "Error: Handshake not verified" }); } catch {}
+            const { op, args, seq } = data || {};
+            if (op === "ready") {
+              clearTimeout(timer);
+              if (typeof data?.handshakeToken !== "string" || data.handshakeToken !== handshakeToken) {
+                disposeFrame();
+                rejectOnce(new Error("Plugin handshake token mismatch"));
+                return;
+              }
+              handshakeVerified = true;
+              resolveOnce();
+              return;
             }
+            if (op === "error") {
+              clearTimeout(timer);
+              if (!handshakeVerified) disposeFrame();
+              rejectOnce(new Error(data?.message || "Plugin error"));
+              return;
+            }
+            if (!handshakeVerified) {
+              if (seq !== undefined) {
+                try { port.postMessage({ seq, error: "Error: Handshake not verified" }); } catch {}
+              }
+              return;
+            }
+            try {
+              if (!operations.has(op)) throw new Error("Unknown operation");
+              const callArgs = Array.isArray(args) ? args : [];
+              const value = await operations.get(op)(...callArgs);
+              port.postMessage({ seq, value });
+            } catch (err) {
+              port.postMessage({ seq, error: String(err) });
+            }
+          };
+        };
+
+        // F-03: ワイルドカード "*" 送信を廃止し、子フレームから明示親オリジン宛てに送られる
+        // handshakeToken + MessagePort を event.source / frame.src 検証のうえで受理する二段階ハンドシェイク。
+        const onChildHello = (event) => {
+          if (disposed || initSent) return;
+          if (!event || event.source !== frame.contentWindow) return;
+          if (event.origin !== "null" && event.origin !== verifiedBridgeOrigin) return;
+          const data = event.data;
+          if (!data || typeof data !== "object" || data.type !== "kap-plugin-frame-hello") return;
+          if (typeof data.handshakeToken !== "string" || data.handshakeToken !== handshakeToken) {
+            clearTimeout(timer);
+            disposeFrame();
+            rejectOnce(new Error("Plugin handshake token mismatch"));
             return;
           }
+          const receivedPort = event.ports && event.ports[0];
+          if (!receivedPort) return;
           try {
-            if (!operations.has(op)) throw new Error("Unknown operation");
-            const callArgs = Array.isArray(args) ? args : [];
-            const value = await operations.get(op)(...callArgs);
-            port.postMessage({ seq, value });
-          } catch (err) {
-            port.postMessage({ seq, error: String(err) });
-          }
-        };
-        frame.onload = () => {
-          frame.onload = null;
-          if (!disposed) {
+            if (frame.src !== frameUrl || new URL(frame.src).origin !== verifiedBridgeOrigin) {
+              throw new Error("Plugin frame URL mismatch");
+            }
+            initSent = true;
+            if (removeHelloListener) { removeHelloListener(); removeHelloListener = null; }
+            attachPort(receivedPort);
             const hostTheme = computeHostTheme();
             const init = {
               id: plugin.id, version: plugin.version, permissions: plugin.permissions,
               renderer, css, lang: withLang ? getLang() : undefined, hostTheme,
             };
-            try {
-              if (frame.src !== frameUrl || new URL(frame.src).origin !== verifiedBridgeOrigin) {
-                throw new Error("Plugin frame URL mismatch");
-              }
-              frame.contentWindow.postMessage(init, "*", [port2]);
-              frameReady = true;
-            } catch (err) {
-              clearTimeout(timer);
-              disposeFrame();
-              rejectOnce(err);
-            }
+            port.postMessage(init);
+            frameReady = true;
+          } catch (err) {
+            clearTimeout(timer);
+            disposeFrame();
+            rejectOnce(err);
           }
         };
-        const frameUrl = typeof window !== "undefined" && typeof window.__KAP_BUILD_BRIDGE_URL__ === "function"
-          ? window.__KAP_BUILD_BRIDGE_URL__(`/plugin-frame#${encodeURIComponent(handshakeToken)}`, verifiedBridgeOrigin)
-          : `${verifiedBridgeOrigin}/plugin-frame#${encodeURIComponent(handshakeToken)}`;
+        if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+          window.addEventListener("message", onChildHello);
+          removeHelloListener = () => {
+            if (typeof window.removeEventListener === "function") {
+              window.removeEventListener("message", onChildHello);
+            }
+          };
+        }
         frame.src = frameUrl;
         if (embedded) hostContainer.append(frame);
         else document.body.append(dialog);

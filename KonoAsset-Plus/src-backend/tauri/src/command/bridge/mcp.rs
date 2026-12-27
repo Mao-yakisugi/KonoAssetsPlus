@@ -66,33 +66,10 @@ pub async fn trigger_mcp_kill_switch(
     .await
 }
 
-fn valid_mcp_origin(raw: &str) -> bool {
-    let Ok(uri) = raw.parse::<tauri::http::Uri>() else {
-        return false;
-    };
-    let Some(authority) = uri.authority() else {
-        return false;
-    };
-    let host = authority.host().to_ascii_lowercase();
-    if raw.contains(['*', '@', '?', '#'])
-        || !matches!(uri.path(), "" | "/")
-        || (authority.as_str().len() != host.len() && !matches!(uri.port_u16(), Some(1..)))
-    {
-        return false;
-    }
-    match uri.scheme_str() {
-        Some("http" | "https") => matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]"),
-        Some("tauri") => host == "localhost" && uri.port().is_none(),
-        Some("chrome-extension" | "moz-extension") => {
-            uri.port().is_none()
-                && !host.split('.').any(str::is_empty)
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        }
-        _ => false,
-    }
-}
+use tauri::http::Uri;
+
+#[path = "../../../../../../shared/bridge_security/origin.rs"]
+mod origin;
 
 pub(super) fn mcp_config_summary(patch: &serde_json::Value) -> Result<String, String> {
     let obj = patch
@@ -113,7 +90,7 @@ pub(super) fn mcp_config_summary(patch: &serde_json::Value) -> Result<String, St
                     if text.is_empty() || text != text.trim()
                         || text.chars().any(|c| c.is_control() || matches!(c,
                             '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-                        || (key == "allowedOrigins" && !valid_mcp_origin(text))
+                        || (key == "allowedOrigins" && origin::validate(text).is_err())
                     {
                         return Err("Invalid MCP list entry".into());
                     }

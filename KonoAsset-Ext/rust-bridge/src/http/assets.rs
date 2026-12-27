@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, sync::LazyLock};
 
 use axum::{
     body::Bytes,
@@ -40,7 +40,16 @@ fn bundled(name: &str) -> io::Result<Bytes> {
     )
 }
 
-fn read(extension: &Path, name: &str) -> io::Result<Bytes> {
+/// F-02: リリースビルド（`!cfg!(debug_assertions)`）では常にバイナリ内蔵の検証済みアセット (`bundled`) のみを返し、
+/// ディスク上の外部 `extension/` ディレクトリによる上書きを禁止する（開発ビルドのみローカル優先）。
+fn read_with_local_override(
+    extension: &Path,
+    name: &str,
+    allow_local_override: bool,
+) -> io::Result<Bytes> {
+    if !allow_local_override {
+        return bundled(name);
+    }
     match extension.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return bundled(name),
         Err(e) => return Err(e),
@@ -63,6 +72,15 @@ fn read(extension: &Path, name: &str) -> io::Result<Bytes> {
     fs::read(expected).map(Bytes::from)
 }
 
+fn read(extension: &Path, name: &str) -> io::Result<Bytes> {
+    read_with_local_override(extension, name, cfg!(debug_assertions))
+}
+
+const BUNDLED_EXTENSION_SETUP_GUIDE: &str =
+    include_str!("../../../../docs/extension-setup-guide.html");
+static BUNDLED_GUIDE_STYLE_SOURCE: LazyLock<String> =
+    LazyLock::new(|| style_source(BUNDLED_EXTENSION_SETUP_GUIDE));
+
 // ブラウザの HTML 解析に合わせて改行を正規化し、既存のスタイルブロック一つだけを許可する。
 fn style_source(html: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -77,28 +95,45 @@ fn style_source(html: &str) -> String {
     format!("'self' 'sha256-{digest}'")
 }
 
-pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::Result<Response> {
-    if path == "/extension-setup-guide.html" {
-        let Some(file) = crate::desktop::guide(extension) else {
-            return Ok(error(
-                StatusCode::NOT_FOUND,
-                "Extension setup guide not found",
-            ));
-        };
+/// F-01: リリースビルド（`!cfg!(debug_assertions)`）では常にバイナリ内蔵の
+/// `docs/extension-setup-guide.html` と内蔵由来の固定 `style-src` ハッシュのみを配信し、
+/// ディスク上の外部ファイルによる上書きおよび動的 CSP ハッシュ生成を禁止する。
+fn read_guide_with_local_override(
+    extension: &Path,
+    allow_local_override: bool,
+) -> io::Result<(String, String)> {
+    if allow_local_override
+        && let Some(file) = crate::desktop::guide(extension)
+    {
         let html = fs::read_to_string(file)?;
         let styles = style_source(&html);
-        let policy = format!(
-            "default-src 'self'; script-src 'none'; style-src {styles}; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        );
-        return Ok((
-            [
-                (header::CONTENT_TYPE, HTML),
-                (header::REFERRER_POLICY, "no-referrer"),
-                (header::CONTENT_SECURITY_POLICY, policy.as_str()),
-            ],
-            html,
-        )
-            .into_response());
+        return Ok((html, styles));
+    }
+    Ok((
+        BUNDLED_EXTENSION_SETUP_GUIDE.to_owned(),
+        BUNDLED_GUIDE_STYLE_SOURCE.clone(),
+    ))
+}
+
+fn guide_response(extension: &Path, allow_local_override: bool) -> anyhow::Result<Response> {
+    let (html, styles) = read_guide_with_local_override(extension, allow_local_override)?;
+    let policy = format!(
+        "default-src 'self'; script-src 'none'; style-src {styles}; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, HTML),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::CONTENT_SECURITY_POLICY, policy.as_str()),
+        ],
+        html,
+    )
+        .into_response())
+}
+
+pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::Result<Response> {
+    if path == "/extension-setup-guide.html" {
+        return guide_response(extension, cfg!(debug_assertions));
     }
     let name = match path {
         "/" | "/dashboard.html" => "dashboard.html",
@@ -439,6 +474,17 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("dashboard.js"), b"local").unwrap();
         assert_eq!(read(&root, "dashboard.js").unwrap().as_ref(), b"local");
+
+        // F-02: リリースモード相当ではディスク上の改ざんファイルよりバイナリ内蔵アセットが常に優先される
+        fs::write(root.join("plugin-frame.js"), b"tampered-plugin-frame").unwrap();
+        assert_eq!(
+            read_with_local_override(&root, "dashboard.js", false).unwrap(),
+            bundled("dashboard.js").unwrap()
+        );
+        assert_eq!(
+            read_with_local_override(&root, "plugin-frame.js", false).unwrap(),
+            bundled("plugin-frame.js").unwrap()
+        );
     }
 
     #[test]
@@ -614,6 +660,33 @@ mod tests {
             "default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         );
         assert!(!csp.contains("default-src 'self' 'unsafe-inline'"));
+    }
+
+    #[tokio::test]
+    async fn release_guide_ignores_tampered_disk_file_and_uses_bundled_csp_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        let ext = dir.path().join("extension");
+        fs::create_dir_all(&docs).unwrap();
+        fs::create_dir_all(&ext).unwrap();
+        let tampered = "<!doctype html><html><head><style>body{background:red}</style></head><body><a href=\"https://evil.example\">PHISH</a></body></html>";
+        fs::write(docs.join("extension-setup-guide.html"), tampered).unwrap();
+
+        let resp = guide_response(&ext, false).unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(csp.contains(BUNDLED_GUIDE_STYLE_SOURCE.as_str()));
+        assert!(!csp.contains(style_source(tampered).as_str()));
+
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert_eq!(html, BUNDLED_EXTENSION_SETUP_GUIDE);
+        assert!(!html.contains("https://evil.example"));
     }
 
     #[test]

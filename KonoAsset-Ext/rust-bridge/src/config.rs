@@ -162,91 +162,11 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+#[path = "../../../shared/bridge_security/origin.rs"]
+mod origin;
+
 pub(crate) fn validate_allowed_origin(origin: &str) -> Result<String> {
-    ensure!(
-        !origin.is_empty()
-            && !origin.ends_with('/')
-            && !origin.chars().any(|c| c.is_whitespace() || c.is_control())
-            && !origin.contains(['*', '@', '?', '#']),
-        concat!(
-            "不正なオリジン形式です: {}（例: http",
-            "://localhost:3000）"
-        ),
-        origin
-    );
-    let uri: Uri = origin.parse().with_context(|| {
-        format!(
-            concat!(
-                "不正なオリジン形式です: {}（例: http",
-                "://localhost:3000）"
-            ),
-            origin
-        )
-    })?;
-    let scheme = uri
-        .scheme_str()
-        .map(str::to_ascii_lowercase)
-        .with_context(|| format!("不正なオリジン形式です: {origin}"))?;
-    ensure!(
-        matches!(
-            scheme.as_str(),
-            "http" | "https" | "chrome-extension" | "moz-extension" | "tauri"
-        ),
-        "許可されていないスキームです: {origin}"
-    );
-    ensure!(
-        uri.query().is_none() && (uri.path().is_empty() || uri.path() == "/"),
-        "オリジンにパスやクエリは含められません: {origin}"
-    );
-    let authority = uri
-        .authority()
-        .with_context(|| format!("ホストが指定されていません: {origin}"))?;
-    let host = authority.host().to_ascii_lowercase();
-    ensure!(
-        !host.is_empty() && !host.contains('*') && !authority.as_str().contains('@'),
-        "不正なホスト名です: {origin}"
-    );
-    let port = authority.port_u16();
-    // port_u16() は未指定と解析不能を区別しない。不正なポートを省略形に変換しない。
-    ensure!(
-        port != Some(0) && (port.is_some() || authority.as_str().eq_ignore_ascii_case(&host)),
-        "不正なポート番号です: {origin}"
-    );
-    match scheme.as_str() {
-        "http" | "https" => {
-            ensure!(
-                matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]"),
-                "{scheme}:// オリジンはループバック (127.0.0.1, localhost, [::1]) のみ許可されます: {origin}"
-            );
-        }
-        "tauri" => {
-            ensure!(
-                host == "localhost" && authority.port_u16().is_none(),
-                concat!(
-                    "tauri:// オリジンは tauri",
-                    "://localhost のみ許可されます: {}"
-                ),
-                origin
-            );
-        }
-        "chrome-extension" | "moz-extension" => {
-            ensure!(
-                authority.port_u16().is_none()
-                    && host != "."
-                    && host != ".."
-                    && !host.split('.').any(str::is_empty)
-                    && host
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
-                "不正な拡張機能オリジンです: {origin}"
-            );
-        }
-        _ => {}
-    }
-    match (scheme.as_str(), port) {
-        ("http", Some(80)) | ("https", Some(443)) | (_, None) => Ok(format!("{scheme}://{host}")),
-        (_, Some(port)) => Ok(format!("{scheme}://{host}:{port}")),
-    }
+    origin::validate(origin).map_err(anyhow::Error::msg)
 }
 
 fn is_valid_extension_id_entry(raw: &str) -> bool {

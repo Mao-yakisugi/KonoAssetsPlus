@@ -1,4 +1,4 @@
-require("./ui-bridge.js")(__filename, async ({ chromium, port, connect }) => {
+require("./ui-bridge.js")(__filename, async ({ chromium, port, read, connect }) => {
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
@@ -6,7 +6,6 @@ const assert = require("node:assert/strict");
 const shotDir = process.env.SHOT_DIR || "";
 const bridge = "http://127.0.0.1:" + port;
 const origin = "http://tauri.localhost";
-const read = (p) => fs.readFileSync(p, "utf8");
 const csp = JSON.parse(read("src-backend/tauri/tauri.conf.json")).app.security.csp.replaceAll("18321", port);
 const cssFile = fs.existsSync("dist/assets")
   ? fs.readdirSync("dist/assets").find((f) => f.endsWith(".css"))

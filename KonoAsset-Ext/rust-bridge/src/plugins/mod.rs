@@ -119,20 +119,66 @@ pub(crate) fn initialize(ctx: &mut crate::Context, bundled: &Path) -> Result<()>
     Ok(())
 }
 
+#[derive(Debug)]
+struct LibraryChanged;
+
+impl std::fmt::Display for LibraryChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ライブラリが変更されました。画面を再読み込みしてください")
+    }
+}
+
+impl std::error::Error for LibraryChanged {}
+
+fn is_library_changed(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<LibraryChanged>().is_some()
+}
+
 pub(crate) struct ContextSnapshot {
     pub(crate) plugins_dir: PathBuf,
     pub(crate) allow_native_plugins: bool,
+    pub(crate) stop_generation: u64,
     pub(crate) library_id: Option<String>,
     pub(crate) config: Value,
 }
 
-pub(crate) fn snapshot_context(ctx: &crate::Context) -> Result<ContextSnapshot> {
+pub(crate) fn snapshot_context(
+    ctx: &crate::Context,
+    native: &native::Manager,
+) -> Result<ContextSnapshot> {
     Ok(ContextSnapshot {
         plugins_dir: root(ctx)?,
         allow_native_plugins: ctx.config["allow_native_plugins"] == true,
+        stop_generation: native.stop_generation(),
         library_id: ctx.library_id.clone(),
         config: ctx.config.clone(),
     })
+}
+
+/// 状態変更・起動コミット直前に `app.lock()` を再取得し、最新のポリシー・世代・ライブラリ ID を検証する。
+/// ロック順序規約: `catalog::state_lock` -> `app.lock()` -> `native.state`。
+fn verify_live_policy(
+    app: &crate::App,
+    snap: &ContextSnapshot,
+    native: &native::Manager,
+    require_native: bool,
+) -> Result<(bool, u64)> {
+    let ctx = app
+        .lock()
+        .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+    if ctx.library_id != snap.library_id {
+        return Err(LibraryChanged.into());
+    }
+    let allow = ctx.config["allow_native_plugins"] == true;
+    let generation = native.stop_generation();
+    if require_native {
+        ensure!(allow, "Native plugins are disabled by policy");
+        ensure!(
+            generation == snap.stop_generation,
+            "停止要求またはポリシー変更によりネイティブプラグイン操作を中止しました"
+        );
+    }
+    Ok((allow, generation))
 }
 
 fn open(config: &Value, path: &Path) -> Result<Response> {
@@ -176,16 +222,29 @@ fn scan(dir: &Path, native: &native::Manager, bundled: &Path, allow: bool) -> Re
 }
 
 fn toggle(
+    app: &crate::App,
+    snap: &ContextSnapshot,
     dir: &Path,
     pid: &str,
     native: &native::Manager,
     on: bool,
-    allow: bool,
     expected: Option<(&str, Option<&str>)>,
 ) -> Result<Value> {
-    let mut result = match catalog::enable_checked(dir, pid, on, allow, expected) {
+    let mut live_generation = snap.stop_generation;
+    let mut result = match catalog::enable_checked_with_policy(
+        dir,
+        pid,
+        on,
+        snap.allow_native_plugins,
+        expected,
+        |is_native| {
+            let (_, generation) = verify_live_policy(app, snap, native, is_native)?;
+            live_generation = generation;
+            Ok(())
+        },
+    ) {
         Ok(v) => v,
-        Err(e) if is_conflict(&e) => return Err(e),
+        Err(e) if is_conflict(&e) || is_library_changed(&e) => return Err(e),
         Err(e) => {
             native.stop(pid);
             return Err(e);
@@ -193,10 +252,10 @@ fn toggle(
     };
     if result["runtime"] == "native" {
         result["process"] = if on {
-            match native.start(dir, pid, allow) {
+            match native.start_with_generation(dir, pid, true, live_generation) {
                 Ok(v) => v,
                 Err(e) => {
-                    enable(dir, pid, false, allow)?;
+                    let _ = enable(dir, pid, false, false);
                     return Err(e);
                 }
             }
@@ -217,6 +276,10 @@ pub(crate) fn handle(
 ) -> Result<Response> {
     match route(app, &snap, native, bundled, parts, payload) {
         Err(e) if is_missing(&e) => Ok(error(StatusCode::NOT_FOUND, e)),
+        Err(e) if is_library_changed(&e) => Ok(respond(
+            StatusCode::CONFLICT,
+            json!({"code":"library_changed","error":e.to_string()}),
+        )),
         Err(e) if is_conflict(&e) => Ok(respond(
             StatusCode::CONFLICT,
             json!({"error":e.to_string(),"conflict":true}),
@@ -275,7 +338,13 @@ fn route(
         .collect::<Vec<_>>();
     let unknown = || error(StatusCode::NOT_FOUND, format!("Unknown endpoint: {path}"));
     let value = match (post, segments.as_slice()) {
-        (false, [""]) | (true, ["rescan"]) => scan(dir, native, bundled, allow)?,
+        (false, [""]) | (true, ["rescan"]) => {
+            let live_allow = app
+                .lock()
+                .ok()
+                .map_or(allow, |ctx| ctx.config["allow_native_plugins"] == true);
+            scan(dir, native, bundled, live_allow)?
+        }
         (false, ["orphaned-storage"]) => orphaned(dir)?,
         (false, ["bundled"]) => install::bundled_list(dir, bundled)?,
         (true, ["bundled", "install"]) => {
@@ -294,16 +363,24 @@ fn route(
             let on = body["allowNativePlugins"]
                 .as_bool()
                 .context("allowNativePlugins must be a boolean")?;
-            {
+            let stopping = {
                 let mut ctx = app
                     .lock()
                     .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+                if ctx.library_id != snap.library_id {
+                    return Ok(respond(
+                        StatusCode::CONFLICT,
+                        json!({"code":"library_changed","error":"ライブラリが変更されました。画面を再読み込みしてください"}),
+                    ));
+                }
                 let mut candidate = ctx.config.clone();
                 candidate["allow_native_plugins"] = json!(on);
                 ctx.save_settings(candidate)?;
-            }
-            if !on {
-                native.stop_all();
+                ctx.sync_read_snapshot();
+                (!on).then(|| native.detach_all())
+            };
+            if let Some(stopping) = stopping {
+                stopping.finish();
             }
             json!({"ok":true,"allowNativePlugins":on})
         }
@@ -316,7 +393,10 @@ fn route(
                     "Folder installation is restricted to the test environment",
                 ));
             }
-            let item = install::upload(dir, method, &body, allow)?;
+            let item = install::upload_with_policy(dir, method, &body, allow, |is_native| {
+                verify_live_policy(app, snap, native, is_native)?;
+                Ok(())
+            })?;
             if item["overwritten"] == true {
                 native.stop(text(&item["id"]));
             }
@@ -352,9 +432,12 @@ fn route(
                 (_, "storage") => storage(dir, pid, post.then_some(&body))?,
                 (true, "open-folder") => return open(&snap.config, &find(dir, pid)?),
                 (true, "approve") => {
-                    let mut result = approve(dir, pid, &body, allow)?;
+                    let mut result = approve_with_policy(dir, pid, &body, allow, || {
+                        verify_live_policy(app, snap, native, true)?;
+                        Ok(())
+                    })?;
                     if body["enable"] == true {
-                        let enabled = toggle(dir, pid, native, true, allow, None)?;
+                        let enabled = toggle(app, snap, dir, pid, native, true, None)?;
                         result["enabled"] = json!(true);
                         result["process"] = enabled["process"].clone();
                     }
@@ -379,13 +462,14 @@ fn route(
                 }
                 (true, "purge-storage") => purge(dir, pid)?,
                 (true, "toggle") => toggle(
+                    app,
+                    snap,
                     dir,
                     pid,
                     native,
                     body["enabled"]
                         .as_bool()
                         .context("enabled must be a boolean")?,
-                    allow,
                     match (body.get("expectedRuntime"), body.get("expectedHash")) {
                         (None, None) => None,
                         (Some(Value::String(runtime)), digest)
@@ -618,6 +702,236 @@ mod tests {
         let (_, changed3) = install::bundled_sync(&dir, &pack, true, &seeded2)?;
         assert!(!changed3);
         assert!(!dir.join("new-plugin").exists());
+        Ok(())
+    }
+
+    fn test_app(tmp: &Path, allow_native: bool) -> Result<(crate::App, PathBuf)> {
+        let lib = tmp.join("library");
+        let plugin_data = tmp.join("plugin_data");
+        fs::create_dir_all(lib.join("metadata"))?;
+        fs::create_dir_all(&plugin_data)?;
+        let cfg_path = plugin_data.join("config.json");
+        let cfg = json!({
+            "konoasset_data_dir": lib,
+            "plugin_data_dir": plugin_data,
+            "port": 18322,
+            "allow_native_plugins": allow_native,
+            "watch_dirs": [],
+            "unity_projects": []
+        });
+        fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg)?)?;
+        let ctx = crate::Context {
+            config: cfg,
+            library_root: lib,
+            library_id: Some("lib-1".into()),
+            path: cfg_path,
+            managed: false,
+            db: None,
+            desktop: Default::default(),
+            watch_cache: Default::default(),
+            settings_changed: tokio::sync::watch::channel(()).0,
+            read_snapshot: Default::default(),
+        };
+        ctx.sync_read_snapshot();
+        let plugins_dir = root(&ctx)?;
+        Ok((std::sync::Arc::new(std::sync::Mutex::new(ctx)), plugins_dir))
+    }
+
+    fn post_parts(uri: &str) -> Parts {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0
+    }
+
+    #[test]
+    fn high01_kill_switch_blocks_stale_native_approve_and_toggle() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (app, dir) = test_app(tmp.path(), true)?;
+        let native = native::Manager::new(18322);
+        let pid = "native-race";
+        let p = fixture(
+            &dir,
+            json!({"id":pid,"name":"競合試験","version":"1","runtime":"native",
+            "permissions":["backend:process"],"backend":{"runner":"python","entry":"local.py","transport":"none"}}),
+        )?;
+        fs::write(p.join("local.py"), b"# fixture")?;
+        let digest = hash(&p)?;
+
+        // リクエスト A が snapshot_context を取得した直後に Kill Switch が割り込むシナリオ
+        let snap_for_approve = {
+            let ctx = app.lock().unwrap();
+            snapshot_context(&ctx, &native)?
+        };
+        {
+            let mut ctx = app.lock().unwrap();
+            ctx.config["allow_native_plugins"] = json!(false);
+            let pending = native.detach_all();
+            drop(ctx);
+            pending.finish();
+        }
+        let approve_body = serde_json::to_vec(&json!({
+            "expectedHash": digest,
+            "expectedPermissions": ["backend:process"],
+            "enable": true
+        }))?;
+        let res = handle(
+            &app,
+            snap_for_approve,
+            &native,
+            tmp.path(),
+            &post_parts(&format!("/api/plugins/{pid}/approve")),
+            Some(&approve_body),
+        )?;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_ne!(state(&dir)?[pid]["trust"]["approved"], true);
+        assert_ne!(state(&dir)?[pid]["enabled"], true);
+
+        // 承認済み状態でも、snapshot 取得後に Kill Switch で世代が進んだ場合は toggle / 起動を拒否
+        {
+            let mut ctx = app.lock().unwrap();
+            ctx.config["allow_native_plugins"] = json!(true);
+        }
+        approve(&dir, pid, &json!({"expectedHash": digest}), true)?;
+        let snap_for_toggle = {
+            let ctx = app.lock().unwrap();
+            snapshot_context(&ctx, &native)?
+        };
+        let stale_gen = snap_for_toggle.stop_generation;
+        {
+            let mut ctx = app.lock().unwrap();
+            ctx.config["allow_native_plugins"] = json!(false);
+            let pending = native.detach_all();
+            drop(ctx);
+            pending.finish();
+        }
+        let toggle_body = serde_json::to_vec(&json!({"enabled": true}))?;
+        let res = handle(
+            &app,
+            snap_for_toggle,
+            &native,
+            tmp.path(),
+            &post_parts(&format!("/api/plugins/{pid}/toggle")),
+            Some(&toggle_body),
+        )?;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(state(&dir)?[pid]["enabled"], false);
+        assert!(
+            native
+                .start_with_generation(&dir, pid, true, stale_gen)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn high02_concurrent_storage_and_revoke_preserve_both_updates() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("plugins");
+        let pid = "race-plugin";
+        let p = fixture(
+            &dir,
+            json!({"id":pid,"name":"競合保存","version":"1","runtime":"native",
+            "permissions":["backend:process","storage"],"backend":{"runner":"python","entry":"local.py","transport":"none"}}),
+        )?;
+        fs::write(p.join("local.py"), b"# fixture")?;
+        approve(&dir, pid, &json!({"expectedHash": hash(&p)?}), true)?;
+        enable(&dir, pid, true, true)?;
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let dir_storage = dir.clone();
+        let t_storage = std::thread::spawn(move || {
+            crate::library_io::IO_PAUSE.set(Some((
+                "plugins_storage_before_save",
+                Box::new(move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                }),
+            )));
+            storage(&dir_storage, pid, Some(&json!({"key":"k","value":"v"})))
+        });
+
+        entered_rx.recv().unwrap();
+        let (revoke_done_tx, revoke_done_rx) = std::sync::mpsc::channel();
+        let dir_revoke = dir.clone();
+        let t_revoke = std::thread::spawn(move || {
+            let res = revoke(&dir_revoke, pid);
+            let _ = revoke_done_tx.send(());
+            res
+        });
+
+        // storage が排他ロックを保持している間、revoke は先に完了できない。
+        assert!(
+            revoke_done_rx
+                .recv_timeout(std::time::Duration::from_millis(80))
+                .is_err()
+        );
+        release_tx.send(()).unwrap();
+        t_storage.join().unwrap()?;
+        t_revoke.join().unwrap()?;
+
+        // 両方の更新が欠落せずに残り、承認取り消しが上書き復活しないことを検証。
+        let final_state = state(&dir)?;
+        assert_eq!(final_state[pid]["storage"]["k"], "v");
+        assert_eq!(final_state[pid]["enabled"], false);
+        assert_eq!(final_state[pid]["trust"]["approved"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn medium02_native_policy_checks_library_id_syncs_snapshot_and_detaches() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (app, _dir) = test_app(tmp.path(), true)?;
+        let native = native::Manager::new(18322);
+        let snap = {
+            let ctx = app.lock().unwrap();
+            snapshot_context(&ctx, &native)?
+        };
+        let gen_before = native.stop_generation();
+
+        // 正常に無効化すると read_snapshot と stop_generation が原子的に更新される
+        let off_body = serde_json::to_vec(&json!({"allowNativePlugins": false}))?;
+        let res = handle(
+            &app,
+            snap,
+            &native,
+            tmp.path(),
+            &post_parts("/api/plugins/native-policy"),
+            Some(&off_body),
+        )?;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_ne!(native.stop_generation(), gen_before);
+        {
+            let ctx = app.lock().unwrap();
+            assert_eq!(ctx.config["allow_native_plugins"], false);
+            let rs = ctx.read_snapshot.read().unwrap();
+            assert_eq!(rs.config["allow_native_plugins"], false);
+        }
+
+        // ライブラリ切替後の古いスナップショットでは 409 Conflict で拒否される
+        let stale_snap = {
+            let ctx = app.lock().unwrap();
+            snapshot_context(&ctx, &native)?
+        };
+        {
+            let mut ctx = app.lock().unwrap();
+            ctx.library_id = Some("lib-2".into());
+        }
+        let on_body = serde_json::to_vec(&json!({"allowNativePlugins": true}))?;
+        let res = handle(
+            &app,
+            stale_snap,
+            &native,
+            tmp.path(),
+            &post_parts("/api/plugins/native-policy"),
+            Some(&on_body),
+        )?;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert_eq!(app.lock().unwrap().config["allow_native_plugins"], false);
         Ok(())
     }
 }

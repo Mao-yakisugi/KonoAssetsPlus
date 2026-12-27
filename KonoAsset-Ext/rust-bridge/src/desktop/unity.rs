@@ -142,12 +142,39 @@ fn is_valid_unity_project_dir(path: &Path) -> bool {
     })
 }
 
+fn has_disallowed_control_or_bidi(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    })
+}
+
+fn validate_project_name(body: &Value) -> Result<&str> {
+    let raw = match body.get("projectName") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => bail!("projectName must be a string"),
+    };
+    ensure!(
+        raw.chars().count() <= 128 && !has_disallowed_control_or_bidi(raw),
+        "projectName が長すぎるか不正な制御文字を含んでいます"
+    );
+    Ok(raw.trim())
+}
+
 /// FIND-02: 送信先プロジェクトは `unity_projects` に登録済みかつ有効な Unity プロジェクトに限定する。
 fn validate_registered_unity_project(ctx: &Context, raw: &str) -> Result<PathBuf> {
     let trimmed = raw.trim();
     ensure!(!trimmed.is_empty(), "projectPath が指定されていません");
     ensure!(
-        !trimmed.chars().any(char::is_control),
+        !has_disallowed_control_or_bidi(trimmed),
         "projectPath に不正な文字が含まれています"
     );
     ensure!(
@@ -210,7 +237,7 @@ fn validate_projects(ctx: &Context, body: &Value) -> Result<Vec<Value>> {
             .context("Invalid Unity project name")?;
         for (value, limit) in [(path, 1024), (label, 128)] {
             ensure!(
-                value.chars().count() <= limit && !value.chars().any(char::is_control),
+                value.chars().count() <= limit && !has_disallowed_control_or_bidi(value),
                 "Unityプロジェクトの入力が長すぎるか制御文字を含んでいます"
             );
         }
@@ -505,7 +532,7 @@ fn send(app: &App, job: &LibraryIo, b: &Value) -> Result<Value> {
     );
     let label = asset["description"]["name"].as_str().unwrap_or(id);
     let raw = text(&b["projectPath"]);
-    let project_name = text(&b["projectName"]);
+    let project_name = validate_project_name(b)?;
     if mode == "open_in_unity" {
         let ext = extension(&src);
         ensure!(
@@ -575,7 +602,7 @@ fn send_outfit(app: &App, job: &LibraryIo, outfit: &Value, b: &Value) -> Result<
     let ctx = job.view();
     let raw = text(&b["projectPath"]).trim();
     let project = validate_registered_unity_project(ctx, raw)?;
-    let project_name = text(&b["projectName"]);
+    let project_name = validate_project_name(b)?;
     let export = Handoff {
         app,
         job,
@@ -692,9 +719,38 @@ mod tests {
             validate_registered_unity_project(&ctx, &reg_incomplete.to_string_lossy()).is_err()
         );
         // UNC / relative / control-char paths are rejected.
-        for bad in [r"\\server\share\proj", "relative/path", "C:\\proj\u{0000}"] {
+        for bad in [
+            r"\\server\share\proj",
+            "relative/path",
+            "C:\\proj\u{0000}",
+            "C:\\proj\u{202e}",
+        ] {
             assert!(validate_registered_unity_project(&ctx, bad).is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn f01_validate_project_name_rejects_oversized_control_bidi_and_non_string() {
+        assert_eq!(validate_project_name(&json!({})).unwrap(), "");
+        assert_eq!(
+            validate_project_name(&json!({"projectName": null})).unwrap(),
+            ""
+        );
+        assert_eq!(
+            validate_project_name(&json!({"projectName": "MainAvatar"})).unwrap(),
+            "MainAvatar"
+        );
+        for bad in [
+            json!({"projectName": "a".repeat(129)}),
+            json!({"projectName": "bad\nname"}),
+            json!({"projectName": "bad\rname"}),
+            json!({"projectName": "bad\u{202e}name"}),
+            json!({"projectName": "bad\u{2066}name"}),
+            json!({"projectName": 12345}),
+            json!({"projectName": ["nested"]}),
+        ] {
+            assert!(validate_project_name(&bad).is_err(), "{bad}");
+        }
     }
 }

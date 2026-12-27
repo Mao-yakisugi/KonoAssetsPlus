@@ -27,13 +27,22 @@ async function syncBridgePort({ force = false, bypassCooldown = false } = {}) {
   return syncInFlight;
 }
 
-async function getBridgeBase() {
+async function getBridgePort() {
   if (!checkedThisWake) {
     const res = await syncBridgePort({ force: false });
-    return `http://127.0.0.1:${res.port}`;
+    return res.port;
   }
-  const port = await PORT_SYNC.getStoredPort();
-  return `http://127.0.0.1:${port}`;
+  return PORT_SYNC.getStoredPort();
+}
+
+function extractRequestToken(headers) {
+  if (!headers || typeof headers !== "object") return "";
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === "x-konoasset-token") {
+      return typeof v === "string" ? v.trim() : "";
+    }
+  }
+  return "";
 }
 
 const ALLOWED_DOWNLOAD_DOMAINS = ["booth.pm", "vtyle.com"];
@@ -57,20 +66,48 @@ function hasAllowedDownloadSource(item) {
   return [item?.referrer, item?.finalUrl, item?.url].some(isAllowedDownloadUrl);
 }
 
+async function ensurePortAuthForRequest(port, token) {
+  if (typeof PORT_SYNC.ensureAuthenticatedPort !== "function") return false;
+  return PORT_SYNC.ensureAuthenticatedPort(port, token);
+}
+
 async function fetchBridgeWithResync(path, options = {}) {
   const reqOptions = { ...options, redirect: "error" };
-  const base = await getBridgeBase();
+  const token = extractRequestToken(reqOptions.headers);
+  let port = await getBridgePort();
+  // F-01 / F-06: トークン未設定時でも対象ポートが正規 konoasset-bridge であることを確認し、
+  // トークン設定時は HMAC チャレンジ合格を必須として他ローカルサービスへの誤送信を防ぐ。
+  if (!(await ensurePortAuthForRequest(port, token))) {
+    const res = await syncBridgePort({ force: false, bypassCooldown: true });
+    if (!res.healthy || !(await ensurePortAuthForRequest(res.port, token))) {
+      throw new Error("Bridge authentication verification failed");
+    }
+    port = res.port;
+  }
+  const base = `http://127.0.0.1:${port}`;
   try {
     return await fetch(base + path, reqOptions);
   } catch (err) {
-    const res = await syncBridgePort({ force: false });
+    if (typeof PORT_SYNC.clearAuthenticatedPorts === "function") {
+      PORT_SYNC.clearAuthenticatedPorts(port);
+    }
+    const res = await syncBridgePort({ force: false, bypassCooldown: true });
     const nextBase = `http://127.0.0.1:${res.port}`;
-    if (res.healthy && nextBase !== base) {
+    if (res.healthy && nextBase !== base && (await ensurePortAuthForRequest(res.port, token))) {
       return await fetch(nextBase + path, reqOptions);
     }
     throw err;
   }
 }
+
+chrome.storage?.onChanged?.addListener((changes, areaName) => {
+  if (areaName !== "local") return;
+  if (changes.api_token || changes.bridge_port) {
+    if (typeof PORT_SYNC.clearAuthenticatedPorts === "function") {
+      PORT_SYNC.clearAuthenticatedPorts();
+    }
+  }
+});
 
 (() => {
   const TARGET_EXT_RE = /\.(zip|unitypackage|rar|7z|psd|blend|fbx)$/i;

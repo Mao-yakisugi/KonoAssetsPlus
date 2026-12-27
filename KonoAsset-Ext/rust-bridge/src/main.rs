@@ -128,7 +128,7 @@ async fn main() -> Result<()> {
         .filter(|s| !s.is_empty())
         .or_else(|| ctx.config["host"].as_str())
         .context("Invalid host")?;
-    let allow_non_loopback = env::var("KAP_ALLOW_NON_LOOPBACK_BIND").as_deref() == Ok("1");
+    let allow_non_loopback = allow_non_loopback_from_env();
     check_bind_host(host, allow_non_loopback)?;
     let configured = u16::try_from(ctx.config["port"].as_u64().context("Invalid port")?)?;
     let port = args.port.unwrap_or(configured);
@@ -188,6 +188,19 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// LOW-01: リリースビルドでは平文 HTTP の非ループバックバインドを完全に禁止する。
+/// デバッグビルドのみ開発・試験用途として `KAP_ALLOW_NON_LOOPBACK_BIND=1` を受け付ける。
+fn allow_non_loopback_from_env() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        env::var("KAP_ALLOW_NON_LOOPBACK_BIND").as_deref() == Ok("1")
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
 fn is_loopback_host(host: &str) -> bool {
     matches!(
         host.trim().to_ascii_lowercase().as_str(),
@@ -196,9 +209,10 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 fn check_bind_host(host: &str, allow_non_loopback: bool) -> Result<()> {
+    let permitted = cfg!(debug_assertions) && allow_non_loopback;
     ensure!(
-        allow_non_loopback || is_loopback_host(host),
-        "Refusing to bind to non-loopback host '{host}'. Use 127.0.0.1, ::1, or localhost (or set KAP_ALLOW_NON_LOOPBACK_BIND=1 explicitly)."
+        permitted || is_loopback_host(host),
+        "Refusing to bind to non-loopback host '{host}'. Use 127.0.0.1, ::1, or localhost."
     );
     Ok(())
 }

@@ -1,4 +1,4 @@
-﻿const { test } = require("node:test");
+const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -10,6 +10,60 @@ const { createRequire } = require("node:module");
 const ext = path.resolve(__dirname, "..");
 const plusRequire = createRequire(path.join(ext, "../KonoAsset-Plus/package.json"));
 const { chromium } = plusRequire("playwright");
+
+// Windows ヘッドレス Edge/Chromium で Crashpad NamedPipe (TransactNamedPipe 0x6D) や
+// GPU プロセス起因の異常終了を防ぐための安定化オプション（サンドボックス隔離は一切緩めない）。
+const STABLE_BROWSER_ARGS = [
+  "--disable-crash-reporter",
+  "--disable-breakpad",
+  "--disable-background-networking",
+  "--disable-gpu",
+];
+
+function mergeStableArgs(args = []) {
+  const merged = [...STABLE_BROWSER_ARGS];
+  for (const arg of args) {
+    if (!merged.includes(arg)) merged.push(arg);
+  }
+  return merged;
+}
+
+async function launchBrowser(options = {}) {
+  const baseOptions = {
+    headless: true,
+    ...options,
+    args: mergeStableArgs(options.args),
+  };
+  const candidates = [];
+  if (baseOptions.channel) {
+    candidates.push(baseOptions);
+    candidates.push(baseOptions); // 一時的な Crashpad / IPC 終了時の再試行
+    if (baseOptions.channel === "msedge") {
+      candidates.push({ ...baseOptions, channel: "chrome" });
+    }
+    if (fs.existsSync(chromium.executablePath())) {
+      const { channel: _ignored, ...bundledOptions } = baseOptions;
+      candidates.push(bundledOptions);
+    }
+  } else {
+    candidates.push(baseOptions);
+    candidates.push(baseOptions);
+  }
+
+  let lastError;
+  for (const candidate of candidates) {
+    try {
+      return await chromium.launch(candidate);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError;
+}
+
+const safeChromium = Object.assign(Object.create(chromium), {
+  launch: launchBrowser,
+});
 
 
 function seed(name, plugin, metadata) {
@@ -164,14 +218,41 @@ module.exports = (file, run) => test(path.basename(file, ".cjs"), async t => {
         const value = supplied?.[key] ?? supplied?.[key.toLowerCase()];
         if (value) forwarded[key] = value;
       }
+      if (supplied?.Range) {
+        assert.equal(method, "GET");
+        assert.match(url.pathname, /^\/api\/plugins\/[a-z0-9_-]+\/media\/[a-z0-9_-]+$/);
+        assert.match(supplied.Range, /^bytes=\d+-\d+$/);
+        forwarded.Range = supplied.Range;
+      }
       const res = await fetch(url, { headers:forwarded,method,
         body:binary ? Buffer.from(body,"base64") : body, redirect:"error" });
       return {status:res.status, body:Buffer.from(await res.arrayBuffer()).toString("base64"),
-        type:res.headers.get("content-type")};
+        type:res.headers.get("content-type"), range:res.headers.get("content-range"),
+        revision:res.headers.get("x-kap-media-revision")};
     });
-    await page.addInitScript(({origin,port}) => {
+    await page.addInitScript(({origin,port,appPage}) => {
       if (window !== top || location.origin !== "http://tauri.localhost") return;
       window.__KAP_BRIDGE_PORT__ = Number(port);
+      // アプリ版では実際のコマンド経路を通し、上の送信先・操作制限を共用する。
+      window.kapTestBridgeCommand = async (cmd, args) => {
+        if (cmd === "get_local_bridge_status") {
+          return {running:true, exeFound:true, port:Number(port), binaryPath:null, error:null};
+        }
+        if (cmd === "read_plugin_media_chunk") {
+          const {pluginId, slot, offset} = args;
+          const range = "bytes=" + offset + "-" + (offset + 1024 * 1024 - 1);
+          const r = await window.kapTestRequest(origin + "/api/plugins/" + pluginId + "/media/" + slot,
+            "GET", null, {Range:range}, false);
+          if (r.status !== 206 || !r.revision || !r.range?.startsWith("bytes " + offset + "-")) {
+            throw new Error("Invalid test media response");
+          }
+          return {total:Number(r.range.split("/")[1]), revision:r.revision, contentType:r.type, bodyBase64:r.body};
+        }
+        const request = cmd === "get_mcp_status" ? {path:"/api/mcp/status", method:"GET"} : args;
+        const r = await window.kapTestRequest(origin + request.path, request.method, request.body, request.headers, false);
+        return {status:r.status, contentType:r.type, bodyBase64:r.body};
+      };
+      if (appPage) return;
       async function authorizedFetch(url, options = {}) {
         const binary = options.body instanceof Uint8Array;
         let body = options.body;
@@ -199,7 +280,7 @@ module.exports = (file, run) => test(path.basename(file, ".cjs"), async t => {
         uninstallPlugin: (id,deleteStorage) => post("/api/plugins/"+id+"/uninstall",{deleteStorage}),
         purgePluginStorage: id => post("/api/plugins/"+id+"/purge-storage",{}),
       };
-    },{origin,port});
+    },{origin,port,appPage:["verify_real_app_ui","verify_theme_studio_ui"].includes(name)});
   }
   const prev = process.cwd();
   process.chdir(path.resolve(ext, "../KonoAsset-Plus"));
@@ -214,5 +295,10 @@ module.exports = (file, run) => test(path.basename(file, ".cjs"), async t => {
     fs.writeFileSync(path.join(app, "library-selection.json"),JSON.stringify({path:second,shared:false,uuid:marker}));
     return (await (await fetch(origin+"/api/config",{headers})).json()).libraryId;
   }
-  try { await run({chromium,port,connect,activeCount,switchLibrary,post,headers}); } finally { process.chdir(prev); }
+  // 単独ページのテストにもアプリと同じ初期化関数を使用する。
+  const { plusFactory } = await import("../../KonoAsset-Plus/scripts/bundle-plus.mjs");
+  const read = file => file === "public/konoasset-plus.js"
+    ? plusFactory() + "(() => window.__KAP_BRIDGE_IPC__);"
+    : fs.readFileSync(file, "utf8");
+  try { await run({chromium:safeChromium,launchBrowser,port,connect,activeCount,switchLibrary,post,headers,read}); } finally { process.chdir(prev); }
 });

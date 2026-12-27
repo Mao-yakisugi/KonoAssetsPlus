@@ -198,15 +198,27 @@ pub async fn download_update(
 #[specta::specta]
 pub async fn install_update(
     update_handler: State<'_, Arc<Mutex<UpdateHandler>>>,
+    preference: State<'_, Arc<Mutex<PreferenceStore>>>,
 ) -> Result<(), String> {
-    let handler = update_handler.lock().await;
-
-    if let Err(e) = handler.install_update() {
-        log::error!("{}", e);
-        return Err(e);
-    }
-
-    Ok(())
+    let handler = Arc::clone(&update_handler);
+    let preference = Arc::clone(&preference);
+    // 待機中にコマンドが中断されても、取り出しから失敗時の復旧までを完結させる。
+    tokio::task::spawn_blocking(move || {
+        {
+            let preference = preference.blocking_lock();
+            ensure_download_allowed(&preference)?;
+        }
+        let (update, data, _guard) = handler.blocking_lock().take_for_install()?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update.install(&data)))
+            .map_err(|_| "Update installer panicked".to_string())
+            .and_then(|result| result.map_err(|e| format!("Failed to install update: {e:?}")));
+        if result.is_err() {
+            handler.blocking_lock().restore_after_download(update, Some(data));
+        }
+        result
+    })
+    .await
+    .map_err(|e| format!("Failed to run update installer: {e}"))?
 }
 
 #[tauri::command]

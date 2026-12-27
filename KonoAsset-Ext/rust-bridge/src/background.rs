@@ -48,19 +48,28 @@ impl ExitWatch {
         library.is_some() && prior && !running
     }
 
-    fn check(&mut self, ctx: &mut Context) -> Result<()> {
-        if !Self::enabled(ctx) {
-            self.running = false;
-            return Ok(());
+    fn check(&mut self, app: &App) -> Result<bool> {
+        // MEDIUM-01: 短時間ロックで状態とライブラリ整合性のみを取得し、
+        // プロセス判定や BOOTH サムネイル取得の外部 HTTP 通信は必ずロック外で実行する。
+        let (enabled, library_id) = {
+            let mut ctx = app
+                .lock()
+                .map_err(|_| anyhow::anyhow!("コンテキストを取得できません"))?;
+            let enabled = Self::enabled(&ctx);
+            if !enabled {
+                self.running = false;
+                return Ok(false);
+            }
+            if ctx.snapshot().and_then(|()| ctx.check_identity()).is_err() {
+                self.running = false;
+                return Ok(true);
+            }
+            (true, ctx.library_id.clone())
+        };
+        if self.exited(&library_id, store::is_konoasset_running()) {
+            booth::auto_flush_on_exit(app)?;
         }
-        if ctx.snapshot().and_then(|()| ctx.check_identity()).is_err() {
-            self.running = false;
-            return Ok(());
-        }
-        if self.exited(&ctx.library_id, store::is_konoasset_running()) {
-            booth::auto_flush_on_exit(ctx)?;
-        }
-        Ok(())
+        Ok(enabled)
     }
 }
 
@@ -89,14 +98,16 @@ impl Background {
                     _=tokio::time::sleep(Duration::from_secs(4)),if enabled=>{}
                 }
                 let app = app.clone();
-                (state, enabled) = tokio::task::spawn_blocking(move || {
-                    let Ok(mut ctx) = app.lock() else {
-                        return (state, false);
-                    };
-                    if state.check(&mut ctx).is_err() {
+                (state, enabled) = tokio::task::spawn_blocking(move || match state.check(&app) {
+                    Ok(next_enabled) => (state, next_enabled),
+                    Err(_) => {
                         eprintln!("[konoasset-ext] 購入済みキューの自動反映を保留しました");
+                        let next_enabled = app
+                            .lock()
+                            .map(|ctx| ExitWatch::enabled(&ctx))
+                            .unwrap_or(false);
+                        (state, next_enabled)
                     }
-                    (state, ExitWatch::enabled(&ctx))
                 })
                 .await
                 .unwrap_or_default();
@@ -115,9 +126,11 @@ impl Background {
         let (folders, state) = tokio::join!(self.folders, self.process);
         let mut state = state.unwrap_or_default();
         tokio::task::spawn_blocking(move || {
-            let mut ctx = app.lock().unwrap_or_else(|e| e.into_inner());
-            ctx.stop_desktop();
-            if parent && state.check(&mut ctx).is_err() {
+            {
+                let mut ctx = app.lock().unwrap_or_else(|e| e.into_inner());
+                ctx.stop_desktop();
+            }
+            if parent && state.check(&app).is_err() {
                 eprintln!("[konoasset-ext] 終了時の購入済みキューの自動反映を保留しました");
             }
         })

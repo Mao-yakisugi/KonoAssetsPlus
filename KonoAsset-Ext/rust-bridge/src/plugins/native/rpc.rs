@@ -147,7 +147,10 @@ impl Rpc {
     }
 
     pub fn close(&self) {
-        self.responses.lock().unwrap_or_else(|e| e.into_inner()).close();
+        self.responses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close();
     }
 
     fn send(&self, payload: Value) -> Result<()> {

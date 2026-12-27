@@ -6,8 +6,8 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
+use uuid::Uuid;
 
 use super::{
     DEFAULT_BRIDGE_PORT, ports::validate_bridge_port, win_acl::restrict_file_to_current_user,
@@ -18,7 +18,10 @@ pub(super) use super::safe_path::validate_not_reparse_file;
 const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
 pub(super) const BRIDGE_SUBDIR: &str = "KonoAsset-Ext";
 pub(super) const BRIDGE_EXE: &str = "KonoAsset-Bridge.exe";
-pub(super) static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn random_tmp_suffix() -> String {
+    Uuid::new_v4().simple().to_string()
+}
 const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
 const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
 pub(super) const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -76,10 +79,18 @@ pub(super) fn find_bridge(roots: impl IntoIterator<Item = PathBuf>) -> Option<Br
     })
 }
 
-pub(super) fn build_roots(resources: Option<PathBuf>, local_data: Option<PathBuf>) -> Vec<PathBuf> {
+/// M-01: リリースビルドではユーザー書き込み可能な `local_data` を探索対象から除外し、
+/// インストール先 (`resources` および `exe.parent()`) のみに限定する。
+pub(super) fn build_roots_with_fallback(
+    resources: Option<PathBuf>,
+    local_data: Option<PathBuf>,
+    allow_local_data_fallback: bool,
+) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(debug_assertions)]
-    roots.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."));
+    if allow_local_data_fallback {
+        roots.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."));
+    }
     if let Some(r) = resources {
         roots.push(r);
     }
@@ -88,10 +99,14 @@ pub(super) fn build_roots(resources: Option<PathBuf>, local_data: Option<PathBuf
     {
         roots.push(dir.to_path_buf());
     }
-    if let Some(l) = local_data {
+    if allow_local_data_fallback && let Some(l) = local_data {
         roots.push(l);
     }
     roots
+}
+
+pub(super) fn build_roots(resources: Option<PathBuf>, local_data: Option<PathBuf>) -> Vec<PathBuf> {
+    build_roots_with_fallback(resources, local_data, cfg!(debug_assertions))
 }
 
 fn validate_config_path(path: &Path) -> Result<(), String> {
@@ -138,7 +153,7 @@ pub(super) fn config_path(dir: &Path, local_data: Option<PathBuf>) -> Option<Pat
             .create_new(true)
             .write(true)
             .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-            .open(data.join(format!(".write_probe_{}", std::process::id())))
+            .open(data.join(format!(".write_probe_{}", random_tmp_suffix())))
             .is_ok()
     {
         Some(portable)
@@ -193,7 +208,7 @@ pub fn read_configured_token(
     read_configured_token_in_roots(build_roots(resources, local_data.clone()), local_data)
 }
 
-fn read_configured_field_in_roots(
+pub(super) fn read_configured_field_in_roots(
     roots: impl IntoIterator<Item = PathBuf>,
     local_data: Option<PathBuf>,
     field: &str,
@@ -204,7 +219,12 @@ fn read_configured_field_in_roots(
     let val = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
     val.get(field)
         .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| {
+            !s.is_empty()
+                && !s
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\r' | '\n' | '\0'))
+        })
         .map(str::to_owned)
 }
 
@@ -242,9 +262,8 @@ pub fn write_configured_port(path: &Path, port: u16) -> Result<(), String> {
     map.insert("port".to_string(), serde_json::json!(port));
     let bytes = serde_json::to_vec_pretty(&doc)
         .map_err(|e| format!("CONFIG_SERIALIZE_FAILED: Failed to serialize config.json: {e}"))?;
-    let seq = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
     validate_config_path(path)?;
-    let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
+    let tmp = path.with_extension(format!("json.tmp.{}", random_tmp_suffix()));
     let mut f = OpenOptions::new()
         .access_mode(GENERIC_WRITE | WRITE_DAC)
         .create_new(true)
@@ -271,26 +290,27 @@ pub fn write_configured_port(path: &Path, port: u16) -> Result<(), String> {
 }
 
 /// 原子的書き込みヘルパー（bridge_port.json 同期用）。
-fn write_port_file_atomic(dir: &Path, port: u16) -> std::io::Result<()> {
+/// M-03: `create_dir_all` の前後および `atomic_replace_file` 直前に親ディレクトリ安全性を検証する。
+pub(super) fn write_port_file_atomic(dir: &Path, port: u16) -> std::io::Result<()> {
+    super::safe_path::validate_local_safe_dir(dir)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     fs::create_dir_all(dir)?;
+    super::safe_path::validate_local_safe_dir(dir)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let target = dir.join("bridge_port.json");
     validate_not_reparse_file(&target)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let seq = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(
-        "bridge_port.json.tmp.{}.{}",
-        std::process::id(),
-        seq
-    ));
+    let tmp = dir.join(format!("bridge_port.json.tmp.{}", random_tmp_suffix()));
     let payload = format!(r#"{{"port":{port}}}"#) + "\n";
     {
         let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(payload.as_bytes())?;
         f.sync_all()?;
     }
-    if let Err(err) = validate_not_reparse_file(&target)
+    if let Err(err) = super::safe_path::validate_local_safe_dir(dir)
+        .and_then(|()| validate_not_reparse_file(&target))
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
-        .and_then(|_| atomic_replace_file(&tmp, &target))
+        .and_then(|()| atomic_replace_file(&tmp, &target))
     {
         let _ = fs::remove_file(&tmp);
         return Err(err);
@@ -311,10 +331,15 @@ pub(super) fn port_file_matches(path: &Path, port: u16) -> bool {
     val.get("port").and_then(serde_json::Value::as_u64) == Some(u64::from(port))
 }
 
-/// ブラウザ拡張フォルダ (`extension/bridge_port.json`) およびユーザー書き込み可能領域へポート番号を同期する。
+/// ブラウザ拡張フォルダ (`extension/bridge_port.json`) および Tauri `app_paths::local_data_dir` 由来の
+/// ユーザー書き込み可能領域へポート番号を同期する。
 /// Program Files 等の読み取り専用インストール先への書き込み失敗時はエラー種別を明示ログ出力し、
 /// ユーザー領域への同期＋拡張側のフォールバック探索へ委ねる。
-pub(super) fn write_extension_port_file(bridge_dir: &Path, port: u16) -> Option<String> {
+pub(super) fn write_extension_port_file(
+    bridge_dir: &Path,
+    local_data: Option<&Path>,
+    port: u16,
+) -> Option<String> {
     let mut warning = None;
     let ext_dir = bridge_dir.join("extension");
     let ext_port_file = ext_dir.join("bridge_port.json");
@@ -343,14 +368,13 @@ pub(super) fn write_extension_port_file(bridge_dir: &Path, port: u16) -> Option<
             }
         }
     }
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        let user_sync_dir = PathBuf::from(local_app_data).join("KonoAssetPlus");
-        if let Err(err) = write_port_file_atomic(&user_sync_dir, port) {
-            log::warn!(
-                "Failed to sync user-writable bridge_port.json at {}: {err}",
-                user_sync_dir.display()
-            );
-        }
+    if let Some(user_sync_dir) = local_data
+        && let Err(err) = write_port_file_atomic(user_sync_dir, port)
+    {
+        log::warn!(
+            "Failed to sync user-writable bridge_port.json at {}: {err}",
+            user_sync_dir.display()
+        );
     }
     warning
 }

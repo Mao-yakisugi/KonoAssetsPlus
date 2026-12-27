@@ -14,7 +14,7 @@ impl AssetVolumeStatisticsCache {
     pub fn set_cache(&mut self, cache: Vec<AssetVolumeStatistics>) {
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_millis();
 
         self.cache = Some((cache, millis));
@@ -25,10 +25,13 @@ impl AssetVolumeStatisticsCache {
 
         let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_millis();
 
-        if current_time - last_updated < ASSET_VOLUME_CACHE_EXPIRE_MS {
+        if current_time
+            .checked_sub(*last_updated)
+            .is_some_and(|elapsed| elapsed < ASSET_VOLUME_CACHE_EXPIRE_MS)
+        {
             Some(cache)
         } else {
             None

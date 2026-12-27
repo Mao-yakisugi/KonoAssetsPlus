@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   containsPlaceholder,
+  containsUpstreamReference,
   validateUpdaterConfig,
 } from './verify-updater-config.mjs'
 
@@ -33,8 +34,7 @@ export function validateDownloadUrl(url) {
   if (parsed.protocol !== 'https:') {
     throw new Error(`Download URL must use https://: "${trimmed}"`)
   }
-  const lower = trimmed.toLowerCase()
-  if (lower.includes('konoasset.dev') || lower.includes('siloneco/konoasset')) {
+  if (containsUpstreamReference(trimmed)) {
     throw new Error(`Download URL must not point to upstream KonoAsset: "${trimmed}"`)
   }
   if (containsPlaceholder(trimmed)) {
@@ -114,8 +114,7 @@ export function generateUpdaterManifest({
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     throw new Error(`Invalid GitHub repository identifier: "${repository}"`)
   }
-  const lowerRepo = repo.toLowerCase()
-  if (lowerRepo === 'siloneco/konoasset' || containsPlaceholder(repo)) {
+  if (containsUpstreamReference(repo) || containsPlaceholder(repo)) {
     throw new Error(`Refusing repository for updater manifest: "${repo}"`)
   }
   const tagName = String(tag ?? '').trim()

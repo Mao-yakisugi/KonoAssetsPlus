@@ -8,8 +8,40 @@ use subtle::ConstantTimeEq;
 use super::{
     TOKEN,
     routes::{Access, Resolution, Route},
-    sessions::DashboardSessions,
+    sessions::{DashboardSessions, ExchangeResult},
 };
+use sha2::{Digest, Sha256};
+
+fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        key_block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut o_key_pad = [0x5cu8; BLOCK_SIZE];
+    let mut i_key_pad = [0x36u8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        o_key_pad[i] ^= key_block[i];
+        i_key_pad[i] ^= key_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(i_key_pad);
+    inner.update(msg);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(o_key_pad);
+    outer.update(inner_hash);
+    let digest = outer.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
 
 type Denial = (StatusCode, &'static str);
 const ORIGIN_DENIED: Denial = (StatusCode::FORBIDDEN, "Origin not allowed");
@@ -184,6 +216,15 @@ impl Policy {
             .is_valid_session(supplied)
     }
 
+    pub(super) fn health_challenge_proof(&self, challenge: &str) -> Option<String> {
+        let token = self.token.read().unwrap_or_else(|e| e.into_inner());
+        if token.is_empty() {
+            return None;
+        }
+        let msg = format!("konoasset-bridge-health-v1:{challenge}:{}", self.port);
+        Some(hmac_sha256_hex(token.as_bytes(), msg.as_bytes()))
+    }
+
     pub(super) fn issue_dashboard_code(&self) -> anyhow::Result<String> {
         self.dashboard_sessions
             .lock()
@@ -191,7 +232,7 @@ impl Policy {
             .issue_code()
     }
 
-    pub(super) fn exchange_dashboard_code(&self, code: &str) -> anyhow::Result<Option<String>> {
+    pub(super) fn exchange_dashboard_code(&self, code: &str) -> anyhow::Result<ExchangeResult> {
         self.dashboard_sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())

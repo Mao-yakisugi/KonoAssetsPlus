@@ -178,45 +178,163 @@ pub(crate) fn flush_unlocked(app: &crate::App, body: &Value) -> Result<Value> {
     )
 }
 
-fn flush(ctx: &Context, allow_if_running: bool) -> Result<Value> {
-    ctx.check_identity()?;
-    let ids:Vec<i64>=ctx.conn()?.prepare("SELECT booth_item_id FROM booth_crawl_list WHERE list_type='purchased' AND status='pending' ORDER BY added_at DESC")?
-        .query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    if ids.is_empty() {
-        return Ok(json!({"registeredCount":0,"skippedExistingCount":0,"pendingCount":0}));
+fn collect_auto_flush_pending_ids(app: &crate::App) -> Result<Vec<i64>> {
+    let ctx = app
+        .lock()
+        .map_err(|_| anyhow::anyhow!("設定を取得できません"))?;
+    if ctx.config["auto_flush_on_exit"] != true
+        || ctx.config["booth_auto_register_purchased"] != true
+        || ctx.config["share_original"] == true
+        || ctx.library_id.is_none()
+    {
+        return Ok(Vec::new());
     }
-    register::booth(
-        ctx,
+    ctx.check_identity()?;
+    let ids = ctx
+        .conn()?
+        .prepare("SELECT booth_item_id FROM booth_crawl_list WHERE list_type='purchased' AND status='pending' ORDER BY added_at DESC")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    Ok(ids)
+}
+
+/// MEDIUM-01: 終了時自動フラッシュでも `Mutex<Context>` を保持したまま外部 HTTP 通信を行わないよう、
+/// `flush_unlocked` と同じく 3 フェーズ（短時間ロック抽出 → ロック外サムネイル取得 → 再検証＋書き込み）で実行する。
+pub fn auto_flush_on_exit(app: &crate::App) -> Result<()> {
+    let ids = collect_auto_flush_pending_ids(app)?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    register::booth_items_unlocked(app, &json!({"defaultTags":["自動登録"]}), &ids, &[], false)?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn auto_flush_on_exit_with<F>(app: &crate::App, thumb_fetcher: F) -> Result<()>
+where
+    F: FnMut(i64, &str) -> Option<(&'static str, Vec<u8>)>,
+{
+    let ids = collect_auto_flush_pending_ids(app)?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    register::booth_items_unlocked_with(
+        app,
         &json!({"defaultTags":["自動登録"]}),
         &ids,
         &[],
-        allow_if_running,
-    )
-}
-
-pub fn auto_flush_on_exit(ctx: &mut Context) -> Result<()> {
-    if ctx.config["auto_flush_on_exit"] == true
-        && ctx.config["booth_auto_register_purchased"] == true
-        && ctx.library_id.is_some()
-    {
-        flush(ctx, false)?;
-    }
+        false,
+        thumb_fetcher,
+    )?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_strict_booth_item_id;
+    use super::{auto_flush_on_exit_with, parse_strict_booth_item_id};
+    use serde_json::json;
+    use std::{
+        fs,
+        sync::{Arc, Mutex},
+    };
+
+    struct TestRootGuard(Option<std::ffi::OsString>);
+    impl Drop for TestRootGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("KONOASSET_TEST_ROOT", v),
+                    None => std::env::remove_var("KONOASSET_TEST_ROOT"),
+                }
+            }
+        }
+    }
 
     #[test]
     fn booth_item_id_requires_strict_positive_digits() {
         assert_eq!(parse_strict_booth_item_id("123456").unwrap(), 123456);
         assert_eq!(parse_strict_booth_item_id(" 98765 ").unwrap(), 98765);
-        for bad in ["", "0", "-123", "+123", "123\" onclick=alert(1)", "123abc", "12_34"] {
+        for bad in [
+            "",
+            "0",
+            "-123",
+            "+123",
+            "123\" onclick=alert(1)",
+            "123abc",
+            "12_34",
+        ] {
             assert!(
                 parse_strict_booth_item_id(bad).is_err(),
                 "expected '{bad}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn medium01_auto_flush_on_exit_releases_context_lock_during_http_fetch() -> anyhow::Result<()> {
+        let _lock = crate::config::TEST_ROOT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir()?;
+        let _guard = TestRootGuard(std::env::var_os("KONOASSET_TEST_ROOT"));
+        unsafe {
+            std::env::set_var("KONOASSET_TEST_ROOT", dir.path());
+        }
+        let lib = dir.path().join("test_konoasset_data");
+        let plugin = dir.path().join("plugin_data_test");
+        fs::create_dir_all(lib.join("metadata"))?;
+        fs::create_dir_all(lib.join("images"))?;
+        fs::create_dir_all(&plugin)?;
+        for file in [
+            "avatars.json",
+            "avatarWearables.json",
+            "worldObjects.json",
+            "otherAssets.json",
+        ] {
+            fs::write(
+                lib.join("metadata").join(file),
+                r#"{"version":3,"data":[]}"#,
+            )?;
+        }
+        let cfg_path = plugin.join("config.json");
+        fs::write(
+            &cfg_path,
+            serde_json::to_vec(&json!({
+                "konoasset_data_dir": lib.to_string_lossy(),
+                "plugin_data_dir": plugin.to_string_lossy(),
+                "port": crate::config::TEST_PORT,
+                "auto_flush_on_exit": true,
+                "booth_auto_register_purchased": true,
+                "share_original": false,
+                "allow_write_while_running": true,
+                "api_token": "tok-auto-flush-test"
+            }))?,
+        )?;
+        let ctx = crate::Context::open(cfg_path)?;
+        {
+            let db = ctx.conn()?;
+            db.execute(
+                "INSERT INTO booth_crawl_list (booth_item_id, list_type, title, creator, url, thumbnail_url, status, added_at) VALUES (?1, 'purchased', 'Auto Flush Item', 'Shop A', 'https://booth.pm/ja/items/888001', 'https://booth.pximg.net/test.png', 'pending', '2026-01-01T00:00:00Z')",
+                [888001_i64],
+            )?;
+        }
+        let app: crate::App = Arc::new(Mutex::new(ctx));
+        let mut saw_unlocked_fetch = false;
+        let app_check = app.clone();
+        auto_flush_on_exit_with(&app, |bid, _url| {
+            assert_eq!(bid, 888001);
+            // ロック外で実行されていれば try_lock() が即座に成功する
+            assert!(
+                app_check.try_lock().is_ok(),
+                "Mutex<Context> must NOT be held during external HTTP thumbnail fetch in auto_flush_on_exit"
+            );
+            saw_unlocked_fetch = true;
+            None
+        })?;
+        assert!(
+            saw_unlocked_fetch,
+            "pending purchased item should invoke thumbnail fetcher outside the lock"
+        );
+        Ok(())
     }
 }

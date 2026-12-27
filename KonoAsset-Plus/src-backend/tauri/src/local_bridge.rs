@@ -37,7 +37,10 @@ use files::{
     build_roots, configured_port, find_bridge, resolve_config_path, write_configured_port,
     write_extension_port_file,
 };
-use ports::{is_tcp_open, probe_konoasset_health, suggest_free_port};
+use ports::{
+    is_tcp_open, probe_konoasset_health, probe_konoasset_health_with_challenge,
+    probe_verified_bridge_port, suggest_free_port,
+};
 use process::{
     LAST_EXIT_CODE, STARTING, stop_managed_bridge, wait_until_managed_running, wait_until_running,
 };
@@ -102,7 +105,7 @@ pub fn start_and_wait(
     {
         let warning = found
             .as_ref()
-            .and_then(|b| write_extension_port_file(&b.dir, active_port));
+            .and_then(|b| write_extension_port_file(&b.dir, local_data.as_deref(), active_port));
         return LocalBridgeStatus {
             running: true,
             exe_found: found.is_some(),
@@ -124,15 +127,16 @@ pub fn start_and_wait(
         };
     }
 
+    let local_data_for_sync = local_data.clone();
     LAST_EXIT_CODE.store(0, Ordering::Release);
     std::thread::spawn(move || run(resources, local_data));
     let started_port = wait_until_managed_running(START_TIMEOUT);
     let running = started_port.is_some();
     let active_port = started_port.unwrap_or(configured);
     let warning = if running {
-        found
-            .as_ref()
-            .and_then(|b| write_extension_port_file(&b.dir, active_port))
+        found.as_ref().and_then(|b| {
+            write_extension_port_file(&b.dir, local_data_for_sync.as_deref(), active_port)
+        })
     } else {
         None
     };
@@ -194,17 +198,28 @@ fn port_change_rejection(
     ))
 }
 
+pub fn probe_bridge_port_for_app(
+    resources: Option<PathBuf>,
+    local_data: Option<PathBuf>,
+    port: u16,
+) -> BridgePortCheckResult {
+    let token = read_configured_token(resources, local_data);
+    probe_verified_bridge_port(port, token.as_deref(), verified_managed_port())
+}
+
 fn preflight_port_change(
     port: u16,
     previous_port: u16,
     found: Option<&files::Bridge>,
+    local_data: Option<&Path>,
+    api_token: Option<&str>,
 ) -> Option<SetBridgePortResult> {
-    let check = probe_bridge_port(port);
+    let check = probe_verified_bridge_port(port, api_token, verified_managed_port());
     if check.state == BridgePortState::OccupiedByBridge
         && port == previous_port
         && verified_managed_port() == Some(port)
     {
-        let warning = found.and_then(|b| write_extension_port_file(&b.dir, port));
+        let warning = found.and_then(|b| write_extension_port_file(&b.dir, local_data, port));
         return Some(SetBridgePortResult {
             ok: true,
             port,
@@ -287,7 +302,14 @@ pub fn set_port_and_restart(
     if configured_port(&cfg_path) != previous_port {
         return port_change_failure(port, previous_port, "CONFIG_CHANGED", None, None);
     }
-    if let Some(result) = preflight_port_change(port, previous_port, found.as_ref()) {
+    let api_token = read_configured_token(resources.clone(), local_data.clone());
+    if let Some(result) = preflight_port_change(
+        port,
+        previous_port,
+        found.as_ref(),
+        local_data.as_deref(),
+        api_token.as_deref(),
+    ) {
         return result;
     }
 
@@ -295,7 +317,11 @@ pub fn set_port_and_restart(
     let had_pipe = stop_managed_bridge(previous_port);
 
     // M-5: 外部起動ブリッジが旧ポートで稼働中の場合は config.json / bridge_port.json を書き換えず不整合を防ぐ。
-    if !had_pipe && previous_port != port && probe_konoasset_health(previous_port).is_some() {
+    let external_running = match api_token.as_deref() {
+        Some(tok) => probe_konoasset_health_with_challenge(previous_port, tok).is_some(),
+        None => probe_konoasset_health(previous_port).is_some(),
+    };
+    if !had_pipe && previous_port != port && external_running {
         return port_change_failure(
             previous_port,
             previous_port,
@@ -350,7 +376,7 @@ pub fn set_port_and_restart(
         );
     }
 
-    write_extension_port_file(&bridge.dir, port);
+    write_extension_port_file(&bridge.dir, local_data.as_deref(), port);
     SetBridgePortResult {
         ok: true,
         port,

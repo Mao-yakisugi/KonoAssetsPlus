@@ -190,7 +190,13 @@ impl Stage {
     }
 }
 
-pub(super) fn upload(dir: &Path, method: &str, body: &Value, allow: bool) -> Result<Value> {
+pub(super) fn upload_with_policy(
+    dir: &Path,
+    method: &str,
+    body: &Value,
+    allow: bool,
+    check_commit: impl FnOnce(bool) -> Result<()>,
+) -> Result<Value> {
     let mut stage = Stage {
         root: tempfile::Builder::new()
             .prefix(&format!("kap_{method}_stage_"))
@@ -205,7 +211,13 @@ pub(super) fn upload(dir: &Path, method: &str, body: &Value, allow: bool) -> Res
         "zip" => stage.zip(body)?,
         _ => bail!("Unsupported installation method"),
     }
-    commit(dir, &stage.locate()?, body["overwrite"] == true, allow)
+    commit_with_policy(
+        dir,
+        &stage.locate()?,
+        body["overwrite"] == true,
+        allow,
+        check_commit,
+    )
 }
 
 fn summary(m: &Value) -> Value {
@@ -214,6 +226,16 @@ fn summary(m: &Value) -> Value {
 }
 
 fn commit(dir: &Path, root: &Path, overwrite: bool, allow: bool) -> Result<Value> {
+    commit_with_policy(dir, root, overwrite, allow, |_| Ok(()))
+}
+
+fn commit_with_policy(
+    dir: &Path,
+    root: &Path,
+    overwrite: bool,
+    allow: bool,
+    check_commit: impl FnOnce(bool) -> Result<()>,
+) -> Result<Value> {
     let (manifest, warnings) = parse(root)?;
     let native = manifest["runtime"] == "native";
     ensure!(
@@ -223,6 +245,8 @@ fn commit(dir: &Path, root: &Path, overwrite: bool, allow: bool) -> Result<Value
     let pid = text(&manifest["id"]);
     let dest = dir.join(pid);
     check_path(dir, &dest)?;
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let existed = dest.exists();
     if existed && !overwrite {
         return Err(std::io::Error::new(
@@ -272,7 +296,10 @@ fn commit(dir: &Path, root: &Path, overwrite: bool, allow: bool) -> Result<Value
         "Manifest changed during installation"
     );
     let digest = hash(&new)?;
-    let mut data = state(dir)?;
+    #[cfg(test)]
+    crate::library_io::pause_for_test("plugins_install_before_commit");
+    check_commit(native)?;
+    let mut data = state_locked(dir)?;
     let item = entry(&mut data, pid);
     if !existed || native || item.get("trust").is_some() {
         *item = json!({"enabled":false,"storage":item["storage"]});
@@ -286,7 +313,7 @@ fn commit(dir: &Path, root: &Path, overwrite: bool, allow: bool) -> Result<Value
     }
     let outcome = (|| -> Result<()> {
         fs::rename(&new, &dest)?;
-        if let Err(e) = save(dir, &data) {
+        if let Err(e) = save_locked(dir, &data) {
             fs::rename(&dest, &new)?;
             return Err(e);
         }
@@ -348,7 +375,9 @@ fn is_retired(meta: &Value, pid: &str) -> bool {
 
 pub(super) fn bundled_list(dir: &Path, bundled: &Path) -> Result<Value> {
     let (root, meta) = pack(bundled)?;
-    let data = state(dir)?;
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let data = state_locked(dir)?;
     let installed = dirs(dir)?
         .into_iter()
         .filter_map(|p| parse(&p).ok())
@@ -535,11 +564,17 @@ fn is_system_dir(path: &Path) -> bool {
     {
         let norm = path.to_string_lossy().to_ascii_lowercase();
         let norm = norm.strip_prefix(r"\\?\").unwrap_or(&norm);
-        let mut forbidden: Vec<String> = ["WINDIR", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"]
-            .into_iter()
-            .filter_map(|k| std::env::var(k).ok())
-            .map(|v| v.to_ascii_lowercase())
-            .collect();
+        let mut forbidden: Vec<String> = [
+            "WINDIR",
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+        ]
+        .into_iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(|v| v.to_ascii_lowercase())
+        .collect();
         forbidden.extend([
             r"c:\windows".to_owned(),
             r"c:\program files".to_owned(),
@@ -566,7 +601,10 @@ fn is_system_dir(path: &Path) -> bool {
 }
 
 fn validate_source_folder(src: &Path) -> Result<()> {
-    ensure!(!is_system_dir(src), "System directory or drive root is not allowed");
+    ensure!(
+        !is_system_dir(src),
+        "System directory or drive root is not allowed"
+    );
     Ok(())
 }
 

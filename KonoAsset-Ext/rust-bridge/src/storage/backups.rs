@@ -754,13 +754,23 @@ mod tests {
         )?;
         let ctx = Context::open(cfg_path)?;
         let backup = create_backup(&ctx, "exact_test", true)?;
-        let id = backup["id"].as_str().context("missing backup id")?.to_owned();
+        let id = backup["id"]
+            .as_str()
+            .context("missing backup id")?
+            .to_owned();
         let prefix: String = id.chars().take(6).collect();
 
         for rejected in [prefix.as_str(), "../escape", "a/b", ""] {
-            let (status, _) = route(&ctx, "/api/backups/delete", Some(&json!({"backup_id": rejected})))?
-                .context("delete route")?;
-            assert_eq!(status, 404, "expected 404 for non-exact backup_id={rejected}");
+            let (status, _) = route(
+                &ctx,
+                "/api/backups/delete",
+                Some(&json!({"backup_id": rejected})),
+            )?
+            .context("delete route")?;
+            assert_eq!(
+                status, 404,
+                "expected 404 for non-exact backup_id={rejected}"
+            );
         }
         assert_eq!(list(&ctx, false)?.len(), 1);
 
@@ -769,6 +779,67 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(res["ok"], true);
         assert!(list(&ctx, false)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn medium01_backup_write_releases_context_lock_before_library_lock_and_io() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let lib = temp.path().join("library");
+        let plugin = temp.path().join("plugin_data");
+        fs::create_dir_all(lib.join("metadata"))?;
+        fs::create_dir_all(&plugin)?;
+        fs::write(
+            lib.join("metadata").join("avatars.json"),
+            r#"{"version":3,"data":[]}"#,
+        )?;
+        let cfg_path = temp.path().join("config.json");
+        let cfg = json!({
+            "konoasset_data_dir": lib.to_string_lossy(),
+            "plugin_data_dir": plugin.to_string_lossy(),
+            "port": 18329,
+            "watch_dirs": [],
+            "unity_projects": []
+        });
+        fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg)?)?;
+        let ctx = Context::open(cfg_path)?;
+        let lib_root = ctx.library_root.clone();
+        let app: crate::App = std::sync::Arc::new(Mutex::new(ctx));
+
+        // 別スレッドが library_lock を握った状態で /api/backups 書き込みを開始しても、
+        // Mutex<Context> が解放済みであるため他リクエストがブロックされないことを検証する。
+        let lib_lock = library_lock(&lib_root)?;
+        let held = lib_lock.lock().unwrap();
+        let app_bg = app.clone();
+        let handle = std::thread::spawn(move || {
+            let guard = app_bg.lock().unwrap();
+            crate::storage::route(
+                &app_bg,
+                guard,
+                "/api/backups",
+                "",
+                Some(&json!({"reason": "nonblocking"})),
+            )
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut acquired_while_io_blocked = false;
+        while std::time::Instant::now() < deadline {
+            if let Ok(guard) = app.try_lock() {
+                drop(guard);
+                acquired_while_io_blocked = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            acquired_while_io_blocked,
+            "Mutex<Context> must be released before waiting on library_lock / disk I/O"
+        );
+        drop(held);
+        let (status, manifest) = handle.join().unwrap()?.context("backup create route")?;
+        assert_eq!(status, 201);
+        assert_eq!(manifest["reason"], "nonblocking");
         Ok(())
     }
 }

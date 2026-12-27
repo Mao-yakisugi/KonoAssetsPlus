@@ -1,7 +1,7 @@
 use super::{
     LIBRARY, Server, assets, error, mcp, plugins, respond,
     routes::{Route, Scope, Target},
-    sessions::DASHBOARD_CODE_TTL,
+    sessions::{DASHBOARD_CODE_TTL, EXCHANGE_RATE_WINDOW, ExchangeResult},
     single, unknown_endpoint,
 };
 use crate::Context;
@@ -72,14 +72,27 @@ fn exchange_code(server: &Server, patch: Option<&Value>) -> anyhow::Result<Respo
         .and_then(Value::as_str)
         .unwrap_or_default();
     match server.policy.exchange_dashboard_code(code)? {
-        Some(session_token) => Ok(respond(
+        ExchangeResult::Issued(session_token) => Ok(respond(
             StatusCode::OK,
             json!({"ok": true, "sessionToken": session_token, "scope": "dashboard"}),
         )),
-        None => Ok(error(
+        ExchangeResult::Invalid => Ok(error(
             StatusCode::UNAUTHORIZED,
             "Invalid or expired dashboard exchange code",
         )),
+        ExchangeResult::RateLimited => {
+            let mut resp = error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many failed dashboard exchange attempts; retry later",
+            );
+            if let Ok(val) =
+                axum::http::HeaderValue::from_str(&EXCHANGE_RATE_WINDOW.as_secs().to_string())
+            {
+                resp.headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, val);
+            }
+            Ok(resp)
+        }
     }
 }
 
@@ -256,7 +269,7 @@ pub(super) fn handle(
         return Ok(response);
     }
     if route.target == Target::Plugins {
-        let snap = plugins::snapshot_context(&ctx)?;
+        let snap = plugins::snapshot_context(&ctx, &server.native)?;
         drop(ctx);
         return plugins::handle(
             &server.app,

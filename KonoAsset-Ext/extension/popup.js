@@ -51,6 +51,15 @@ async function getApiToken() {
 let displayedLibraryId;
 async function bridgeFetch(url, options = {}) {
   const token = await getApiToken();
+  if (token && window.KapPortSync?.ensureAuthenticatedPort) {
+    let targetPort = null;
+    try {
+      targetPort = Number(new URL(url).port);
+    } catch {}
+    if (!targetPort || !(await window.KapPortSync.ensureAuthenticatedPort(targetPort, token))) {
+      throw new Error("Bridge authentication verification failed");
+    }
+  }
   const headers = { ...(options.headers || {}) };
   if (token) headers["X-KonoAsset-Token"] = token;
   if (displayedLibraryId) headers["X-KonoAsset-Library-Id"] = displayedLibraryId;
@@ -253,7 +262,7 @@ document.getElementById("open-dashboard").addEventListener("click", () => {
   if (chrome?.tabs?.create) {
     chrome.tabs.create({ url: `${API_BASE}/` });
   } else {
-    window.open(`${API_BASE}/`, "_blank");
+    window.open(`${API_BASE}/`, "_blank", "noopener,noreferrer");
   }
 });
 

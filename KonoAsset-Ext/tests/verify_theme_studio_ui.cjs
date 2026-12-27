@@ -136,6 +136,11 @@ async function maybeShot(page, filename) {
         convertFileSrc(filePath) { return filePath; },
         async invoke(cmd, args) {
           switch (cmd) {
+            case "get_local_bridge_status":
+            case "get_mcp_status":
+            case "local_bridge_fetch":
+            case "read_plugin_media_chunk":
+              return window.kapTestBridgeCommand(cmd, args);
             case "check_external_metadata_changes": return {hasChanges:false};
             case "plugin:event|listen":
             case "plugin:event|unlisten":
@@ -206,10 +211,6 @@ async function maybeShot(page, filename) {
       }
       const ext = path.extname(filePath).toLowerCase();
       const contentType = MIME[ext] || "application/octet-stream";
-      if (relPath === "/konoasset-plus.js") {
-        const body = read(filePath).replaceAll("http://127.0.0.1:18321", bridge);
-        return route.fulfill({ status: 200, contentType, body });
-      }
       const headers = relPath === "/index.html" ? { "Content-Security-Policy": csp } : {};
       return route.fulfill({ status: 200, contentType, headers, body: fs.readFileSync(filePath) });
     });

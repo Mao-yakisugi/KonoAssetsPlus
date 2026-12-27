@@ -1,7 +1,7 @@
 //! ダウンロード候補の検出とライブラリごとの監視キュー。
 use crate::{
     Context,
-    assets::{self, allowed, copy_unique, flag, hash, local, string, values},
+    assets::{self, copy_unique, flag, hash, local, string, values},
     booth, config,
     protection::check_path,
     store,
@@ -75,8 +75,8 @@ pub(crate) fn route(
             (200, json!({"items":history::discover(&ctx.config)}))
         }
         ("/api/downloads/scan", Some(body)) => (200, history::scan(app, ctx, body)?),
-        ("/api/downloads/import", Some(body)) => imports::import(&ctx, body)?,
-        ("/api/downloads/auto-link", Some(body)) => imports::auto_link(&ctx, body)?,
+        ("/api/downloads/import", Some(body)) => imports::import(app, ctx, body)?,
+        ("/api/downloads/auto-link", Some(body)) => imports::auto_link(app, ctx, body)?,
         _ => return Ok(None),
     };
     Ok(Some(response))

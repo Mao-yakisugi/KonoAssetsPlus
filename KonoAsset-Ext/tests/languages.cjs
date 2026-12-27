@@ -1,7 +1,12 @@
 const fs = require("node:fs");
+const path = require("node:path");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const json = path => JSON.parse(fs.readFileSync(path, "utf8"));
+const extRoot = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(extRoot, "..");
+const fromExt = (...parts) => path.join(extRoot, ...parts);
+const fromRepo = (...parts) => path.join(repoRoot, ...parts);
+const json = filePath => JSON.parse(fs.readFileSync(filePath, "utf8"));
 function check(dicts, japanese) {
   for (const dict of dicts) {
     assert.deepEqual(Object.keys(dict).sort(), Object.keys(dicts[0]).sort());
@@ -14,10 +19,10 @@ function check(dicts, japanese) {
   }
   console.log(dicts.length, Object.keys(dicts[0]).length);
 }
-check(["ja","en","ko","zh-CN","zh-TW"].map(c => json(`extension/locales/${c}.json`)));
-const japanese = json("../KonoAsset-Plus/src/locales/ja-JP.json").data;
-check([json("../KonoAsset-Plus/src/locales/en-US.json").data, japanese,
-  ...["src/locales/en-GB","src/locales/zh-CN","public/plus-locales/ko-KR","public/plus-locales/zh-TW"].map(c => json(`../KonoAsset-Plus/${c}.json`).data)
+check(["ja","en","ko","zh-CN","zh-TW"].map(c => json(fromExt("extension", "locales", `${c}.json`))));
+const japanese = json(fromRepo("KonoAsset-Plus", "src", "locales", "ja-JP.json")).data;
+check([json(fromRepo("KonoAsset-Plus", "src", "locales", "en-US.json")).data, japanese,
+  ...["src/locales/en-GB","src/locales/zh-CN","public/plus-locales/ko-KR","public/plus-locales/zh-TW"].map(c => json(fromRepo("KonoAsset-Plus", `${c}.json`)).data)
 ], japanese);
 const window = {};
 const document = {documentElement:{}, querySelectorAll:()=>[]};
@@ -25,7 +30,7 @@ const fetch = async url => {
   if (url.includes("ko")) await new Promise(r=>setTimeout(r,30));
   return {ok:!url.includes("zh-TW"), json:async()=>({title:url})};
 };
-vm.runInNewContext(fs.readFileSync("extension/i18n.js","utf8"),{window,document,fetch});
+vm.runInNewContext(fs.readFileSync(fromExt("extension", "i18n.js"),"utf8"),{window,document,fetch});
 (async()=>{
   const api = window.KapI18n;
   const calls = [];
@@ -48,7 +53,7 @@ vm.runInNewContext(fs.readFileSync("extension/i18n.js","utf8"),{window,document,
   badFrame.parent = badParent;
   const badPort = { postMessage() {}, close() {} };
   const badDom = { currentScript: { nonce: "dummy" }, head: { append() {} }, body: { append() {} }, createElement: () => ({}) };
-  vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js", "utf8"), {
+  vm.runInNewContext(fs.readFileSync(fromExt("extension", "plugin-frame.js"), "utf8"), {
     window: badFrame, parent: badParent, document: badDom, location: { hash: "", origin: "http://127.0.0.1:18321" },
   });
   badBootstrap({ source: badParent, origin: "http://127.0.0.1:18321", ports: [badPort], data: { id: "demo", permissions: ["i18n"], lang: "ja" } });
@@ -67,7 +72,7 @@ const handshakeToken = "test-handshake-token";
 const replaceCalls = [];
 const loc = { origin: "http://127.0.0.1:18321", pathname: "/plugin-frame", search: "?v=1", hash: `#${handshakeToken}` };
 const historyMock = { replaceState: (...args) => { replaceCalls.push(args); loc.hash = ""; } };
-vm.runInNewContext(fs.readFileSync("extension/plugin-frame.js","utf8"),{window:frame,parent,document:dom,location:loc,history:historyMock});
+vm.runInNewContext(fs.readFileSync(fromExt("extension", "plugin-frame.js"),"utf8"),{window:frame,parent,document:dom,location:loc,history:historyMock});
 assert.equal(replaceCalls.length, 1);
 assert.deepEqual(replaceCalls[0], [null, "", "/plugin-frame?v=1"]);
 assert.equal(loc.hash, "");

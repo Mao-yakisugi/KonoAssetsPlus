@@ -81,7 +81,7 @@
     return built.href;
   }
   function getVerifiedManagedIframeOrigin() {
-    const ipc = window.__KAP_BRIDGE_IPC__;
+    const ipc = getBridgeIpc();
     if (ipc && typeof ipc.getVerifiedOrigin === "function") {
       const managed = ipc.getVerifiedOrigin();
       if (typeof managed !== "string" || !managed) return null;
@@ -169,14 +169,14 @@
   async function _bridgeFetch(url, options = {}) {
     syncBridgeEndpointFromGlobals();
     if (new URL(url).origin !== getVerifiedBridgeOrigin()) throw new Error("Invalid bridge destination");
-    const ipc = window.__KAP_BRIDGE_IPC__;
+    const ipc = getBridgeIpc();
     if (!ipc || typeof ipc.authorizedFetch !== "function") {
       throw new Error("Bridge IPC unavailable");
     }
     return ipc.authorizedFetch(url, options);
   }
   function requireBridgeIpc(method) {
-    const ipc = window.__KAP_BRIDGE_IPC__;
+    const ipc = getBridgeIpc();
     if (!ipc || typeof ipc[method] !== "function") {
       throw new Error(`Dedicated bridge IPC (${method}) unavailable`);
     }

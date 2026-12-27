@@ -23,14 +23,53 @@ const SECRET_KEY_INDICATORS = [
   'tauri_signing_private_key',
 ]
 
+function percentDecodeOnce(input) {
+  return String(input ?? '').replace(/%([0-9a-fA-F]{2})/g, (_, hex) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  )
+}
+
+function normalizeVariants(value) {
+  const variants = []
+  let current = String(value ?? '').toLowerCase()
+  for (let depth = 0; depth <= 3; depth += 1) {
+    variants.push(current)
+    if (depth === 3) break
+    const decoded = percentDecodeOnce(current).toLowerCase()
+    if (decoded === current) break
+    current = decoded
+  }
+  return variants
+}
+
 export function containsPlaceholder(value) {
-  const lower = String(value ?? '').toLowerCase()
-  return PLACEHOLDER_TOKENS.some((token) => lower.includes(token))
+  return normalizeVariants(value).some((variant) =>
+    PLACEHOLDER_TOKENS.some((token) => variant.includes(token)),
+  )
 }
 
 export function containsUpstreamReference(value) {
-  const lower = String(value ?? '').toLowerCase()
-  return lower.includes('konoasset.dev') || lower.includes('siloneco/konoasset')
+  for (const variant of normalizeVariants(value)) {
+    if (variant.includes('konoasset.dev') || variant.includes('siloneco/konoasset')) {
+      return true
+    }
+    const segments = variant.split(/[/\\?#&=]+/).filter(Boolean)
+    for (let i = 0; i + 1 < segments.length; i += 1) {
+      if (segments[i] === 'siloneco' && segments[i + 1].startsWith('konoasset')) {
+        return true
+      }
+    }
+  }
+  try {
+    const parsed = new URL(String(value ?? '').trim())
+    const host = parsed.hostname.replace(/\.+$/, '').toLowerCase()
+    if (host === 'konoasset.dev' || host.endsWith('.konoasset.dev')) {
+      return true
+    }
+  } catch {
+    // non-URL strings (e.g. serialized config) are checked via variants above
+  }
+  return false
 }
 
 export function looksLikePrivateKey(value) {

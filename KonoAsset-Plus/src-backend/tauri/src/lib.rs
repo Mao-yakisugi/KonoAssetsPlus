@@ -50,14 +50,17 @@ mod e2e;
 
 // M-02 / H-02 / F-04: Tauri CSP (`tauri.conf.json`) の強化方針・残存理由と代替多層防御:
 // - `script-src 'self'`, `script-src-attr 'none'`, `worker-src 'self' blob:`, `frame-ancestors 'none'`,
-//   `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` を設定し、`font-src` からループバックを除外済み。
+//   `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` を設定し、
+//   `connect-src` / `img-src` / `media-src` / `font-src` のすべてから `http://127.0.0.1:*` を完全除外済み。
+//   （アセット画像は `konoasset-image:`、プラグインアイコン・テーマ背景画像/動画・カスタムフォントは
+//   検証済み Tauri IPC (`local_bridge_fetch` / `read_plugin_media_chunk`) 経由で取得して `blob:` / `data:` として描画する。）
 // - `style-src 'self' 'unsafe-inline'` は React/Radix/shadcn のインライン style 属性および
 //   `public/konoasset-plus.js` のテーマ切替 `<style>` 注入との互換性のため WebView 制約上維持している
 //   （インラインスクリプト実行は `script-src 'self'; script-src-attr 'none'` で厳格に遮断）。
 // - `connect-src` は `'self' ipc: http://ipc.localhost` に固定し、ループバック直接通信を遮断している。
-// - `frame-src` の `http://127.0.0.1:*` は、ユーザーがローカルブリッジポートを
+// - `frame-src` の `http://127.0.0.1:*` のみ、ユーザーがローカルブリッジポートを
 //   1024..=65535（18322 除外）で変更でき、かつポート占有時に `local_bridge::resolve_launch_port` が
-//   空きループバックポートへ動的退避起動する設計のため、静的 JSON の CSP で単一ポートへ固定できないため維持している。
+//   空きループバックポートへ動的退避起動する設計のため、静的 JSON の CSP で単一ポートへ固定できないため最小範囲として維持している。
 // - 代替多層防御として:
 //   (1) Rust 側 `command/bridge.rs` は `local_bridge::verified_managed_port()` で自アプリ管理下の生存子プロセスが
 //       検証できない限り `X-KonoAsset-Token` 送出および iframe 認証をフェイルクローズで拒否し、

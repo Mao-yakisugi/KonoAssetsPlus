@@ -20,10 +20,11 @@ fn symlink_abort_message(lang: &str) -> &'static str {
     }
 }
 
-fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
+fn copy_tree(source: &Path, target: &Path, locale: &str) -> Result<(), String> {
     fs::create_dir(target).map_err(|e| format!("{}: {e}", target.display()))?;
     for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
         let kind = entry.file_type().map_err(|e| e.to_string())?;
         if entry.file_name() == ".konoasset-plus.uuid" {
             continue;
@@ -32,28 +33,49 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            if entry
-                .metadata()
-                .map_err(|e| e.to_string())?
-                .file_attributes()
-                & 0x400
-                != 0
-            {
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 return Err(format!(
                     "{}: {}",
-                    symlink_abort_message(&dialog_locale(Path::new("."))),
-                    entry.path().display()
+                    symlink_abort_message(locale),
+                    path.display()
                 ));
             }
         }
         if kind.is_dir() {
-            copy_tree(&entry.path(), &dest)?;
+            copy_tree(&path, &dest, locale)?;
         } else if kind.is_file() {
-            let mut input = fs::File::open(entry.path()).map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            let mut input = {
+                use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+                const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(&path)
+                    .map_err(|e| e.to_string())?;
+                let meta = file.metadata().map_err(|e| e.to_string())?;
+                if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(format!(
+                        "{}: {}",
+                        symlink_abort_message(locale),
+                        path.display()
+                    ));
+                }
+                file
+            };
+            #[cfg(not(windows))]
+            let mut input = fs::File::open(&path).map_err(|e| e.to_string())?;
             let mut output = fs::File::create_new(dest).map_err(|e| e.to_string())?;
             std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
         } else {
-            return Err(symlink_abort_message(&dialog_locale(Path::new("."))).into());
+            return Err(format!(
+                "{}: {}",
+                symlink_abort_message(locale),
+                path.display()
+            ));
         }
     }
     Ok(())
@@ -254,7 +276,7 @@ fn approved(local: &Path, source: &Path) -> bool {
         && stamp(source).is_some_and(|s| raw["created"] == s)
 }
 
-fn stage_copy(source: &Path, dest: &Path) -> Result<(), String> {
+fn stage_copy(source: &Path, dest: &Path, locale: &str) -> Result<(), String> {
     if dest.try_exists().map_err(|e| e.to_string())? {
         return Err(format!("保存先が既に存在します {}", dest.display()));
     }
@@ -265,8 +287,8 @@ fn stage_copy(source: &Path, dest: &Path) -> Result<(), String> {
     let stage = parent.join(format!(".plus-copy-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&stage).map_err(|e| e.to_string())?;
     let work = stage.join("data");
-    let result =
-        copy_tree(source, &work).and_then(|_| fs::rename(&work, dest).map_err(|e| e.to_string()));
+    let result = copy_tree(source, &work, locale)
+        .and_then(|_| fs::rename(&work, dest).map_err(|e| e.to_string()));
     // Only remove the temporary directory we created, never the user's destination.
     let _ = fs::remove_dir_all(stage);
     result
@@ -523,7 +545,8 @@ fn select_path(
             target = src.clone();
         } else {
             target = destination;
-            stage_copy(src, &target)?;
+            let locale = dialog_locale(local);
+            stage_copy(src, &target, &locale)?;
         }
     }
     let mut changed = None;
@@ -574,7 +597,8 @@ pub fn prepare_target(
     if approved(&local, &target) || choose_shared(app, &target, &dest)? {
         return Ok((target, true));
     }
-    stage_copy(&target, &dest)?;
+    let locale = dialog_locale(&local);
+    stage_copy(&target, &dest, &locale)?;
     Ok((dest, false))
 }
 
@@ -716,14 +740,42 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let original = root.path().join("source");
         let target = root.path().join("plus");
-        assert!(stage_copy(&original, &target).is_err());
+        assert!(stage_copy(&original, &target, "ja-JP").is_err());
         assert!(!target.exists());
         fs::create_dir(&original).unwrap();
         fs::write(original.join("a"), b"copy").unwrap();
-        stage_copy(&original, &target).unwrap();
+        stage_copy(&original, &target, "ja-JP").unwrap();
         assert_eq!(fs::read(target.join("a")).unwrap(), b"copy");
-        assert!(stage_copy(&original, &target).is_err());
+        assert!(stage_copy(&original, &target, "ja-JP").is_err());
         assert_eq!(fs::read(original.join("a")).unwrap(), b"copy");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_tree_rejects_reparse_point_using_supplied_locale() {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("source");
+        let outside = root.path().join("outside");
+        let target = root.path().join("plus");
+        fs::create_dir_all(&original).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), b"nope").unwrap();
+        let link = original.join("linked_dir");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j"])
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{status:?}");
+
+        let err_ko = stage_copy(&original, &target, "ko-KR").unwrap_err();
+        assert!(err_ko.contains("심볼릭 링크"), "err={err_ko}");
+        assert!(!target.exists());
+
+        let err_en = stage_copy(&original, &target, "en-US").unwrap_err();
+        assert!(err_en.contains("reparse point"), "err={err_en}");
+        let _ = fs::remove_dir(&link);
     }
 
     #[test]

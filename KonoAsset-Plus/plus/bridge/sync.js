@@ -131,7 +131,7 @@
       if (!iframe || !verifiedOrigin || event.origin !== verifiedOrigin || event.source !== iframe.contentWindow) return;
       try {
         const u = new URL(iframe.src);
-        if (u.origin !== verifiedOrigin) return;
+        if (u.origin !== verifiedOrigin || (u.pathname !== "/" && u.pathname !== "/dashboard.html")) return;
       } catch {
         return;
       }
@@ -144,7 +144,7 @@
           const first = _consumedIframeNonces.values().next().value;
           _consumedIframeNonces.delete(first);
         }
-        const ipc = window.__KAP_BRIDGE_IPC__;
+        const ipc = getBridgeIpc();
         if (ipc && typeof ipc.authorizeBridgeIframe === "function") {
           const targetWindow = event.source;
           const targetOrigin = verifiedOrigin;
@@ -164,12 +164,6 @@
         }
         return;
       }
-      try {
-        const u = new URL(iframe.src);
-        if (u.origin !== verifiedOrigin || (u.pathname !== "/" && u.pathname !== "/dashboard.html")) return;
-      } catch {
-        return;
-      }
       if (event.data?.type === "kap-dashboard-language" && EXTENSION_LANGS.includes(event.data.lang)) {
         changeLanguage(event.data.lang);
         return;
@@ -177,10 +171,12 @@
       if (event.data?.type === "kap-unity-action") {
         const requestId = typeof event.data.requestId === "string" ? event.data.requestId : "";
         const action = typeof event.data.action === "string" ? event.data.action : "";
-        const payload = event.data.payload && typeof event.data.payload === "object" ? event.data.payload : {};
+        const payload = event.data.payload;
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+        if (!/^[a-f0-9-]{32,36}$/i.test(requestId)) return;
         const targetWindow = event.source;
         const targetOrigin = verifiedOrigin;
-        if (!requestId || !targetWindow) return;
+        if (!targetWindow) return;
         const reply = (body) => {
           if (targetWindow === iframe.contentWindow && getVerifiedManagedIframeOrigin() === targetOrigin) {
             targetWindow.postMessage({ type: "kap-unity-action-result", requestId, ...body }, targetOrigin);

@@ -26,3 +26,23 @@ class BridgeLifecycleTest(TestCase):
         )
         for file in ("extension/dashboard.html", "bundled_plugins/pack.json"):
             self.assertTrue((root / "KonoAsset-Ext" / file).is_file(), file)
+
+    def test_distribution_excludes_local_plugin_data_directories(self):
+        root = Path(__file__).resolve().parents[2]
+        tauri = root / "KonoAsset-Plus/src-backend/tauri"
+        config = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
+        resources = config["bundle"]["resources"]
+        for src, dst in resources.items():
+            combined = f"{src} -> {dst}".lower().replace("\\", "/")
+            self.assertNotIn("plugin_data", combined, f"Local runtime data must not be bundled: {combined}")
+            self.assertNotIn("test_konoasset_data", combined, f"Local test data must not be bundled: {combined}")
+            self.assertNotIn("start_konoasset_dev.bat", combined, f"Dev launcher must not be bundled: {combined}")
+            self.assertNotIn("start_windows_test.bat", combined, f"Test launcher must not be bundled: {combined}")
+            self.assertNotEqual(
+                src.rstrip("/\\"),
+                "../../../KonoAsset-Ext",
+                "Do not bundle entire KonoAsset-Ext directory (would leak plugin_data/)",
+            )
+        gitignore = (root / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("plugin_data/", gitignore)
+        self.assertIn("plugin_data_test/", gitignore)

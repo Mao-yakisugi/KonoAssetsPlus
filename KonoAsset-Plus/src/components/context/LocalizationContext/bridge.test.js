@@ -1,7 +1,6 @@
 /* global window, document, localStorage, Event */
 import { expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { runInThisContext } from 'node:vm'
+import startPlus from 'virtual:konoasset-plus'
 
 it('keeps the language offline, reconnects, and reverts rejected writes', async () => {
   vi.useFakeTimers()
@@ -11,10 +10,10 @@ it('keeps the language offline, reconnects, and reverts rejected writes', async 
   let online = false
   let scans = 0
   const writes = []
-  vi.stubGlobal('__KAP_BRIDGE_IPC__', {
+  const ipc = {
     authorizedFetch: async (url, options = {}) => globalThis.fetch(url.startsWith('http') ? url : `http://127.0.0.1:18321${url}`, options),
     authorizeBridgeIframe: async () => true,
-  })
+  }
   vi.stubGlobal('fetch', async (url,options={}) => {
     if (!online || url.startsWith('/')) return {ok:false,status:503}
     if (url.endsWith('/api/plugins')) scans++
@@ -26,7 +25,8 @@ it('keeps the language offline, reconnects, and reverts rejected writes', async 
     return {ok:true,json:async()=>({ok:true,token:'dummy',plugins:[],environment:'TEST',targetMatch:true})}
   })
   try {
-    runInThisContext(readFileSync('public/konoasset-plus.js','utf8'))
+    startPlus(() => ipc)
+    expect(window).not.toHaveProperty('__KAP_BRIDGE_IPC__')
     await vi.advanceTimersByTimeAsync(1000)
     expect(scans).toBe(0)
     const select=document.getElementById('kp-ui-lang')
@@ -86,10 +86,10 @@ it('reports unsynced language once after retry fails and translates migration pr
   document.body.innerHTML = '<div id="root"><button data-preference-tab="logs"></button></div>'
   let rejectLangWrites = 0
   let langWriteAttempts = 0
-  vi.stubGlobal('__KAP_BRIDGE_IPC__', {
+  const ipc = {
     authorizedFetch: async (url, options = {}) => globalThis.fetch(url.startsWith('http') ? url : `http://127.0.0.1:18321${url}`, options),
     authorizeBridgeIframe: async () => true,
-  })
+  }
   vi.stubGlobal('fetch', async (url, options = {}) => {
     if (url.startsWith('/')) return { ok: false, status: 503 }
     if (url.endsWith('/api/migration/preview')) {
@@ -133,7 +133,8 @@ it('reports unsynced language once after retry fails and translates migration pr
     }
   })
   try {
-    runInThisContext(readFileSync('public/konoasset-plus.js', 'utf8'))
+    startPlus(() => ipc)
+    expect(window).not.toHaveProperty('__KAP_BRIDGE_IPC__')
     await vi.advanceTimersByTimeAsync(1000)
     const select = document.getElementById('kp-ui-lang')
     const statusMsg = document.getElementById('kp-status-msg')

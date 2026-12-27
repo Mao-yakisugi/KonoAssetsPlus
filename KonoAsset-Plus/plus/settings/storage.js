@@ -47,7 +47,7 @@
     if (raw.includes("\\")) return null;
     const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, "");
     if (stripped.includes("/*")) return null;
-    if (/<\/style|expression\s*\(|javascript\s*:|@import\b|url\s*\(|-webkit-image-set\s*\(|image-set\s*\(|@font-face\b|@namespace\b/i.test(stripped)) {
+    if (/<\/style|expression\s*\(|javascript\s*:|@import\b|url\s*\(|src\s*\(|-webkit-image-set\s*\(|image-set\s*\(|@font-face\b|@namespace\b/i.test(stripped)) {
       return null;
     }
     return raw;

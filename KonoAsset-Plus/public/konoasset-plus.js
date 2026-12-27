@@ -1,6 +1,6 @@
 /* KonoAsset+Plus unified UI module (v1.0.0) */
 /* 編集元は plus/ です。変更後に pnpm run bundle:plus で再生成してください。 */
-(() => {
+((getBridgeIpc = () => null) => {
   if (window.__KAP_NO_EXT__ || window.__KONOASSET_PLUS_LOADED__ || new URLSearchParams(location.search).has("noext")) return;
   window.__KONOASSET_PLUS_LOADED__ = true;
 
@@ -88,7 +88,7 @@
     return built.href;
   }
   function getVerifiedManagedIframeOrigin() {
-    const ipc = window.__KAP_BRIDGE_IPC__;
+    const ipc = getBridgeIpc();
     if (ipc && typeof ipc.getVerifiedOrigin === "function") {
       const managed = ipc.getVerifiedOrigin();
       if (typeof managed !== "string" || !managed) return null;
@@ -176,14 +176,14 @@
   async function _bridgeFetch(url, options = {}) {
     syncBridgeEndpointFromGlobals();
     if (new URL(url).origin !== getVerifiedBridgeOrigin()) throw new Error("Invalid bridge destination");
-    const ipc = window.__KAP_BRIDGE_IPC__;
+    const ipc = getBridgeIpc();
     if (!ipc || typeof ipc.authorizedFetch !== "function") {
       throw new Error("Bridge IPC unavailable");
     }
     return ipc.authorizedFetch(url, options);
   }
   function requireBridgeIpc(method) {
-    const ipc = window.__KAP_BRIDGE_IPC__;
+    const ipc = getBridgeIpc();
     if (!ipc || typeof ipc[method] !== "function") {
       throw new Error(`Dedicated bridge IPC (${method}) unavailable`);
     }
@@ -449,7 +449,7 @@
     if (raw.includes("\\")) return null;
     const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, "");
     if (stripped.includes("/*")) return null;
-    if (/<\/style|expression\s*\(|javascript\s*:|@import\b|url\s*\(|-webkit-image-set\s*\(|image-set\s*\(|@font-face\b|@namespace\b/i.test(stripped)) {
+    if (/<\/style|expression\s*\(|javascript\s*:|@import\b|url\s*\(|src\s*\(|-webkit-image-set\s*\(|image-set\s*\(|@font-face\b|@namespace\b/i.test(stripped)) {
       return null;
     }
     return raw;
@@ -2620,7 +2620,7 @@
       if (!iframe || !verifiedOrigin || event.origin !== verifiedOrigin || event.source !== iframe.contentWindow) return;
       try {
         const u = new URL(iframe.src);
-        if (u.origin !== verifiedOrigin) return;
+        if (u.origin !== verifiedOrigin || (u.pathname !== "/" && u.pathname !== "/dashboard.html")) return;
       } catch {
         return;
       }
@@ -2633,7 +2633,7 @@
           const first = _consumedIframeNonces.values().next().value;
           _consumedIframeNonces.delete(first);
         }
-        const ipc = window.__KAP_BRIDGE_IPC__;
+        const ipc = getBridgeIpc();
         if (ipc && typeof ipc.authorizeBridgeIframe === "function") {
           const targetWindow = event.source;
           const targetOrigin = verifiedOrigin;
@@ -2653,12 +2653,6 @@
         }
         return;
       }
-      try {
-        const u = new URL(iframe.src);
-        if (u.origin !== verifiedOrigin || (u.pathname !== "/" && u.pathname !== "/dashboard.html")) return;
-      } catch {
-        return;
-      }
       if (event.data?.type === "kap-dashboard-language" && EXTENSION_LANGS.includes(event.data.lang)) {
         changeLanguage(event.data.lang);
         return;
@@ -2666,10 +2660,12 @@
       if (event.data?.type === "kap-unity-action") {
         const requestId = typeof event.data.requestId === "string" ? event.data.requestId : "";
         const action = typeof event.data.action === "string" ? event.data.action : "";
-        const payload = event.data.payload && typeof event.data.payload === "object" ? event.data.payload : {};
+        const payload = event.data.payload;
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+        if (!/^[a-f0-9-]{32,36}$/i.test(requestId)) return;
         const targetWindow = event.source;
         const targetOrigin = verifiedOrigin;
-        if (!requestId || !targetWindow) return;
+        if (!targetWindow) return;
         const reply = (body) => {
           if (targetWindow === iframe.contentWindow && getVerifiedManagedIframeOrigin() === targetOrigin) {
             targetWindow.postMessage({ type: "kap-unity-action-result", requestId, ...body }, targetOrigin);
@@ -2814,7 +2810,7 @@
         applyBtn.disabled = true;
         return;
       }
-      const ipc = window.__KAP_BRIDGE_IPC__;
+      const ipc = getBridgeIpc();
       if (!ipc || typeof ipc.checkPort !== "function") {
         setFeedback("", "muted", null);
         applyBtn.disabled = busy;
@@ -2875,7 +2871,7 @@
         setFeedback(extensionText("bridgePortReserved"), "error", fallbackPort);
         return;
       }
-      const ipc = window.__KAP_BRIDGE_IPC__;
+      const ipc = getBridgeIpc();
       if (!ipc || typeof ipc.setPort !== "function") return;
       busy = true;
       applyBtn.disabled = true;
@@ -4431,7 +4427,12 @@
       if (!file) return;
       try {
         const zipBase64 = arrayBufferToBase64(await file.arrayBuffer());
-        const send = (overwrite) => requireBridgeIpc("installPluginPackage").installPluginPackage("zip", { zipBase64, overwrite });
+        const send = (overwrite) =>
+          requireBridgeIpc("installPluginPackage").installPluginPackage("zip", {
+            zipBase64,
+            fileName: file.name,
+            overwrite,
+          });
         let res = await send(false);
         let d = await res.json();
         if (res.status === 409 && d.conflict) {
@@ -5489,7 +5490,7 @@
     const REDACTED_TOKEN_PLACEHOLDER = "<REVEAL_OR_ROTATE_TOKEN>";
     async function revealMcpToken(kind) {
       const normalizedKind = kind === "local_full" ? "local_full" : "read_only";
-      const ipc = window.__KAP_BRIDGE_IPC__;
+      const ipc = getBridgeIpc();
       if (!ipc || typeof ipc.revealMcpToken !== "function") {
         throw new Error("Dedicated MCP token reveal IPC unavailable");
       }
@@ -5654,7 +5655,7 @@
     });
     document.getElementById("kp-mcp-kill-switch")?.addEventListener("click", async () => {
       try {
-        const ipc = window.__KAP_BRIDGE_IPC__;
+        const ipc = getBridgeIpc();
         if (!ipc || typeof ipc.triggerMcpKillSwitch !== "function") {
           throw new Error("Dedicated MCP kill-switch IPC unavailable");
         }
@@ -6901,7 +6902,7 @@
         }
 
         if (applyPort && pendingImport.bridgePort !== getBridgePort()) {
-          const ipc = window.__KAP_BRIDGE_IPC__;
+          const ipc = getBridgeIpc();
           if (ipc && typeof ipc.setPort === "function") {
             try {
               const res = await ipc.setPort(pendingImport.bridgePort);

@@ -1,11 +1,13 @@
 /* KonoAsset-Ext automatic bridge port discovery & sync (MV3 classic script)
- * Security note (H-02 / manifest.json host_permissions constraint):
+ * Security note (H-02 / F-01 / manifest.json host_permissions constraint):
  * - Chrome Manifest V3 match patterns do not support port-range restrictions, and users
  *   can dynamically move the local bridge port across 1024..=65535 (excluding 18322).
- * - Alternative defenses enforced by rust-bridge: (1) explicit extension ID allowlist
- *   (`allowed_extension_ids`), (2) mandatory `X-KonoAsset-Token` for API endpoints,
- *   (3) strict `Host` loopback + active port match verification, and (4) `service === "konoasset-bridge"`
- *   verification during port probing below.
+ * - Alternative defenses enforced by rust-bridge & extension:
+ *   (1) explicit extension ID allowlist (`allowed_extension_ids`),
+ *   (2) mandatory `X-KonoAsset-Token` for API endpoints,
+ *   (3) strict `Host` loopback + active port match verification, and
+ *   (4) F-01: when `api_token` is configured, `verifyBridgePort` requires an HMAC-SHA256
+ *       challenge-response proof bound to `(nonce, port)` before sending `X-KonoAsset-Token`.
  */
 (() => {
   const root = typeof globalThis !== "undefined" ? globalThis : self;
@@ -18,14 +20,104 @@
   ];
   const HEALTH_TIMEOUT_MS = 400;
   const PROBE_TIMEOUT_MS = 300;
+  const AUTH_CACHE_TTL_MS = 30000;
+  const HEALTH_CHALLENGE_PREFIX = "konoasset-bridge-health-v1";
+  const authenticatedPorts = new Map();
 
   function isValidPort(port) {
     const p = Number(port);
     return Number.isInteger(p) && p >= 1024 && p <= 65535 && p !== RESERVED_PORT;
   }
 
-  async function verifyBridgePort(port, timeoutMs = HEALTH_TIMEOUT_MS, externalSignal = null) {
+  function constantTimeEqual(a, b) {
+    if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length || a.length === 0) {
+      return false;
+    }
+    let diff = 0;
+    for (let i = 0; i < a.length; i += 1) {
+      diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    }
+    return diff === 0;
+  }
+
+  function generateChallengeNonce() {
+    const cryptoObj = typeof crypto !== "undefined" ? crypto : root.crypto;
+    if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") return null;
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function computeHealthChallengeProof(apiToken, nonce, port) {
+    const cryptoObj = typeof crypto !== "undefined" ? crypto : root.crypto;
+    if (!cryptoObj?.subtle || typeof TextEncoder === "undefined") return null;
+    const enc = new TextEncoder();
+    const key = await cryptoObj.subtle.importKey(
+      "raw",
+      enc.encode(apiToken),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sig = await cryptoObj.subtle.sign(
+      "HMAC",
+      key,
+      enc.encode(`${HEALTH_CHALLENGE_PREFIX}:${nonce}:${port}`),
+    );
+    return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function getStoredApiToken() {
+    if (typeof chrome !== "undefined" && chrome?.storage?.local) {
+      try {
+        const st = await chrome.storage.local.get({ api_token: "" });
+        return typeof st?.api_token === "string" ? st.api_token.trim() : "";
+      } catch {
+        return "";
+      }
+    }
+    return "";
+  }
+
+  function markPortAuthenticated(port, apiToken) {
+    authenticatedPorts.set(Number(port), { token: apiToken, verifiedAt: Date.now() });
+  }
+
+  function clearAuthenticatedPorts(port = null) {
+    if (port === null) {
+      authenticatedPorts.clear();
+    } else {
+      authenticatedPorts.delete(Number(port));
+    }
+  }
+
+  function isPortAuthenticatedCached(port, apiToken) {
+    const entry = authenticatedPorts.get(Number(port));
+    if (!entry) return false;
+    if (Date.now() - entry.verifiedAt > AUTH_CACHE_TTL_MS) {
+      authenticatedPorts.delete(Number(port));
+      return false;
+    }
+    if (!apiToken) {
+      return entry.token === "" || typeof entry.token === "string";
+    }
+    return constantTimeEqual(entry.token, apiToken);
+  }
+
+  async function verifyBridgePort(port, timeoutMs = HEALTH_TIMEOUT_MS, externalSignal = null, options = {}) {
     if (!isValidPort(port)) return false;
+    const token =
+      options && Object.prototype.hasOwnProperty.call(options, "apiToken")
+        ? String(options.apiToken || "").trim()
+        : await getStoredApiToken();
+    let nonce = null;
+    if (token) {
+      nonce = generateChallengeNonce();
+      if (!nonce) {
+        clearAuthenticatedPorts(port);
+        return false;
+      }
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const onAbort = () => ctrl.abort();
@@ -37,26 +129,54 @@
       externalSignal.addEventListener("abort", onAbort, { once: true });
     }
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      const url = nonce
+        ? `http://127.0.0.1:${port}/api/health?challenge=${encodeURIComponent(nonce)}`
+        : `http://127.0.0.1:${port}/api/health`;
+      const res = await fetch(url, {
         method: "GET",
         cache: "no-store",
         redirect: "error",
         credentials: "omit",
         signal: ctrl.signal,
       });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        clearAuthenticatedPorts(port);
+        return false;
+      }
       const data = await res.json();
-      return Boolean(
-        data &&
-          data.ok === true &&
-          data.service === "konoasset-bridge",
-      );
+      if (!data || data.ok !== true || data.service !== "konoasset-bridge") {
+        clearAuthenticatedPorts(port);
+        return false;
+      }
+      if (token) {
+        if (typeof data.challengeProof !== "string" || !/^[0-9a-f]{64}$/i.test(data.challengeProof)) {
+          clearAuthenticatedPorts(port);
+          return false;
+        }
+        const expected = await computeHealthChallengeProof(token, nonce, port);
+        if (!expected || !constantTimeEqual(data.challengeProof.toLowerCase(), expected)) {
+          clearAuthenticatedPorts(port);
+          return false;
+        }
+        markPortAuthenticated(port, token);
+      } else {
+        markPortAuthenticated(port, "");
+      }
+      return true;
     } catch {
+      clearAuthenticatedPorts(port);
       return false;
     } finally {
       clearTimeout(timer);
       if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
     }
+  }
+
+  async function ensureAuthenticatedPort(port, apiToken, timeoutMs = HEALTH_TIMEOUT_MS) {
+    if (!isValidPort(port)) return false;
+    const token = String(apiToken || "").trim();
+    if (isPortAuthenticatedCached(port, token)) return true;
+    return verifyBridgePort(port, timeoutMs, null, { apiToken: token });
   }
 
   async function readPortFromFile() {
@@ -154,6 +274,8 @@
     RESERVED_PORT,
     isValidPort,
     verifyBridgePort,
+    ensureAuthenticatedPort,
+    clearAuthenticatedPorts,
     readPortFromFile,
     getStoredPort,
     setStoredPort,

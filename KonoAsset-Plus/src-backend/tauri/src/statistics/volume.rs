@@ -134,12 +134,7 @@ async fn calculate_asset_volume_for_path(path: PathBuf) -> Result<u64, String> {
     let mut total_size = 0;
 
     if let Ok(mut entries) = tokio::fs::read_dir(path).await {
-        while let Ok(entry) = entries.next_entry().await {
-            if entry.is_none() {
-                break;
-            }
-
-            let entry = entry.unwrap();
+        while let Ok(Some(entry)) = entries.next_entry().await {
             let path = entry.path();
 
             if path.is_file() {

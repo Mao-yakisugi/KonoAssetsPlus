@@ -209,15 +209,45 @@ impl Manager {
         self.lock_state().limit = limit.clamp(1, 20);
     }
 
+    pub(crate) fn stop_generation(&self) -> u64 {
+        self.lock_state().stop_generation
+    }
+
     pub fn start(&self, dir: &Path, id: &str, allow: bool) -> Result<Value> {
         // Re-verify manifest/files on disk outside the process-manager lock.
         let spec = super::verified(dir, id, allow)?;
-        self.launch_spec(id, &spec)
+        self.launch_spec_with_generation(id, &spec, None)
     }
 
+    pub(crate) fn start_with_generation(
+        &self,
+        dir: &Path,
+        id: &str,
+        allow: bool,
+        expected_generation: u64,
+    ) -> Result<Value> {
+        let spec = super::verified(dir, id, allow)?;
+        self.launch_spec_with_generation(id, &spec, Some(expected_generation))
+    }
+
+    #[cfg(test)]
     fn launch_spec(&self, id: &str, spec: &Value) -> Result<Value> {
+        self.launch_spec_with_generation(id, spec, None)
+    }
+
+    fn launch_spec_with_generation(
+        &self,
+        id: &str,
+        spec: &Value,
+        expected_generation: Option<u64>,
+    ) -> Result<Value> {
         let generation = {
             let mut state = self.lock_state();
+            if let Some(expected) = expected_generation
+                && state.stop_generation != expected
+            {
+                bail!("停止要求によりプラグイン起動を中止しました");
+            }
             if let Some(plugin) = state.plugins.get_mut(id)
                 && plugin.running()
             {

@@ -47,7 +47,7 @@
         applyBtn.disabled = true;
         return;
       }
-      const ipc = window.__KAP_BRIDGE_IPC__;
+      const ipc = getBridgeIpc();
       if (!ipc || typeof ipc.checkPort !== "function") {
         setFeedback("", "muted", null);
         applyBtn.disabled = busy;
@@ -108,7 +108,7 @@
         setFeedback(extensionText("bridgePortReserved"), "error", fallbackPort);
         return;
       }
-      const ipc = window.__KAP_BRIDGE_IPC__;
+      const ipc = getBridgeIpc();
       if (!ipc || typeof ipc.setPort !== "function") return;
       busy = true;
       applyBtn.disabled = true;

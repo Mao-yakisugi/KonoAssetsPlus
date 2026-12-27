@@ -1,4 +1,4 @@
-﻿const { test } = require("node:test");
+const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -174,11 +174,63 @@ test("配布用ブリッジで認証、フォルダー取り込み、サムネ�
     assert.equal(preview.status, 200);
     assert.equal((await preview.json()).ok, true);
   });
-  await t.test("Edge でダッシュボードの交換コードを一度だけ使用できる", async (browserTest) => {
+  await t.test("ダッシュボード交換コードの単発消費、スコープ分離、plugin-frame CSP を HTTP で検証する", async () => {
+    // 1. 不正な交換コードは 401 で拒否される
+    const denied = await fetch(origin + "/api/dashboard-session/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "a".repeat(64) }),
+    });
+    assert.equal(denied.status, 401);
+
+    // 2. マスター認証で発行した交換コードは 1 回だけ dashboard スコープのセッションへ交換できる
     const issued = await post("/api/dashboard-session/issue", {});
     assert.equal(issued.status, 200);
     const { code } = await issued.json();
-    const browser = await chromium.launch({ channel: "msedge", headless: true });
+    assert.ok(typeof code === "string" && code.length >= 32);
+
+    const exchange = await fetch(origin + "/api/dashboard-session/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    assert.equal(exchange.status, 200);
+    const session = await exchange.json();
+    assert.equal(session.scope, "dashboard");
+    assert.ok(typeof session.sessionToken === "string" && session.sessionToken.startsWith("kap_dash_"));
+
+    // 3. 同一コードの再利用は 401 で拒否される（リプレイ防止）
+    const replay = await fetch(origin + "/api/dashboard-session/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    assert.equal(replay.status, 401);
+
+    // 4. dashboard スコープのトークンは通常設定読み取りのみ許可され、Admin API は 403 で遮断される
+    const sessionHeaders = { "X-KonoAsset-Token": session.sessionToken };
+    assert.equal((await fetch(origin + "/api/config", { headers: sessionHeaders })).status, 200);
+    assert.equal((await fetch(origin + "/api/mcp/status", { headers: sessionHeaders })).status, 403);
+
+    // 5. /plugin-frame は frame-ancestors 'self' と sandbox allow-scripts の CSP を付与する
+    const frameResponse = await fetch(origin + "/plugin-frame");
+    assert.equal(frameResponse.status, 200);
+    const csp = frameResponse.headers.get("content-security-policy");
+    assert.match(csp, /frame-ancestors 'self'/);
+    assert.match(csp, /sandbox allow-scripts/);
+  });
+  await t.test("Edge でダッシュボードの交換コードを一度だけ使用できる", async (browserTest) => {
+    let browser;
+    try {
+      browser = await chromium.launch({ channel: "msedge", headless: true });
+    } catch (err) {
+      if (process.env.CI) throw err;
+      browserTest.skip(`Headless Edge unavailable in this environment: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+      return;
+    }
+    const issued = await post("/api/dashboard-session/issue", {});
+    assert.equal(issued.status, 200);
+    const { code } = await issued.json();
     try {
       const page = await browser.newPage();
       await page.route("**/*", (route) => {
@@ -188,13 +240,33 @@ test("配布用ブリッジで認証、フォルダー取り込み、サムネ�
         return route.fulfill({ contentType: "text/html", body:
           '<script>window.addEventListener("message", e => {' +
           'if(e.origin === location.origin && e.source === frames[0] && e.data.type === "kap-bridge-ready")' +
-          'e.source.postMessage({type:"kap-bridge-code",nonce:e.data.nonce,code:' + JSON.stringify(code) +
-          '},location.origin)})</script><iframe src="/dashboard.html"></iframe>' });
+          'window.readyNonce=e.data.nonce})</script><iframe src="/dashboard.html"></iframe>' });
+      });
+      await page.goto(origin + "/test-parent");
+      await page.waitForFunction(() => !!window.readyNonce);
+      const frame = page.frames().find(f => f.url() === origin + "/dashboard.html");
+      assert.ok(frame);
+      await browserTest.test("言語通知や不一致の nonce では送信先を確定しない", async () => {
+        await page.evaluate((code) => new Promise(resolve => {
+          const child = frames[0];
+          child.addEventListener("message", function received(e) {
+            if (e.data.type !== "kap-bridge-code") return;
+            child.removeEventListener("message", received);
+            resolve();
+          });
+          child.postMessage({type:"konoassets-plus-lang", lang:"ja"}, location.origin);
+          child.postMessage({type:"kap-bridge-code", nonce:"wrong", code}, location.origin);
+        }), code);
+        assert.equal(await frame.evaluate(() => appOrigin), null);
+        assert.equal(await frame.evaluate(() => invokeParentUnityAction("send_asset", {})), null);
       });
       const [exchange] = await Promise.all([
         page.waitForResponse(origin + "/api/dashboard-session/exchange", { timeout: 10000 }),
-        page.goto(origin + "/test-parent"),
+        page.evaluate(code => frames[0].postMessage(
+          {type:"kap-bridge-code", nonce:window.readyNonce, code}, location.origin
+        ), code),
       ]);
+      await frame.waitForFunction(() => appOrigin === location.origin && !_authHandshakeNonce);
       assert.equal(exchange.status(), 200);
       const session = await exchange.json();
       assert.equal(session.scope, "dashboard");
@@ -203,6 +275,29 @@ test("配布用ブリッジで認証、フォルダー取り込み、サムネ�
       assert.equal((await fetch(origin + "/api/config", { headers: sessionHeaders })).status, 200);
       assert.equal((await fetch(origin + "/api/mcp/status", { headers: sessionHeaders })).status, 403);
       assert.equal((await post("/api/dashboard-session/exchange", { code })).status, 401);
+      await browserTest.test("単独表示は交換済みセッションだけを受け付ける", async () => {
+        const standalone = await browser.newPage();
+        try {
+          await standalone.goto(origin + "/dashboard.html");
+          const gate = standalone.locator("#kap-token-gate");
+          const input = gate.locator("input");
+          await input.fill("a".repeat(64));
+          const [denied] = await Promise.all([
+            standalone.waitForResponse(origin + "/api/dashboard-session/exchange"),
+            gate.locator("button").click(),
+          ]);
+          assert.equal(denied.status(), 401);
+          assert.equal(await input.inputValue(), "");
+          assert.equal(await standalone.evaluate(() => _apiToken), "");
+          const issued = await post("/api/dashboard-session/issue", {});
+          await input.fill((await issued.json()).code);
+          await gate.locator("button").click();
+          await gate.waitFor({state:"detached"});
+          assert.equal(await standalone.evaluate(() => _apiToken.startsWith("kap_dash_") && appOrigin === null), true);
+        } finally {
+          await standalone.close();
+        }
+      });
       await browserTest.test("同一配信元のサンドボックスでトークンを照合できる", async () => {
         const frameResponse = await fetch(origin + "/plugin-frame");
         assert.equal(frameResponse.status, 200);
@@ -213,18 +308,22 @@ test("配布用ブリッジで認証、フォルダー取り込み、サムネ�
         const ready = await page.evaluate((token) => new Promise((resolve, reject) => {
           const frame = document.createElement("iframe");
           frame.sandbox = "allow-scripts";
-          frame.src = "/plugin-frame#" + token;
+          frame.src = `/plugin-frame#${encodeURIComponent(token)}&${encodeURIComponent(location.origin)}`;
           const timer = setTimeout(() => reject(new Error("Plugin frame timeout")), 5000);
-          frame.onload = () => {
-            const channel = new MessageChannel();
-            channel.port1.onmessage = ({ data }) => {
+          const onHello = (event) => {
+            if (event.source !== frame.contentWindow || event.data?.type !== "kap-plugin-frame-hello") return;
+            if (event.data.handshakeToken !== token || !event.ports?.[0]) return;
+            window.removeEventListener("message", onHello);
+            const port = event.ports[0];
+            port.onmessage = ({ data }) => {
               clearTimeout(timer);
-              channel.port1.close();
+              port.close();
               frame.remove();
               resolve(data);
             };
-            frame.contentWindow.postMessage({ id: "test", permissions: [], renderer: "" }, "*", [channel.port2]);
+            port.postMessage({ id: "test", permissions: [], renderer: "" });
           };
+          window.addEventListener("message", onHello);
           document.body.append(frame);
         }), token);
         assert.deepEqual(ready, { op: "ready", handshakeToken: token });

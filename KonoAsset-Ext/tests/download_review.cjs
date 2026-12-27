@@ -47,6 +47,8 @@ async function check(status, registered, mismatch = false) {
     KapPortSync: {
       getStoredPort: async () => 18321,
       resolveBridgePort: async () => ({port: 18321, healthy: true, switched: false, source: "test"}),
+      ensureAuthenticatedPort: async () => true,
+      clearAuthenticatedPorts() {},
     },
   };
   sandbox.globalThis = sandbox;

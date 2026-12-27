@@ -1,6 +1,6 @@
 # KonoAsset+Plus の署名付き自動更新
 
-更新設定は [tauri.conf.json](KonoAsset-Plus/src-backend/tauri/tauri.conf.json) で管理します。配布先は `Mao-yakisugi/KonoAssetsPlus`、更新マニフェストは `https://github.com/Mao-yakisugi/KonoAssetsPlus/releases/latest/download/latest.json` です。初回の署名付き正式リリースでこの URL にファイルを公開するまでは、自動更新を取得できません。以前の手動更新版からは、署名付きの初回版を手動でインストールします。
+更新設定は [tauri.conf.json](KonoAsset-Plus/src-backend/tauri/tauri.conf.json) で管理します。配布先は `Mao-yakisugi/KonoAssetsPlus`、更新マニフェストは `https://github.com/Mao-yakisugi/KonoAssetsPlus/releases/download/updater-manifests/{channel}.json` です（`Stable` は `stable.json`、`PreRelease` は `pre-release.json` に解決されます）。初回の署名付きリリースでこの URL にマニフェストを公開するまでは、自動更新を取得できません。以前の手動更新版からは、署名付きの初回版を手動でインストールします。
 
 ## 鍵の保管
 
@@ -27,7 +27,7 @@ node KonoAsset-Plus/scripts/verify-bridge-sync.mjs
 
 [リリースワークフロー](.github/workflows/release.yml) は公式の `v*` タグに両方のシークレットと厳格検査の成功を要求します。タグはアプリのバージョンに合わせます。署名用の値は署名付きインストーラーのビルド工程だけに渡します。配布物は `*-setup.exe`、対応する `.sig`、`latest.json` です。公開後は更新元のアプリから更新チェックと署名検証を確認してください。
 
-手動配布は `workflow_dispatch` の `allow_unsigned_manual_release` を明示して実行します。この場合はビルド時だけ `createUpdaterArtifacts` を `false`、`pubkey` を空文字列、`endpoints` を空配列に設定し、インストーラーだけを配布します。署名付きリリースに失敗しても自動で手動配布には移行しません。
+手動配布は `workflow_dispatch` の `allow_unsigned_manual_release` を明示して実行します。この場合はビルド時だけ `createUpdaterArtifacts` を `false`、`pubkey` を空文字列、`endpoints` を空配列に設定し、環境変数 `KAP_ALLOW_MANUAL_UPDATER=1` を明示したうえでインストーラーだけを配布します（通常のリリースビルドでは署名付き Updater 設定がデフォルトで必須検証されます）。署名付きリリースに失敗しても自動で手動配布には移行しません。
 
 ## 署名用 PC でのローカルビルド
 

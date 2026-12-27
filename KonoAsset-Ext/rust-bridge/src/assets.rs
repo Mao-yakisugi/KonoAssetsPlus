@@ -15,7 +15,7 @@ mod search;
 mod settings;
 mod sidecar;
 
-pub(crate) use archive::{allowed, allowed_dirs, allowed_in, copy_unique, hash, local};
+pub(crate) use archive::{allowed_dirs, allowed_in, copy_unique, hash, local};
 pub(crate) use categorize::suggest_import;
 pub(crate) use health::prepare_inspection;
 pub(crate) use settings::{load_groups, load_rules};

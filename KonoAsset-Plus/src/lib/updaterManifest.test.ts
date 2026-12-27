@@ -310,6 +310,10 @@ describe('generate-updater-manifest.mjs (REL-01)', () => {
       here,
       '../../src-backend/tauri/tauri.conf.json',
     )
+    const repoConf = JSON.parse(fs.readFileSync(repoConfPath, 'utf8'))
+    expect(repoConf.plugins.updater.endpoints).toEqual([
+      `${HTTPS_PREFIX}github.com/Mao-yakisugi/KonoAssetsPlus/releases/download/updater-manifests/{channel}.json`,
+    ])
     expect(runVerify(['--tauri-conf', repoConfPath]).ok).toBe(true)
     const releaseRepo = 'Mao-yakisugi/KonoAssetsPlus'
     expect(
@@ -368,14 +372,24 @@ describe('generate-updater-manifest.mjs (REL-01)', () => {
       false,
     )
 
-    const upstreamConf = writeValidTauriConf(dir, {
-      plugins: {
-        updater: {
-          pubkey: TEST_PUBKEY,
-          endpoints: [`${HTTPS_PREFIX}releases.konoasset.dev/latest.json`],
+    for (const badEndpoint of [
+      `${HTTPS_PREFIX}releases.konoasset.dev/latest.json`,
+      `${HTTPS_PREFIX}releases.konoasset.dev./latest.json`,
+      `${HTTPS_PREFIX}github.com/siloneco%2fKonoAsset/releases/latest/download/latest.json`,
+      `${HTTPS_PREFIX}github.com/siloneco%252fKonoAsset/releases/latest/download/latest.json`,
+      `${HTTPS_PREFIX}github.com/siloneco//KonoAsset/releases/latest/download/latest.json`,
+      `${HTTPS_PREFIX}github.com/siloneco/konoasset-plus/releases/latest/download/latest.json`,
+      `${HTTPS_PREFIX}updates.example.org/your%255Frepo/latest.json`,
+    ]) {
+      const upstreamConf = writeValidTauriConf(dir, {
+        plugins: {
+          updater: {
+            pubkey: TEST_PUBKEY,
+            endpoints: [badEndpoint],
+          },
         },
-      },
-    })
-    expect(runVerify(['--tauri-conf', upstreamConf]).ok).toBe(false)
+      })
+      expect(runVerify(['--tauri-conf', upstreamConf]).ok).toBe(false)
+    }
   })
 })

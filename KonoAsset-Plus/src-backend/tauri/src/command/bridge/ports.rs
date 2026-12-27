@@ -76,15 +76,23 @@ pub async fn start_local_bridge(app: AppHandle) -> LocalBridgeStatus {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn check_local_bridge_port(port: u16) -> Result<BridgePortCheckResult, String> {
+pub async fn check_local_bridge_port(
+    app: AppHandle,
+    port: u16,
+) -> Result<BridgePortCheckResult, String> {
     #[cfg(all(windows, not(feature = "e2e")))]
     {
-        tokio::task::spawn_blocking(move || crate::local_bridge::probe_bridge_port(port))
-            .await
-            .map_err(|e| format!("Failed to check bridge port: {e}"))
+        let resources = app.path().resource_dir().ok();
+        let local_data = crate::app_paths::local_data_dir(&app).ok();
+        tokio::task::spawn_blocking(move || {
+            crate::local_bridge::probe_bridge_port_for_app(resources, local_data, port)
+        })
+        .await
+        .map_err(|e| format!("Failed to check bridge port: {e}"))
     }
     #[cfg(not(all(windows, not(feature = "e2e"))))]
     {
+        let _ = app;
         Ok(BridgePortCheckResult {
             port,
             state: BridgePortState::Free,

@@ -23,13 +23,25 @@ pub(super) fn is_tcp_open(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok()
 }
 
-pub fn probe_konoasset_health(port: u16) -> Option<String> {
+fn constant_time_eq_hex(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x.to_ascii_lowercase() ^ y.to_ascii_lowercase();
+    }
+    diff == 0
+}
+
+fn send_health_probe(port: u16, path: &str) -> Option<serde_json::Value> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
-    let req =
-        format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 512];
@@ -64,6 +76,42 @@ pub fn probe_konoasset_health(port: u16) -> Option<String> {
     if parsed.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
         || parsed.get("service").and_then(serde_json::Value::as_str) != Some("konoasset-bridge")
     {
+        return None;
+    }
+    Some(parsed)
+}
+
+pub fn probe_konoasset_health(port: u16) -> Option<String> {
+    let parsed = send_health_probe(port, "/api/health")?;
+    let version = parsed
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Some(version)
+}
+
+/// F-02: `/api/health?challenge=<nonce>` の HMAC-SHA256 証明を定数時間照合し、
+/// 正規の KonoAsset-Bridge であることを暗号学的に検証する。
+pub fn probe_konoasset_health_with_challenge(port: u16, api_token: &str) -> Option<String> {
+    if api_token.is_empty()
+        || api_token
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\r' | '\n' | '\0'))
+    {
+        return None;
+    }
+    let challenge = uuid::Uuid::new_v4().simple().to_string();
+    let parsed = send_health_probe(port, &format!("/api/health?challenge={challenge}"))?;
+    let proof = parsed
+        .get("challengeProof")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let expected = super::approval::hmac_sha256_hex(
+        api_token.as_bytes(),
+        format!("konoasset-bridge-health-v1:{challenge}:{port}").as_bytes(),
+    );
+    if !constant_time_eq_hex(proof, &expected) {
         return None;
     }
     let version = parsed
@@ -108,7 +156,13 @@ pub fn suggest_free_port(preferred: u16) -> Option<u16> {
         .filter(|&p| validate_bridge_port(p).is_ok())
 }
 
-pub fn probe_bridge_port(port: u16) -> BridgePortCheckResult {
+/// F-02: 設定済み `api_token` による HMAC チャレンジ認証、または管理下プロセスとの一致を必須とする。
+/// 正規性を証明できないリスナーはすべて `OccupiedByOther` (`is_available: false`) として扱う。
+pub fn probe_verified_bridge_port(
+    port: u16,
+    api_token: Option<&str>,
+    managed_port: Option<u16>,
+) -> BridgePortCheckResult {
     if let Err(state) = validate_bridge_port(port) {
         let warning = match state {
             BridgePortState::InvalidRange => {
@@ -130,7 +184,12 @@ pub fn probe_bridge_port(port: u16) -> BridgePortCheckResult {
     }
 
     if is_tcp_open(port) {
-        if let Some(version) = probe_konoasset_health(port) {
+        let verified_version = match api_token.filter(|t| !t.is_empty()) {
+            Some(token) => probe_konoasset_health_with_challenge(port, token),
+            None if managed_port == Some(port) => probe_konoasset_health(port),
+            None => None,
+        };
+        if let Some(version) = verified_version {
             return BridgePortCheckResult {
                 port,
                 state: BridgePortState::OccupiedByBridge,
@@ -173,6 +232,10 @@ pub fn probe_bridge_port(port: u16) -> BridgePortCheckResult {
         suggested_port: None,
         bridge_version: None,
     }
+}
+
+pub fn probe_bridge_port(port: u16) -> BridgePortCheckResult {
+    probe_verified_bridge_port(port, None, super::verified_managed_port())
 }
 
 /// F-01: ポート占有時に未検証リスナーを再利用せず、安全な起動ポートを決定する。

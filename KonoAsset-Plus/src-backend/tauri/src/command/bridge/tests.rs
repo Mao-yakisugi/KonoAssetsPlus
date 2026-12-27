@@ -126,7 +126,17 @@ fn native_confirmation_gate_fails_closed() {
     assert!(ensure_native_confirmation(true, "MCP token reveal").is_ok());
     assert!(ensure_native_confirmation(false, "MCP token reveal").is_err());
     assert!(ensure_native_confirmation(false, "MCP kill switch").is_err());
-    assert!(ensure_native_confirmation(false, "Native plugin policy update").is_err());
+    for action in [
+        "Native plugin policy update",
+        "Plugin installation",
+        "MCP configuration update",
+        "Migration import",
+        "Unity projects save",
+        "Unity asset send",
+        "Unity outfit send",
+    ] {
+        assert!(ensure_native_confirmation(false, action).is_err(), "{action}");
+    }
 }
 
 #[test]

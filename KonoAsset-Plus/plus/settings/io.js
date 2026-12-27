@@ -340,7 +340,7 @@
         }
 
         if (applyPort && pendingImport.bridgePort !== getBridgePort()) {
-          const ipc = window.__KAP_BRIDGE_IPC__;
+          const ipc = getBridgeIpc();
           if (ipc && typeof ipc.setPort === "function") {
             try {
               const res = await ipc.setPort(pendingImport.bridgePort);

@@ -123,17 +123,36 @@ pub fn confirm_native_plugin_toggle(plugin_id: &str, enabled: bool) -> bool {
     confirm_native_action("KonoAsset-Plus — ネイティブプラグイン切替の確認", &body)
 }
 
-/// Tauri ネイティブ確認ダイアログを表示し、承認時のみプラグインのインストールを許可する。
-pub fn confirm_plugin_install(mode: &str) -> bool {
+fn sanitize_dialog_multiline(raw: &str, max_lines: usize, max_line_chars: usize) -> String {
+    raw.lines()
+        .take(max_lines)
+        .map(|line| sanitize_dialog_text(line, max_line_chars))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_plugin_install_confirmation_body(mode: &str, target_summary: &str) -> String {
     let source = match mode {
         "zip" => "ZIP パッケージ",
         "files" => "ローカルフォルダ",
         "bundled" => "同梱プラグイン",
         _ => "プラグイン",
     };
-    let body = format!(
-        "{source}からプラグインをインストール／更新しますか？\n\n信頼できる配布元のパッケージのみ導入してください。\nユーザー自身が操作した場合のみ「はい」を選択してください。"
-    );
+    let target = sanitize_dialog_multiline(target_summary, 10, 256);
+    let target_block = if target.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n{target}")
+    };
+    format!(
+        "{source}からプラグインをインストール／更新しますか？{target_block}\n\n信頼できる配布元のパッケージのみ導入してください。\nユーザー自身が操作した場合のみ「はい」を選択してください。"
+    )
+}
+
+/// Tauri ネイティブ確認ダイアログを表示し、承認時のみプラグインのインストールを許可する。
+pub fn confirm_plugin_install(mode: &str, target_summary: &str) -> bool {
+    let body = format_plugin_install_confirmation_body(mode, target_summary);
     confirm_native_action("KonoAsset-Plus — プラグイン導入の確認", &body)
 }
 
@@ -238,29 +257,42 @@ fn sanitize_dialog_text(raw: &str, max_chars: usize) -> String {
 }
 
 /// Tauri ネイティブ確認ダイアログを表示し、承認時のみ Unity プロジェクト一覧の保存を許可する。
-pub fn confirm_unity_projects_save(count: usize, paths_preview: &str) -> bool {
-    let preview = sanitize_dialog_text(paths_preview, 400);
-    let body = format!(
-        "Unity プロジェクト一覧を保存しますか？（{count} 件）\n\n対象:\n{preview}\n\nユーザー自身が操作した場合のみ「はい」を選択してください。"
-    );
-    confirm_native_action("KonoAsset-Plus — Unity プロジェクト保存の確認", &body)
+pub fn confirm_unity_projects_save(paths: &[String]) -> bool {
+    let title = "KonoAsset-Plus — Unity プロジェクト保存の確認";
+    if paths.is_empty() {
+        return confirm_native_action(title, "Unity プロジェクト一覧をすべて消去しますか？");
+    }
+    // 長い一覧でも後半のパスを省略せず、全ページに承認が必要。
+    let pages = paths.chunks(5);
+    let total = pages.len();
+    pages.enumerate().all(|(index, page)| {
+        let preview = page.iter().map(|p| sanitize_dialog_text(p, 1024)).collect::<Vec<_>>().join("\n");
+        let body = format!(
+            "Unity プロジェクト一覧を保存しますか？（全 {} 件、{}/{total} ページ）\n\n{preview}\n\nユーザー自身が操作した場合のみ「はい」を選択してください。",
+            paths.len(), index + 1
+        );
+        confirm_native_action(title, &body)
+    })
 }
 
-/// Tauri ネイティブ確認ダイアログを表示し、承認時のみ Unity へのアセット送信・起動を許可する。
-pub fn confirm_unity_send(mode: &str, project_path: &str, rel_path: &str) -> bool {
+pub fn confirm_unity_send(mode: &str, project_path: &str, asset_id: &str, rel_path: &str) -> bool {
     let safe_mode = sanitize_dialog_text(mode, 32);
-    let safe_project = sanitize_dialog_text(project_path, 260);
-    let safe_rel = sanitize_dialog_text(rel_path, 260);
+    let safe_project = if project_path.is_empty() {
+        "OS の関連付けで起動".to_string()
+    } else {
+        sanitize_dialog_text(project_path, 1024)
+    };
+    let safe_id = sanitize_dialog_text(asset_id, 128);
+    let safe_rel = sanitize_dialog_text(rel_path, 1024);
     let body = format!(
-        "Unity への送信を実行しますか？\n\nモード: {safe_mode}\n送信先: {safe_project}\n対象: {safe_rel}\n\nユーザー自身が操作した場合のみ「はい」を選択してください。"
+        "Unity への送信を実行しますか？\n\nモード: {safe_mode}\n送信先: {safe_project}\nアセット ID: {safe_id}\n対象: {safe_rel}\n\nユーザー自身が操作した場合のみ「はい」を選択してください。"
     );
     confirm_native_action("KonoAsset-Plus — Unity 送信の確認", &body)
 }
 
-/// Tauri ネイティブ確認ダイアログを表示し、承認時のみ衣装セットの Unity 送信を許可する。
 pub fn confirm_unity_outfit_send(outfit_id: &str, project_path: &str) -> bool {
     let safe_id = sanitize_dialog_text(outfit_id, 128);
-    let safe_project = sanitize_dialog_text(project_path, 260);
+    let safe_project = sanitize_dialog_text(project_path, 1024);
     let body = format!(
         "衣装セットを Unity プロジェクトへ送信しますか？\n\n衣装 ID: {safe_id}\n送信先: {safe_project}\n\nユーザー自身が操作した場合のみ「はい」を選択してください。"
     );
@@ -274,4 +306,23 @@ fn dialog_text_removes_controls_and_limits_length() {
         "a b c d e"
     );
     assert_eq!(sanitize_dialog_text("あいう", 2), "あい…");
+}
+
+#[test]
+fn plugin_install_dialog_includes_sanitized_target_summary() {
+    let body = format_plugin_install_confirmation_body(
+        "zip",
+        "プラグイン ID: demo-plugin\n実行環境: native\n参考（申告ファイル名）: demo\r\u{202e}evil.zip",
+    );
+    assert!(body.contains("ZIP パッケージからプラグインをインストール／更新しますか？"));
+    assert!(body.contains("プラグイン ID: demo-plugin\n実行環境: native\n参考（申告ファイル名）: demo  evil.zip"));
+    assert!(!body.contains('\u{202e}'));
+    assert!(!body.contains('\r'));
+
+    let bundled = format_plugin_install_confirmation_body(
+        "bundled",
+        "対象プラグイン: 2 件 (official-theme-pack, official-asset-notes)",
+    );
+    assert!(bundled.contains("同梱プラグイン"));
+    assert!(bundled.contains("対象プラグイン: 2 件 (official-theme-pack, official-asset-notes)"));
 }

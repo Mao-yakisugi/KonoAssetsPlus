@@ -164,6 +164,62 @@
     return `${num} B`;
   }
 
+  const STRING_STATE_KEYS = [
+    "presetId",
+    "accent",
+    "border",
+    "text",
+    "bgMode",
+    "bgFit",
+    "bgOverlayColor",
+    "surfaceTint",
+    "fontPreset",
+  ];
+
+  const NUMBER_STATE_KEYS = [
+    "bgVersion",
+    "bgOpacity",
+    "bgBlur",
+    "bgBrightness",
+    "bgSaturation",
+    "bgPlaybackRate",
+    "bgOverlayOpacity",
+    "surfaceOpacity",
+    "sidebarOpacity",
+    "glassBlur",
+    "radius",
+    "customFontVersion",
+    "fontScale",
+    "letterSpacing",
+  ];
+
+  const ALLOWED_BG_MODES = new Set(["none", "image", "video"]);
+  const ALLOWED_BG_FITS = new Set(["cover", "contain", "fill"]);
+  const ALLOWED_FONT_PRESETS = new Set(FONT_PRESETS.map((p) => p.id));
+
+  function sanitizeSavedState(saved) {
+    const out = defaultState();
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return out;
+    const has = (k) => Object.prototype.hasOwnProperty.call(saved, k);
+    for (const key of STRING_STATE_KEYS) {
+      if (!has(key)) continue;
+      const val = saved[key];
+      if (typeof val !== "string") continue;
+      if (key === "bgMode" && !ALLOWED_BG_MODES.has(val)) continue;
+      if (key === "bgFit" && !ALLOWED_BG_FITS.has(val)) continue;
+      if (key === "fontPreset" && !ALLOWED_FONT_PRESETS.has(val)) continue;
+      out[key] = val;
+    }
+    for (const key of NUMBER_STATE_KEYS) {
+      if (!has(key)) continue;
+      const val = saved[key];
+      if (typeof val === "number" && Number.isFinite(val)) {
+        out[key] = val;
+      }
+    }
+    return out;
+  }
+
   async function loadInitialState() {
     try {
       mediaMap = (await api.theme.listMedia()) || {};
@@ -172,13 +228,13 @@
     }
     try {
       const saved = await api.storage.get(STATE_KEY);
-      if (saved && typeof saved === "object") {
-        state = Object.assign(defaultState(), saved);
+      if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+        state = sanitizeSavedState(saved);
       } else {
         const legacy = await api.storage.get(LEGACY_KEY);
         const p = COLOR_PRESETS.find((x) => x.id === legacy);
         if (p && p.accent) {
-          state = Object.assign(defaultState(), {
+          state = sanitizeSavedState({
             presetId: p.id,
             accent: p.accent,
             border: p.border,

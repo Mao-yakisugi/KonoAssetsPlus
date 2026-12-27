@@ -135,9 +135,10 @@ pub(super) fn upload(dir: &Path, pid: &str, slot: &str, name: &str, data: &[u8])
         meta.exists() || slots < 8,
         "Too many media slots for plugin (max 8)"
     );
-    let mut clean = regex::Regex::new(r#"[\x00-\x1f<>:"/\\|?*]+"#)?
-        .replace_all(leaf, "_")
-        .into_owned();
+    static INVALID_FILENAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"[\x00-\x1f<>:"/\\|?*]+"#).expect("valid filename pattern")
+    });
+    let mut clean = INVALID_FILENAME.replace_all(leaf, "_").into_owned();
     if clean.chars().count() > 120 {
         clean = clean.chars().take(96).collect::<String>() + &extension;
     }
@@ -145,6 +146,7 @@ pub(super) fn upload(dir: &Path, pid: &str, slot: &str, name: &str, data: &[u8])
         "size":data.len(),"updatedAt":chrono::Utc::now().timestamp_millis()});
     let mut file = tempfile::NamedTempFile::new_in(&p)?;
     file.write_all(data)?;
+    file.as_file().sync_all()?;
     file.persist(&dest)?;
     crate::config::save(&meta, &item)?;
     remove(&p, &slot, Some(&dest))?;
@@ -344,5 +346,26 @@ mod tests {
         assert_eq!(byte_range("bytes=-0", 10), None);
         assert!(validate("png", b"GIF89a").is_err());
         assert!(validate("webp", b"RIFF....WEBP").is_ok());
+    }
+
+    #[test]
+    fn upload_sanitizes_filename_and_persists_media() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let item = upload(
+            root.path(),
+            "demo",
+            "bg_img",
+            "bad<>:\"|?*\x01name.png",
+            png,
+        )?;
+        assert_eq!(item["ok"], true);
+        assert_eq!(item["filename"], "bad_name.png");
+        assert_eq!(item["ext"], ".png");
+        let saved = root.path().join(".plugin_media/demo/bg_img.png");
+        assert_eq!(fs::read(&saved)?, png);
+        let listed = list_slots(root.path(), "demo")?;
+        assert_eq!(listed["media"]["bg_img"]["filename"], "bad_name.png");
+        Ok(())
     }
 }

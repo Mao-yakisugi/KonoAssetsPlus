@@ -54,7 +54,7 @@ function readSource(filename) {
   return fs.readFileSync(filename, 'utf8').replaceAll('\r\n', '\n')
 }
 
-function bundlePlus() {
+export function plusFactory() {
   const files = fs
     .readdirSync(sourceDir, { recursive: true })
     .filter((name) => name.endsWith('.js'))
@@ -70,16 +70,23 @@ function bundlePlus() {
     new Script(code, { filename: name })
     return `  // plus/${name}\n${code}`
   })
-  const output = `/* KonoAsset+Plus unified UI module (v1.0.0) */
-/* 編集元は plus/ です。変更後に pnpm run bundle:plus で再生成してください。 */
-(() => {
+  const factory = `((getBridgeIpc = () => null) => {
   if (window.__KAP_NO_EXT__ || window.__KONOASSET_PLUS_LOADED__ || new URLSearchParams(location.search).has("noext")) return;
   window.__KONOASSET_PLUS_LOADED__ = true;
 
-${parts.join('\n')}})();
+${parts.join('\n')}})`
+  new Script(factory, { filename: target })
+  assertStaticHtml(factory)
+  return factory
+}
+
+function bundlePlus() {
+  // 単独の公開スクリプトは権限を持たない。
+  const factory = plusFactory()
+  const output = `/* KonoAsset+Plus unified UI module (v1.0.0) */
+/* 編集元は plus/ です。変更後に pnpm run bundle:plus で再生成してください。 */
+${factory}();
 `
-  new Script(output, { filename: target })
-  assertStaticHtml(output)
   return output
 }
 
@@ -96,6 +103,12 @@ export function syncPlus(write = false) {
 export function plusPlugin() {
   return {
     name: 'konoasset-plus',
+    resolveId(id) {
+      if (id === 'virtual:konoasset-plus') return '\0' + id
+    },
+    load(id) {
+      if (id === '\0virtual:konoasset-plus') return 'export default ' + plusFactory()
+    },
     buildStart() {
       syncPlus(!process.env.VITEST)
     },
@@ -105,7 +118,8 @@ export function plusPlugin() {
         file.endsWith('.js')
       ) {
         syncPlus(true)
-        // 通常の script タグは Vite のモジュール更新対象外。
+        const module = server.moduleGraph.getModuleById('\0virtual:konoasset-plus')
+        if (module) server.moduleGraph.invalidateModule(module)
         server.ws.send({ type: 'full-reload', path: '*' })
         return []
       }

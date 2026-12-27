@@ -468,16 +468,15 @@ test("非表示中は接続確認ポーリングを停止し、復帰時の即�
   assert.equal(maxConcurrent, 1);
 });
 
-test("_bridgeFetch は __KAP_BRIDGE_IPC__.authorizedFetch へ一本化し、平文トークン取得や不正オリジンを拒否する", async () => {
+test("_bridgeFetch は モジュール内の authorizedFetch へ一本化し、平文トークン取得や不正オリジンを拒否する", async () => {
   const realFetchScript = new vm.Script(
     source.slice(0, source.lastIndexOf("  if (document.readyState")) + `
   Object.assign(window, { _bridgeFetch, BRIDGE_URL });
-})();`
+})(() => ipcObj);`
   );
 
   function createBridgeEnv(ipcObj) {
     const window = {
-      __KAP_BRIDGE_IPC__: ipcObj,
       __TAURI_INTERNALS__: {
         invoke() {
           throw new Error("get_local_bridge_token must never be invoked");
@@ -491,6 +490,7 @@ test("_bridgeFetch は __KAP_BRIDGE_IPC__.authorizedFetch へ一本化し、平�
       setItem: (key, value) => storage.set(key, value),
     };
     realFetchScript.runInNewContext({
+      ipcObj,
       window,
       localStorage,
       URL,
@@ -510,7 +510,7 @@ test("_bridgeFetch は __KAP_BRIDGE_IPC__.authorizedFetch へ一本化し、平�
     return window;
   }
 
-  // 1) __KAP_BRIDGE_IPC__.authorizedFetch 経由で通信し、直接 fetch や get_local_bridge_token を呼ばない
+  // 1) モジュール内の authorizedFetch 経由で通信し、直接 fetch や get_local_bridge_token を呼ばない
   const seenCalls = [];
   const env1 = createBridgeEnv({
     async authorizedFetch(url, init) {
@@ -833,39 +833,36 @@ test("MED-01: plus-plugins.js は ready の双方向 handshakeToken 検証完了
     path.join(__dirname, "../../KonoAsset-Plus/public/plus-plugins.js"),
     "utf8"
   );
+  assert.equal(
+    plusPluginsSource.includes('postMessage(init, "*"'),
+    false,
+    "F-03: plus-plugins.js must not use wildcard postMessage('*') for sandbox init"
+  );
+  assert.equal(
+    /\.postMessage\([^)]*["']\*["']/.test(plusPluginsSource),
+    false,
+    "F-03: plus-plugins.js must not contain any wildcard postMessage('*')"
+  );
   const loopbackOrigin = ["http", "://127.0.0.1:18321"].join("");
 
   function createPluginHarness(bridgeUrl = loopbackOrigin, buildUrl) {
-    let createdPort1 = null;
-    let createdPort2 = null;
+    let messageHandler = null;
     let initMessage = null;
     const hostSentToChild = [];
-    const childReceived = [];
     const dispatchedOps = [];
     let frameRemoved = false;
     let portClosed = false;
 
-    class FakeMessageChannel {
-      constructor() {
-        this.port1 = {
-          onmessage: null,
-          postMessage(msg) {
-            hostSentToChild.push(msg);
-            if (createdPort2.onmessage) createdPort2.onmessage({ data: msg });
-          },
-          close() { portClosed = true; },
-        };
-        this.port2 = {
-          onmessage: null,
-          postMessage(msg) {
-            childReceived.push(msg);
-          },
-          close() {},
-        };
-        createdPort1 = this.port1;
-        createdPort2 = this.port2;
-      }
-    }
+    const fakePort = {
+      onmessage: null,
+      postMessage(msg) {
+        if (!initMessage && msg && typeof msg === "object" && "renderer" in msg) {
+          initMessage = { data: msg };
+        }
+        hostSentToChild.push(msg);
+      },
+      close() { portClosed = true; },
+    };
 
     const frameEl = {
       dataset: {},
@@ -873,18 +870,20 @@ test("MED-01: plus-plugins.js は ready の双方向 handshakeToken 検証完了
       hidden: true,
       setAttribute() {},
       remove() { frameRemoved = true; },
-      contentWindow: {
-        postMessage(data, target, transfer) {
-          initMessage = { data, target, transfer };
-        },
-      },
+      contentWindow: {},
     };
     const hostContainer = { append() {} };
-    const ctxWindow = { __KAP_BRIDGE_PORT__: 18321, __KAP_BUILD_BRIDGE_URL__: buildUrl };
+    const ctxWindow = {
+      __KAP_BRIDGE_PORT__: 18321,
+      __KAP_BUILD_BRIDGE_URL__: buildUrl,
+      location: { origin: "http://tauri.localhost" },
+      addEventListener(type, fn) { if (type === "message") messageHandler = fn; },
+      removeEventListener(type, fn) { if (type === "message" && messageHandler === fn) messageHandler = null; },
+    };
     vm.runInNewContext(plusPluginsSource, {
       window: ctxWindow,
       URL,
-      MessageChannel: FakeMessageChannel,
+      encodeURIComponent,
       crypto: { randomUUID: () => "tok-expected-1234" },
       setTimeout,
       clearTimeout,
@@ -920,7 +919,17 @@ test("MED-01: plus-plugins.js は ready の双方向 handshakeToken 検証完了
     return {
       handle,
       frameEl,
-      getPort1: () => createdPort1,
+      emitHello(token = "tok-expected-1234", { source = frameEl.contentWindow, origin = "null", ports = [fakePort] } = {}) {
+        if (messageHandler) {
+          messageHandler({
+            source,
+            origin,
+            data: { type: "kap-plugin-frame-hello", handshakeToken: token },
+            ports,
+          });
+        }
+      },
+      getPort1: () => fakePort,
       getInitMessage: () => initMessage,
       hostSentToChild,
       dispatchedOps,
@@ -928,24 +937,35 @@ test("MED-01: plus-plugins.js は ready の双方向 handshakeToken 検証完了
     };
   }
 
-  await t.test("F-02: 送信前にフレームの URL とオリジンを再検証する", async () => {
+  await t.test("F-02 / F-03: 送信前に event.source・トークン・フレーム URL とオリジンを検証する", async () => {
     for (const buildUrl of [undefined, () => "https://example.invalid/plugin-frame"]) {
       const h = createPluginHarness(loopbackOrigin, buildUrl);
       const started = h.handle.start("", "");
       if (!buildUrl) h.frameEl.src = loopbackOrigin + "/other";
-      h.frameEl.onload();
+      // 不正な event.source は無視される
+      h.emitHello("tok-expected-1234", { source: {} });
+      assert.equal(h.getInitMessage(), null);
+      h.emitHello("tok-expected-1234");
       await assert.rejects(started, /Plugin frame URL mismatch/);
       assert.equal(h.getInitMessage(), null);
       assert.equal(h.isDisposed(), true);
     }
+
+    // 1段階目 hello の handshakeToken 不一致でも port を受理せず即 dispose & reject
+    const hBadHello = createPluginHarness();
+    const pBadHello = hBadHello.handle.start("", "");
+    hBadHello.emitHello("tok-wrong-in-hello");
+    await assert.rejects(pBadHello, /handshake token mismatch/i);
+    assert.equal(hBadHello.getInitMessage(), null);
+    assert.equal(hBadHello.isDisposed(), true);
   });
 
   // 1) 未認証状態での operations 呼び出しは遮断され、トークン不一致の ready は即 dispose & reject される
   const h1 = createPluginHarness();
   const p1 = h1.handle.start("", "");
-  h1.frameEl.onload();
-  assert.equal("handshakeToken" in h1.getInitMessage().data, false, "親の postMessage(\"*\") に handshakeToken を含めてはいけません");
-  assert.equal(h1.frameEl.src.endsWith("#tok-expected-1234"), true, "handshakeToken は URL フラグメント経由のみで渡す必要があります");
+  assert.equal(h1.frameEl.src.includes("#tok-expected-1234&"), true, "handshakeToken と親オリジンは URL フラグメント経由で渡す必要があります");
+  h1.emitHello("tok-expected-1234");
+  assert.equal("handshakeToken" in h1.getInitMessage().data, false, "init メッセージに handshakeToken を含めてはいけません");
   await h1.getPort1().onmessage({ data: { op: "toast", args: ["evil"], seq: 1 } });
   assert.equal(h1.dispatchedOps.length, 0, "未認証状態で operations がディスパッチされてはいけません");
   assert.match(h1.hostSentToChild.at(-1).error, /Handshake not verified/);
@@ -956,10 +976,10 @@ test("MED-01: plus-plugins.js は ready の双方向 handshakeToken 検証完了
   await h1.getPort1().onmessage({ data: { op: "toast", args: ["after-reject"], seq: 2 } });
   assert.equal(h1.dispatchedOps.length, 0);
 
-  // 2) 正しい handshakeToken で ready を返した後のみ operations が許可される
+  // 2) 正しい handshakeToken で hello → ready を返した後のみ operations が許可される
   const h2 = createPluginHarness();
   const p2 = h2.handle.start("", "");
-  h2.frameEl.onload();
+  h2.emitHello("tok-expected-1234");
   await h2.getPort1().onmessage({ data: { op: "ready", handshakeToken: "tok-expected-1234" } });
   await p2;
   await h2.getPort1().onmessage({ data: { op: "toast", args: ["hello"], seq: 10 } });
@@ -1005,6 +1025,20 @@ test("MED-02: 127.0.0.1 ポート厳格ガードと CSP connect-src 面縮小が
   const connectMatch = csp.match(/connect-src\s+([^;]+)/);
   assert.ok(connectMatch, "connect-src directive not found");
   assert.equal(connectMatch[1].includes("127.0.0.1"), false, "connect-src に 127.0.0.1:* が残存しています");
+
+  for (const directive of ["img-src", "media-src", "font-src"]) {
+    const match = csp.match(new RegExp(`${directive}\\s+([^;]+)`));
+    assert.ok(match, `${directive} directive not found`);
+    assert.equal(match[1].includes("127.0.0.1"), false, `${directive} に不要な 127.0.0.1:* が残存しています`);
+  }
+  const imgSrc = csp.match(/img-src\s+([^;]+)/)[1];
+  assert.ok(imgSrc.includes("konoasset-image:") && imgSrc.includes("blob:") && imgSrc.includes("data:"), "img-src の互換スキームが欠落しています");
+  const mediaSrc = csp.match(/media-src\s+([^;]+)/)[1];
+  assert.ok(mediaSrc.includes("blob:"), "media-src の blob: が欠落しています");
+
+  const vtyleJs = fs.readFileSync(path.join(__dirname, "../extension/content_vtyle.js"), "utf8");
+  assert.equal(vtyleJs.includes("18321"), false, "content_vtyle.js に固定ポート 18321 が残存しています");
+  assert.equal(vtyleJs.includes("127.0.0.1"), false, "content_vtyle.js に固定ループバック URL が残存しています");
 });
 
 function runImportHarness(initialCss, bridgeFetch = async () => ({ ok: false })) {

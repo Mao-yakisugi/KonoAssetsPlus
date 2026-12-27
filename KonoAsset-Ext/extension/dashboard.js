@@ -21,11 +21,20 @@ let _tokenReadyPromise = new Promise((resolve) => {
   _tokenResolve = resolve;
 });
 
-function setApiToken(token) {
-  if (typeof token !== "string") return;
-  const trimmed = token.trim();
-  if (!trimmed) return;
-  _apiToken = trimmed;
+async function exchangeDashboardCode(code) {
+  if (!/^[a-f0-9]{64}$/.test(code)) throw new Error("Invalid exchange code");
+  const res = await fetch(API_BASE + "/api/dashboard-session/exchange", {
+    method: "POST",
+    redirect: "error",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  const data = res.ok ? await res.json() : null;
+  if (data?.ok !== true || data.scope !== "dashboard" ||
+      typeof data.sessionToken !== "string" || !/^kap_dash_[a-f0-9]{64}$/.test(data.sessionToken)) {
+    throw new Error("Invalid dashboard session");
+  }
+  _apiToken = data.sessionToken;
   const gate = document.getElementById("kap-token-gate");
   if (gate) gate.remove();
   if (_tokenResolve) {
@@ -36,18 +45,18 @@ function setApiToken(token) {
 }
 
 function resetApiToken(failedToken, errorMessage = "") {
-  if (location.protocol === "chrome-extension:") return;
   if (_apiToken && failedToken && _apiToken !== failedToken) return;
   _apiToken = "";
+  appOrigin = null;
   if (!_tokenResolve) {
     _tokenReadyPromise = new Promise((resolve) => {
       _tokenResolve = resolve;
     });
   }
-  showManualTokenPrompt(errorMessage);
+  showExchangeCodePrompt(errorMessage);
 }
 
-function showManualTokenPrompt(errorMessage = "") {
+function showExchangeCodePrompt(errorMessage = "") {
   const existing = document.getElementById("kap-token-gate");
   if (existing) {
     if (errorMessage) {
@@ -61,7 +70,7 @@ function showManualTokenPrompt(errorMessage = "") {
   }
   if (_apiToken) return;
   if (!document.body) {
-    window.addEventListener("DOMContentLoaded", () => showManualTokenPrompt(errorMessage), { once: true });
+    window.addEventListener("DOMContentLoaded", () => showExchangeCodePrompt(errorMessage), { once: true });
     return;
   }
   const wrap = document.createElement("div");
@@ -72,7 +81,7 @@ function showManualTokenPrompt(errorMessage = "") {
   form.style.cssText =
     "background:#1e1e24;color:#fff;padding:20px;border-radius:10px;min-width:320px;display:flex;flex-direction:column;gap:10px;font-family:system-ui,sans-serif;";
   const label = document.createElement("label");
-  label.textContent = "API Token (from plugin_data/config.json)";
+  label.textContent = "KonoAsset-Plus の Web 管理画面用ワンタイムコード（30秒間有効）";
   const errEl = document.createElement("div");
   errEl.setAttribute("data-kap-token-error", "1");
   errEl.textContent = errorMessage;
@@ -81,15 +90,26 @@ function showManualTokenPrompt(errorMessage = "") {
   input.type = "password";
   input.autocomplete = "off";
   input.required = true;
+  input.maxLength = 64;
   input.style.cssText = "padding:8px;border-radius:6px;border:1px solid #444;background:#111;color:#fff;";
   const btn = document.createElement("button");
   btn.type = "submit";
   btn.textContent = "Connect";
   btn.style.cssText = "padding:8px 12px;border-radius:6px;border:0;background:#0ea5e9;color:#fff;cursor:pointer;";
   form.append(label, errEl, input, btn);
-  form.addEventListener("submit", (e) => {
+  form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    setApiToken(input.value);
+    const code = input.value.trim();
+    input.value = "";
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await exchangeDashboardCode(code);
+    } catch {
+      showExchangeCodePrompt("コードが無効か期限切れです。新しいコードを入力してください。");
+    } finally {
+      btn.disabled = false;
+    }
   });
   wrap.append(form);
   document.body.append(wrap);
@@ -97,16 +117,17 @@ function showManualTokenPrompt(errorMessage = "") {
 }
 
 async function getApiToken() {
-  if (location.protocol === "chrome-extension:" && globalThis.chrome?.storage?.local) {
-    const {api_token} = await chrome.storage.local.get({api_token:""});
-    return api_token.trim();
+  // 拡張機能の Origin には交換権限がないため、ローカルの管理画面で認証する。
+  if (location.protocol === "chrome-extension:") {
+    location.replace((await ensureDynamicApiBase()) + "/");
+    return _tokenReadyPromise;
   }
   if (_apiToken) return _apiToken;
   if (window.parent === window) {
-    showManualTokenPrompt();
+    showExchangeCodePrompt();
   } else {
     setTimeout(() => {
-      if (!_apiToken) showManualTokenPrompt();
+      if (!_apiToken) showExchangeCodePrompt();
     }, 1500);
   }
   return _tokenReadyPromise;
@@ -267,6 +288,7 @@ window.addEventListener("message", (ev) => {
   if (!isAllowedMessageOrigin(ev.origin)) return;
   if (ev.source !== window.parent) return;
   if (ev?.data?.type === "kap-unity-action-result" && typeof ev.data.requestId === "string") {
+    if (!appOrigin || ev.origin !== appOrigin) return;
     const pending = _pendingUnityActions.get(ev.data.requestId);
     if (!pending) return;
     _pendingUnityActions.delete(ev.data.requestId);
@@ -286,22 +308,11 @@ window.addEventListener("message", (ev) => {
     ) {
       return;
     }
-    appOrigin = ev.origin;
+    if (ev.origin !== resolveParentTargetOrigin()) return;
     _authHandshakeNonce = "";
-    const exchangeCode = ev.data.code.trim();
-    if (!exchangeCode) return;
-    fetch(`${API_BASE}/api/dashboard-session/exchange`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: exchangeCode }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && data.ok && typeof data.sessionToken === "string" && data.sessionToken) {
-          setApiToken(data.sessionToken);
-        }
-      })
-      .catch(() => {});
+    exchangeDashboardCode(ev.data.code.trim())
+      .then(() => { appOrigin = ev.origin; })
+      .catch(() => showExchangeCodePrompt("コードを交換できませんでした。管理画面を開き直してください。"));
     return;
   }
   if (ev?.data?.type === "konoasset-plus-theme" && ev.data.theme) {
@@ -309,7 +320,6 @@ window.addEventListener("message", (ev) => {
   } else if (ev?.data?.type === "konoassets-plus-accent" && ev.data.accent) {
     applyDashboardAccent(ev.data.accent);
   } else if (ev?.data?.type === "konoassets-plus-lang" && ev.data.lang && _i18n) {
-    appOrigin = ev.origin;
     _i18n.setLang(ev.data.lang).then((norm) => {
       const sel = document.getElementById("dash-lang-select");
       if (sel) sel.value = norm;
@@ -550,7 +560,7 @@ async function api(path, options = {}) {
     data = {};
   }
   if (res.status === 401 && location.protocol !== "chrome-extension:" && _tokenRetryCount < 3) {
-    resetApiToken(token, data.error || "Invalid API Token (401). Please re-enter.");
+    resetApiToken(token, data.error || "セッションが切れました。新しいコードを入力してください。");
     return api(path, { ...fetchOptions, _tokenRetryCount: _tokenRetryCount + 1 });
   }
   if (data.code === "target_mismatch" || (path === "/api/config" && data.libraryManaged && data.targetMatch === false)) {

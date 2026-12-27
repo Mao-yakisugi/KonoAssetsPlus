@@ -165,6 +165,11 @@ async function maybeShot(page, filename) {
         },
         async invoke(cmd, args) {
           switch (cmd) {
+            case "get_local_bridge_status":
+            case "get_mcp_status":
+            case "local_bridge_fetch":
+            case "read_plugin_media_chunk":
+              return window.kapTestBridgeCommand(cmd, args);
             case "check_external_metadata_changes": return {hasChanges:false};
             case "plugin:event|listen":
             case "plugin:event|unlisten":
@@ -247,10 +252,6 @@ async function maybeShot(page, filename) {
       const ext = path.extname(filePath).toLowerCase();
       const contentType = MIME[ext] || "application/octet-stream";
 
-      if (relPath === "/konoasset-plus.js") {
-        const body = read(filePath).replaceAll("http://127.0.0.1:18321", bridge);
-        return route.fulfill({ status: 200, contentType, body });
-      }
       const headers = relPath === "/index.html" ? { "Content-Security-Policy": csp } : {};
       return route.fulfill({
         status: 200,
@@ -280,6 +281,15 @@ async function maybeShot(page, filename) {
     await page.locator('button:has-text("一般設定")').waitFor({ state: "visible", timeout: 10000 });
     await page.locator('button:has-text("データの移行")').waitFor({ state: "visible", timeout: 10000 });
     await page.locator('button:has-text("ログの確認")').waitFor({ state: "visible", timeout: 10000 });
+
+    assert.equal(await page.evaluate(() => "__KAP_BRIDGE_IPC__" in window), false);
+    await page.getByRole("button", { name: "このアプリについて", exact: true }).click();
+    const changelog = "https://github.com/Mao-yakisugi/KonoAssetsPlus/blob/main/KonoAsset-Plus/CHANGELOG.md";
+    await page.locator('a[href="' + changelog + '"][target="_blank"]').waitFor({state:"visible"});
+    const links = await page.evaluate(() => Array.from(document.links, a => a.href));
+    assert.ok(links.includes("https://github.com/siloneco/KonoAsset"));
+    assert.ok(!links.some(href => /(?:^|\.)konoasset\.dev\.?$/i.test(new URL(href).hostname) ||
+      href === "https://github.com/siloneco/KonoAsset/blob/develop/CHANGELOG.md"));
 
     // 3. Open Plugins view (clean 12:26 layout with list first, collapsible sections closed at bottom)
     await page.click("#kp-plugins-nav-btn");

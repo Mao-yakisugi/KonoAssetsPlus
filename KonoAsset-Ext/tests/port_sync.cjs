@@ -230,3 +230,199 @@ test('F-03: 強制ポート探索を拡張の popup と dashboard に限定す�
   }
   assert.deepEqual(calls, [false, true, true]);
 });
+
+test('F-01: verifyBridgePort と background.js は api_token 設定時に HMAC チャレンジ認証を通過しない偽サーバーへトークンを送出しない', async () => {
+  const { webcrypto } = require('node:crypto');
+  const crypto = require('node:crypto');
+  const apiToken = 'secret-bridge-token-xyz';
+  const expectedProof = (token, nonce, port) =>
+    crypto
+      .createHmac('sha256', token)
+      .update(`konoasset-bridge-health-v1:${nonce}:${port}`)
+      .digest('hex');
+
+  function makeSync(fetchImpl, { storedPort = 18321, storedToken = apiToken } = {}) {
+    let currentPort = storedPort;
+    const ctx = {
+      globalThis: {},
+      fetch: fetchImpl,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      Number,
+      Boolean,
+      Set,
+      Map,
+      Date,
+      Array,
+      Uint8Array,
+      TextEncoder,
+      Promise,
+      Error,
+      URL,
+      encodeURIComponent,
+      crypto: webcrypto,
+      chrome: {
+        storage: {
+          local: {
+            get: async (defaults) => ({
+              ...defaults,
+              bridge_port: currentPort,
+              api_token: storedToken,
+            }),
+            set: async (obj) => {
+              if (obj && typeof obj.bridge_port === 'number') currentPort = obj.bridge_port;
+            },
+          },
+        },
+        runtime: { getURL: (name) => `chrome-extension://test-ext/${name}` },
+      },
+    };
+    ctx.self = ctx.globalThis;
+    vm.runInNewContext(source, ctx);
+    return ctx.globalThis.KapPortSync;
+  }
+
+  // 1) challengeProof を返さない／偽造するサーバーは拒否
+  for (const spoof of [
+    () => ({ ok: true, service: 'konoasset-bridge', version: '0.1.0' }),
+    () => ({ ok: true, service: 'konoasset-bridge', challengeProof: '0'.repeat(64) }),
+    // 別ポート (18325) 用の proof を 18321 にリレーしても拒否
+    (nonce) => ({
+      ok: true,
+      service: 'konoasset-bridge',
+      challengeProof: expectedProof(apiToken, nonce, 18325),
+    }),
+    // 別トークン用の proof も拒否
+    (nonce) => ({
+      ok: true,
+      service: 'konoasset-bridge',
+      challengeProof: expectedProof('wrong-token', nonce, 18321),
+    }),
+  ]) {
+    const sync = makeSync(async (url) => {
+      const parsed = new URL(url);
+      const nonce = parsed.searchParams.get('challenge');
+      assert.ok(nonce && nonce.length === 32, 'challenge nonce must be sent');
+      return { ok: true, json: async () => spoof(nonce) };
+    });
+    assert.equal(await sync.verifyBridgePort(18321, 500), false);
+  }
+
+  // 2) 正しい HMAC proof を返す正規ブリッジのみ許可
+  const validSync = makeSync(async (url) => {
+    const parsed = new URL(url);
+    const nonce = parsed.searchParams.get('challenge');
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        service: 'konoasset-bridge',
+        challengeProof: expectedProof(apiToken, nonce, Number(parsed.port)),
+      }),
+    };
+  });
+  assert.equal(await validSync.verifyBridgePort(18321, 500), true);
+
+  // 3) background.js は偽サーバーに対して X-KonoAsset-Token を一切送信しない
+  const sentHeaders = [];
+  let listener;
+  const fakeSync = makeSync(async (url) => {
+    if (url.startsWith('chrome-extension://')) return { ok: false };
+    return { ok: true, json: async () => ({ ok: true, service: 'konoasset-bridge' }) };
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8'), {
+    importScripts() {},
+    URL,
+    Date,
+    Response,
+    fetch: async (url, opts = {}) => {
+      sentHeaders.push({ url, headers: opts.headers || {} });
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({ ok: true }) };
+    },
+    chrome: {
+      runtime: {
+        id: 'test-id',
+        getURL: (p) => 'chrome-extension://test-id/' + p,
+        onMessage: { addListener(fn) { listener = fn; } },
+      },
+      storage: {
+        local: {
+          get: async (defaults) => ({ ...defaults, api_token: apiToken, bridge_port: 18321 }),
+        },
+        onChanged: { addListener() {} },
+      },
+    },
+    KapPortSync: fakeSync,
+  });
+  const reply = await new Promise((resolve) =>
+    listener({ type: 'kap-request', path: '/api/config' }, { id: 'test-id' }, resolve),
+  );
+  assert.equal(reply.status, 0);
+  const leaked = sentHeaders.filter(
+    (req) => req.headers && Object.keys(req.headers).some((k) => k.toLowerCase() === 'x-konoasset-token'),
+  );
+  assert.deepEqual(leaked, [], '偽サーバーへ X-KonoAsset-Token が送出されてはいけません');
+});
+
+test('F-06: ensureAuthenticatedPort と background.js は空トークン時でも service="konoasset-bridge" でない偽サーバーを拒否する', async () => {
+  const unrelatedSync = loadPortSync(async () => ({
+    ok: true,
+    json: async () => ({ ok: true, service: 'unrelated-local-app' }),
+  }));
+  assert.equal(await unrelatedSync.ensureAuthenticatedPort(18321, '', 500), false);
+
+  let healthCalls = 0;
+  const legitimateSync = loadPortSync(async () => {
+    healthCalls += 1;
+    return {
+      ok: true,
+      json: async () => ({ ok: true, service: 'konoasset-bridge' }),
+    };
+  });
+  assert.equal(await legitimateSync.ensureAuthenticatedPort(18321, '', 500), true);
+  // キャッシュ有効期間中は再プローブを省略する
+  assert.equal(await legitimateSync.ensureAuthenticatedPort(18321, '', 500), true);
+  assert.equal(healthCalls, 1);
+
+  // background.js はトークン未設定時でも偽サーバーへ /api/config 等を送出しない
+  const sentUrls = [];
+  let listener;
+  const { sync: fakeSync } = loadPortSyncWithChrome({
+    storedPort: 18321,
+    filePort: null,
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ ok: true, service: 'other-service' }),
+    }),
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8'), {
+    importScripts() {},
+    URL,
+    Date,
+    Response,
+    fetch: async (url) => {
+      sentUrls.push(url);
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({ ok: true }) };
+    },
+    chrome: {
+      runtime: {
+        id: 'test-id',
+        getURL: (p) => 'chrome-extension://test-id/' + p,
+        onMessage: { addListener(fn) { listener = fn; } },
+      },
+      storage: {
+        local: {
+          get: async (defaults) => ({ ...defaults, api_token: '', bridge_port: 18321 }),
+        },
+        onChanged: { addListener() {} },
+      },
+    },
+    KapPortSync: fakeSync,
+  });
+  const reply = await new Promise((resolve) =>
+    listener({ type: 'kap-request', path: '/api/config' }, { id: 'test-id' }, resolve),
+  );
+  assert.equal(reply.status, 0);
+  assert.deepEqual(sentUrls, [], '偽サーバーへ API リクエストを送出してはいけません');
+});

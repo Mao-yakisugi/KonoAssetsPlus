@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 pub const MAX_UNCOMPRESSED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-pub const MAX_RATIO_CHECK_MIN_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_RATIO_CHECK_MIN_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_COMPRESSION_RATIO: f64 = 100.0;
 pub const MAX_ARCHIVE_ENTRIES: usize = 50_000;
 pub const MAX_PREVIEW_ENTRIES: usize = 200;
@@ -332,6 +332,54 @@ fn analyze_zip(path: &Path, archive_size: u64) -> Value {
     })
 }
 
+struct BoundedGzReader<R> {
+    inner: R,
+    archive_size: u64,
+    bytes_read: u64,
+    bomb_detected: bool,
+}
+
+impl<R: Read> BoundedGzReader<R> {
+    fn new(inner: R, archive_size: u64) -> Self {
+        Self {
+            inner,
+            archive_size: archive_size.max(1),
+            bytes_read: 0,
+            bomb_detected: false,
+        }
+    }
+
+    fn exceeded(&self) -> bool {
+        self.bytes_read > MAX_UNCOMPRESSED_BYTES
+            || (self.bytes_read > MAX_RATIO_CHECK_MIN_BYTES
+                && (self.bytes_read as f64 / self.archive_size as f64) > MAX_COMPRESSION_RATIO)
+    }
+}
+
+impl<R: Read> Read for BoundedGzReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.bomb_detected {
+            return Err(io::Error::other("zip_bomb_risk"));
+        }
+        let n = self.inner.read(buf)?;
+        self.bytes_read = self.bytes_read.saturating_add(n as u64);
+        if self.exceeded() {
+            self.bomb_detected = true;
+            return Err(io::Error::other("zip_bomb_risk"));
+        }
+        Ok(n)
+    }
+}
+
+fn push_unitypackage_bomb_issue(label: &str, issues: &mut Vec<Value>) {
+    issues.push(issue(
+        "zip_bomb_risk",
+        "critical",
+        label,
+        "Archive exceeded uncompressed size or compression ratio limit during scan.",
+    ));
+}
+
 fn analyze_unitypackage(path: &Path, archive_size: u64) -> Value {
     let label = path.to_string_lossy().into_owned();
     let mut issues = Vec::new();
@@ -353,12 +401,17 @@ fn analyze_unitypackage(path: &Path, archive_size: u64) -> Value {
             return json!({"ok":true,"path":label,"kind":"unitypackage","status":"critical","healthy":false,"issues":issues,"preview":null});
         }
     };
-    let mut gz = GzDecoder::new(file);
+    let mut gz = BoundedGzReader::new(GzDecoder::new(file), archive_size);
     let mut header = [0u8; 512];
 
     loop {
         match gz.read_exact(&mut header) {
             Ok(()) => {}
+            Err(_) if gz.bomb_detected => {
+                push_unitypackage_bomb_issue(&label, &mut issues);
+                truncated = true;
+                break;
+            }
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 if entry_count == 0 {
                     issues.push(issue(
@@ -432,30 +485,35 @@ fn analyze_unitypackage(path: &Path, archive_size: u64) -> Value {
             }
             let mut buf = vec![0u8; size as usize];
             if gz.read_exact(&mut buf).is_err() {
-                issues.push(issue(
-                    "corrupt_archive",
-                    "critical",
-                    &label,
-                    "Unexpected EOF inside GNU long-name tar entry.",
-                ));
+                if gz.bomb_detected {
+                    push_unitypackage_bomb_issue(&label, &mut issues);
+                    truncated = true;
+                } else {
+                    issues.push(issue(
+                        "corrupt_archive",
+                        "critical",
+                        &label,
+                        "Unexpected EOF inside GNU long-name tar entry.",
+                    ));
+                }
                 break;
             }
             long_name = Some(read_tar_string(&buf));
-            let _ = io::copy(&mut gz.by_ref().take(pad), &mut io::sink());
+            if io::copy(&mut gz.by_ref().take(pad), &mut io::sink()).is_err() && gz.bomb_detected {
+                push_unitypackage_bomb_issue(&label, &mut issues);
+                truncated = true;
+                break;
+            }
             continue;
         }
 
         validate_entry_path(&name, &mut issues);
         total_uncompressed = total_uncompressed.saturating_add(size);
-        let ratio_exceeded = total_uncompressed > MAX_RATIO_CHECK_MIN_BYTES
-            && (total_uncompressed as f64 / archive_size.max(1) as f64) > MAX_COMPRESSION_RATIO;
-        if total_uncompressed > MAX_UNCOMPRESSED_BYTES || ratio_exceeded {
-            issues.push(issue(
-                "zip_bomb_risk",
-                "critical",
-                &label,
-                "Archive exceeded uncompressed size or compression ratio limit during scan.",
-            ));
+        let observed_uncompressed = total_uncompressed.max(gz.bytes_read);
+        let ratio_exceeded = observed_uncompressed > MAX_RATIO_CHECK_MIN_BYTES
+            && (observed_uncompressed as f64 / archive_size.max(1) as f64) > MAX_COMPRESSION_RATIO;
+        if observed_uncompressed > MAX_UNCOMPRESSED_BYTES || ratio_exceeded {
+            push_unitypackage_bomb_issue(&label, &mut issues);
             truncated = true;
             break;
         }
@@ -463,12 +521,17 @@ fn analyze_unitypackage(path: &Path, archive_size: u64) -> Value {
         if is_pathname && size <= MAX_UNITYPACKAGE_META_READ {
             let mut buf = vec![0u8; size as usize];
             if gz.read_exact(&mut buf).is_err() {
-                issues.push(issue(
-                    "corrupt_archive",
-                    "critical",
-                    &label,
-                    "Unexpected EOF inside unitypackage pathname entry.",
-                ));
+                if gz.bomb_detected {
+                    push_unitypackage_bomb_issue(&label, &mut issues);
+                    truncated = true;
+                } else {
+                    issues.push(issue(
+                        "corrupt_archive",
+                        "critical",
+                        &label,
+                        "Unexpected EOF inside unitypackage pathname entry.",
+                    ));
+                }
                 break;
             }
             let first_line = String::from_utf8_lossy(&buf)
@@ -491,15 +554,24 @@ fn analyze_unitypackage(path: &Path, archive_size: u64) -> Value {
                 }
             }
         } else if io::copy(&mut gz.by_ref().take(size), &mut io::sink()).is_err() {
-            issues.push(issue(
-                "corrupt_archive",
-                "critical",
-                &label,
-                "Unexpected EOF inside tar entry body.",
-            ));
+            if gz.bomb_detected {
+                push_unitypackage_bomb_issue(&label, &mut issues);
+                truncated = true;
+            } else {
+                issues.push(issue(
+                    "corrupt_archive",
+                    "critical",
+                    &label,
+                    "Unexpected EOF inside tar entry body.",
+                ));
+            }
             break;
         }
-        let _ = io::copy(&mut gz.by_ref().take(pad), &mut io::sink());
+        if io::copy(&mut gz.by_ref().take(pad), &mut io::sink()).is_err() && gz.bomb_detected {
+            push_unitypackage_bomb_issue(&label, &mut issues);
+            truncated = true;
+            break;
+        }
 
         if typeflag != b'5' {
             total_files += 1;
@@ -520,13 +592,16 @@ fn analyze_unitypackage(path: &Path, archive_size: u64) -> Value {
             "Archive is empty.",
         ));
     }
-    check_bomb(
-        total_uncompressed,
-        archive_size,
-        entry_count,
-        &label,
-        &mut issues,
-    );
+    let effective_uncompressed = total_uncompressed.max(gz.bytes_read);
+    if !issues.iter().any(|i| i["code"] == "zip_bomb_risk") {
+        check_bomb(
+            effective_uncompressed,
+            archive_size,
+            entry_count,
+            &label,
+            &mut issues,
+        );
+    }
     let status = status_from(&issues);
     json!({
         "ok": true,
@@ -990,5 +1065,80 @@ mod tests {
             json!(["Assets/MyOutfit"])
         );
         assert_eq!(up["preview"]["extensionCounts"][".prefab"], 1);
+    }
+
+    #[test]
+    fn unitypackage_gzip_bomb_and_zero_size_header_flood_are_stopped_by_stream_limit() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+
+        fn make_tar_header(name: &[u8], size: u64, typeflag: u8) -> [u8; 512] {
+            let mut hdr = [0u8; 512];
+            hdr[..name.len()].copy_from_slice(name);
+            hdr[100..108].copy_from_slice(b"0000644\0");
+            hdr[108..116].copy_from_slice(b"0000000\0");
+            hdr[116..124].copy_from_slice(b"0000000\0");
+            let size_oct = format!("{size:011o}\0");
+            hdr[124..136].copy_from_slice(size_oct.as_bytes());
+            hdr[136..148].copy_from_slice(b"00000000000\0");
+            hdr[148..156].copy_from_slice(b"        ");
+            hdr[156] = typeflag;
+            let cksum: u32 = hdr.iter().map(|&b| b as u32).sum();
+            let cksum_str = format!("{cksum:06o}\0 ");
+            hdr[148..156].copy_from_slice(cksum_str.as_bytes());
+            hdr
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1) 12 MiB の高圧縮ゼロ埋めペイロード（50 MiB 未満だが 10 MiB・100x 超過で即停止）
+        let body_bomb = tmp.path().join("body_bomb.unitypackage");
+        {
+            let file = File::create(&body_bomb).unwrap();
+            let mut gz = GzEncoder::new(file, Compression::best());
+            let size = 12 * 1024 * 1024u64;
+            gz.write_all(&make_tar_header(b"abc/asset", size, b'0'))
+                .unwrap();
+            let zeros = [0u8; 64 * 1024];
+            for _ in 0..(size / zeros.len() as u64) {
+                gz.write_all(&zeros).unwrap();
+            }
+            gz.write_all(&[0u8; 1024]).unwrap();
+            gz.finish().unwrap();
+        }
+        let report = preview_path(&body_bomb);
+        assert_eq!(report["status"], "critical");
+        assert!(
+            report["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["code"] == "zip_bomb_risk"),
+            "expected zip_bomb_risk in {report}"
+        );
+
+        // 2) サイズ 0 エントリの 512B ヘッダ連続（宣言合計 0B でも実展開 11.2 MiB で即停止）
+        let header_bomb = tmp.path().join("header_bomb.unitypackage");
+        {
+            let file = File::create(&header_bomb).unwrap();
+            let mut gz = GzEncoder::new(file, Compression::best());
+            let hdr = make_tar_header(b"dir/empty", 0, b'5');
+            for _ in 0..22_000 {
+                gz.write_all(&hdr).unwrap();
+            }
+            gz.write_all(&[0u8; 1024]).unwrap();
+            gz.finish().unwrap();
+        }
+        let header_report = preview_path(&header_bomb);
+        assert_eq!(header_report["status"], "critical");
+        assert!(
+            header_report["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["code"] == "zip_bomb_risk"),
+            "expected zip_bomb_risk for header flood in {header_report}"
+        );
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -8,7 +8,16 @@ pub(super) const DASHBOARD_CODE_TTL: Duration = Duration::from_secs(30);
 const DASHBOARD_SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const MAX_DASHBOARD_CODES: usize = 16;
 const MAX_DASHBOARD_SESSIONS: usize = 32;
+pub(super) const EXCHANGE_RATE_WINDOW: Duration = Duration::from_secs(10);
+pub(super) const MAX_EXCHANGE_FAILURES_PER_WINDOW: usize = 10;
 pub(super) use crate::config::secrets::DASHBOARD_SESSION_PREFIX;
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum ExchangeResult {
+    Issued(String),
+    Invalid,
+    RateLimited,
+}
 
 fn generate_hex_secret() -> anyhow::Result<String> {
     let mut buf = [0u8; 32];
@@ -25,12 +34,24 @@ fn generate_hex_secret() -> anyhow::Result<String> {
 pub(super) struct DashboardSessions {
     codes: HashMap<String, Instant>,
     sessions: HashMap<String, Instant>,
+    failed_exchanges: VecDeque<Instant>,
 }
 
 impl DashboardSessions {
     fn prune(&mut self, now: Instant) {
         self.codes.retain(|_, exp| *exp > now);
         self.sessions.retain(|_, exp| *exp > now);
+        self.prune_failures(now);
+    }
+
+    fn prune_failures(&mut self, now: Instant) {
+        while let Some(&at) = self.failed_exchanges.front() {
+            if now.saturating_duration_since(at) >= EXCHANGE_RATE_WINDOW {
+                self.failed_exchanges.pop_front();
+            } else {
+                break;
+            }
+        }
     }
 
     pub(super) fn issue_code(&mut self) -> anyhow::Result<String> {
@@ -53,13 +74,25 @@ impl DashboardSessions {
         Ok(code)
     }
 
-    pub(super) fn exchange_code(&mut self, supplied: &str) -> anyhow::Result<Option<String>> {
+    pub(super) fn exchange_code(&mut self, supplied: &str) -> anyhow::Result<ExchangeResult> {
+        self.exchange_code_at(supplied, Instant::now())
+    }
+
+    fn exchange_code_at(
+        &mut self,
+        supplied: &str,
+        now: Instant,
+    ) -> anyhow::Result<ExchangeResult> {
+        self.prune(now);
+        // F-05: 連続失敗時のクールダウン（ロック競合および総当たり試行を抑止）。
+        if self.failed_exchanges.len() >= MAX_EXCHANGE_FAILURES_PER_WINDOW {
+            return Ok(ExchangeResult::RateLimited);
+        }
         let supplied = supplied.trim();
         if supplied.is_empty() {
-            return Ok(None);
+            self.failed_exchanges.push_back(now);
+            return Ok(ExchangeResult::Invalid);
         }
-        let now = Instant::now();
-        self.prune(now);
         let mut matched: Option<String> = None;
         for k in self.codes.keys() {
             if bool::from(k.as_bytes().ct_eq(supplied.as_bytes())) {
@@ -67,9 +100,11 @@ impl DashboardSessions {
             }
         }
         let Some(key) = matched else {
-            return Ok(None);
+            self.failed_exchanges.push_back(now);
+            return Ok(ExchangeResult::Invalid);
         };
         self.codes.remove(&key);
+        self.failed_exchanges.clear();
         while self.sessions.len() >= MAX_DASHBOARD_SESSIONS {
             if let Some(oldest) = self
                 .sessions
@@ -85,7 +120,7 @@ impl DashboardSessions {
         let session = format!("{DASHBOARD_SESSION_PREFIX}{}", generate_hex_secret()?);
         self.sessions
             .insert(session.clone(), now + DASHBOARD_SESSION_TTL);
-        Ok(Some(session))
+        Ok(ExchangeResult::Issued(session))
     }
 
     pub(super) fn is_valid_session(&mut self, supplied: &str) -> bool {
@@ -106,6 +141,7 @@ impl DashboardSessions {
     pub(super) fn clear(&mut self) {
         self.codes.clear();
         self.sessions.clear();
+        self.failed_exchanges.clear();
     }
 }
 
@@ -118,12 +154,14 @@ mod tests {
         let mut store = DashboardSessions::default();
         let code = store.issue_code().unwrap();
         store.codes.insert(code.clone(), Instant::now());
-        assert!(store.exchange_code(&code).unwrap().is_none());
+        assert_eq!(store.exchange_code(&code).unwrap(), ExchangeResult::Invalid);
 
         let mut first = String::new();
         for i in 0..=MAX_DASHBOARD_SESSIONS {
             let code = store.issue_code().unwrap();
-            let token = store.exchange_code(&code).unwrap().unwrap();
+            let ExchangeResult::Issued(token) = store.exchange_code(&code).unwrap() else {
+                panic!("expected issued session token");
+            };
             assert!(store.is_valid_session(&token));
             if i == 0 {
                 first = token;
@@ -144,5 +182,34 @@ mod tests {
         assert_eq!(store.codes.len(), MAX_DASHBOARD_CODES);
         store.clear();
         assert!(store.sessions.is_empty() && store.codes.is_empty());
+    }
+
+    #[test]
+    fn f05_exchange_code_rate_limits_consecutive_failures_and_recovers_after_window() {
+        let mut store = DashboardSessions::default();
+        let valid_code = store.issue_code().unwrap();
+        let t0 = Instant::now();
+
+        for i in 0..MAX_EXCHANGE_FAILURES_PER_WINDOW {
+            assert_eq!(
+                store
+                    .exchange_code_at("invalid-code", t0 + Duration::from_millis(i as u64 * 100))
+                    .unwrap(),
+                ExchangeResult::Invalid
+            );
+        }
+
+        // 上限到達後は有効なコードであってもクールダウン中は 429 相当で拒否し、コードも消費しない
+        assert_eq!(
+            store
+                .exchange_code_at(&valid_code, t0 + Duration::from_secs(2))
+                .unwrap(),
+            ExchangeResult::RateLimited
+        );
+
+        // ウィンドウ経過後は再試行でき、有効なコードでセッションが発行される
+        let after_window = t0 + EXCHANGE_RATE_WINDOW + Duration::from_secs(2);
+        let res = store.exchange_code_at(&valid_code, after_window).unwrap();
+        assert!(matches!(res, ExchangeResult::Issued(_)));
     }
 }

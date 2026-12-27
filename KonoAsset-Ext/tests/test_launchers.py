@@ -14,3 +14,9 @@ class LauncherTests(TestCase):
                     self.assertIn('"%~dp0Start_Windows.bat"', source)
                 else:
                     self.assertEqual(source.count("--open"), 1)
+
+    def test_windows_test_launcher_isolates_port_and_documents_test_mode(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "Start_Windows_Test.bat").read_text(encoding="utf-8")
+        self.assertIn("--port 18322", source)
+        self.assertIn("--features test-mode", source)

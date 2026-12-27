@@ -1,12 +1,10 @@
-require("./ui-bridge.js")(__filename, async ({ chromium, port, connect, switchLibrary, post, headers }) => {
-const fs = require("node:fs");
+require("./ui-bridge.js")(__filename, async ({ launchBrowser, port, read, connect, switchLibrary, post, headers }) => {
 const assert = require("node:assert/strict");
 const bridge = "http://127.0.0.1:" + port;
 const origin = "http://tauri.localhost";
-const read = path => fs.readFileSync(path, "utf8");
 const csp = JSON.parse(read("src-backend/tauri/tauri.conf.json")).app.security.csp.replaceAll("18321", port);
 
-  const browser = await chromium.launch({channel:"msedge",headless:true});
+  const browser = await launchBrowser({channel:"msedge",headless:true});
   try {
     const page = await browser.newPage();
     await connect(page, () => offline);

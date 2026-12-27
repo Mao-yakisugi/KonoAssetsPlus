@@ -15,10 +15,14 @@ echo ========================================================
 echo   KonoAsset-Ext Windows Test Launcher
 echo ========================================================
 echo   Dashboard : http://127.0.0.1:18322/
+echo   Port      : 18322 (explicitly isolated from production 18321)
 echo   Test Data : %TEST_DATA_DIR%
 echo   Config    : %TEST_CONFIG%
 echo   Extension : %EXT_DIR%
 echo.
+echo   [NOTE] Release KonoAsset-Bridge.exe enforces production auth
+echo          even on port 18322. For relaxed test-mode behavior, build
+echo          with: cargo build --features test-mode
 echo   [TIP] Load the Extension folder in chrome://extensions
 echo         (or edge://extensions) with Developer mode ON.
 echo   [TIP] Press Ctrl+C or close this window to stop.
@@ -41,7 +45,9 @@ set "EXIT_CODE=1"
 goto END
 
 :RUN_RUST
-"%BRIDGE_EXE%" --config "%TEST_CONFIG%" --open
+REM Always pass --port 18322 so first-time launch before config.json exists never collides with production port 18321.
+REM Note: Release builds still enforce production authentication on port 18322; build with --features test-mode for test-mode behavior.
+"%BRIDGE_EXE%" --config "%TEST_CONFIG%" --port 18322 --open
 set "EXIT_CODE=%errorlevel%"
 if not "%EXIT_CODE%"=="0" (
     echo.

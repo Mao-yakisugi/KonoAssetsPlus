@@ -29,6 +29,36 @@ async fn drain_small_body(headers: &HeaderMap, body: Body) {
     }
 }
 
+fn valid_health_challenge(challenge: &str) -> bool {
+    (16..=64).contains(&challenge.len())
+        && challenge
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// F-01: ブラウザ拡張が `X-KonoAsset-Token` を送出する前に相手先ブリッジの正当性を検証できるよう、
+/// 任意のチャレンジ nonce に対し `HMAC-SHA256(api_token, "konoasset-bridge-health-v1:<nonce>:<port>")` を返す。
+fn health_response(server: &Server, parts: &Parts) -> Response {
+    let mut challenge: Option<String> = None;
+    if let Some(query) = parts.uri.query() {
+        for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+            if key == "challenge" {
+                if challenge.is_some() || !valid_health_challenge(&value) {
+                    return error(StatusCode::BAD_REQUEST, "Invalid health challenge");
+                }
+                challenge = Some(value.into_owned());
+            }
+        }
+    }
+    let mut body = json!({"ok":true,"service":"konoasset-bridge","version":VERSION});
+    if let Some(nonce) = challenge
+        && let Some(proof) = server.policy.health_challenge_proof(&nonce)
+    {
+        body["challengeProof"] = json!(proof);
+    }
+    respond(StatusCode::OK, body)
+}
+
 pub(super) async fn serve(State(server): State<Arc<Server>>, request: Request) -> Response {
     let (mut parts, body) = request.into_parts();
     let origin = request_origin(&parts.headers);
@@ -103,10 +133,7 @@ pub(super) async fn serve(State(server): State<Arc<Server>>, request: Request) -
             error(status, message)
         }
         Ok(_) if parts.method == Method::OPTIONS => StatusCode::NO_CONTENT.into_response(),
-        Ok(route) if route.target == Target::HealthCheck => respond(
-            StatusCode::OK,
-            json!({"ok":true,"service":"konoasset-bridge","version":VERSION}),
-        ),
+        Ok(route) if route.target == Target::HealthCheck => health_response(&server, &parts),
         Ok(route) => dispatch(server, parts, body, normalized_path, route).await,
     };
     finalize_response(response, allowed, cacheable)

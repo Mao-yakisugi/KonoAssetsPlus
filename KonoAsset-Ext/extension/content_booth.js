@@ -1,5 +1,4 @@
 (() => {
-  const API_BASE = "http://127.0.0.1:18321";
   const ITEM_URL_RE = /\/items\/(\d{4,12})(?:[/?#]|$)/;
   const i18n = window.KapI18n;
   const t = (k, v) => (i18n ? i18n.t(k, v) : k);
@@ -45,8 +44,8 @@
   }
 
   let displayedLibraryId;
-  async function bridgeFetch(url, options = {}) {
-    const reply = await chrome.runtime.sendMessage({type: "kap-request", path: new URL(url).pathname, body: options.body, libraryId: displayedLibraryId});
+  async function bridgeFetch(path, options = {}) {
+    const reply = await chrome.runtime.sendMessage({type: "kap-request", path, body: options.body, libraryId: displayedLibraryId});
     if (!reply?.status) throw new Error("Bridge unavailable");
     return new Response(reply.text, {status: reply.status});
   }
@@ -54,7 +53,7 @@
   async function getConfig() {
     let cfg = null;
     try {
-      const res = await bridgeFetch(`${API_BASE}/api/config`);
+      const res = await bridgeFetch("/api/config");
       if (res.ok) {
         cfg = await res.json();
         displayedLibraryId ??= cfg.libraryId;
@@ -318,7 +317,7 @@
     }
 
     try {
-      const res = await bridgeFetch(`${API_BASE}/api/booth/auto-capture`, {
+      const res = await bridgeFetch("/api/booth/auto-capture", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ items: [item] }),
@@ -496,7 +495,7 @@
       const msg = panel.querySelector("#ka-panel-msg");
       msg.textContent = t("content.booth.sending");
       try {
-        const res = await bridgeFetch(`${API_BASE}/api/booth/auto-capture`, {
+        const res = await bridgeFetch("/api/booth/auto-capture", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

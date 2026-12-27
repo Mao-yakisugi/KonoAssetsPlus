@@ -19,49 +19,165 @@ pub(super) fn validate_outfit_id(outfit_id: &str) -> Result<&str, String> {
     Ok(id)
 }
 
+// 承認ダイアログの表示と実際に送る値が一致しない入力は拒否する。
+fn checked_text(value: &str, limit: usize) -> Result<&str, String> {
+    if value.is_empty() || value.trim() != value || value.chars().count() > limit
+        || value.chars().any(|c| c.is_control() || matches!(c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return Err("Invalid Unity confirmation field".into());
+    }
+    Ok(value)
+}
+
+fn checked_optional_text(value: &str, limit: usize) -> Result<&str, String> {
+    if value.is_empty() {
+        return Ok(value);
+    }
+    checked_text(value, limit)
+}
+
+fn project_path(raw: &str) -> Result<&str, String> {
+    checked_text(raw, 1024)?;
+    let bytes = raw.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        || bytes.get(1) != Some(&b':')
+        || !matches!(bytes.get(2), Some(b'/' | b'\\'))
+        || raw
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "." | ".."))
+    {
+        return Err("Invalid Unity project path".into());
+    }
+    Ok(raw)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UnitySend {
+    asset_id: String,
+    rel_path: String,
+    mode: String,
+    project_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    project_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    write_license_memo: Option<bool>,
+    #[serde(skip)]
+    normalized_json: String,
+}
+
+impl UnitySend {
+    fn parse(raw: &str) -> Result<Self, String> {
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).map_err(|_| "Invalid Unity payload")?;
+        let mut send: Self =
+            serde_json::from_value(parsed).map_err(|_| "Invalid Unity payload")?;
+        checked_text(&send.asset_id, 128)?;
+        if !send
+            .asset_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("Invalid Unity asset ID".into());
+        }
+        checked_text(&send.rel_path, 1024)?;
+        if send.rel_path.contains(':')
+            || send
+                .rel_path
+                .split(['/', '\\'])
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err("Invalid Unity asset path".into());
+        }
+        checked_optional_text(&send.project_name, 128)?;
+        match send.mode.as_str() {
+            "open_in_unity" if send.project_path.is_empty() => {}
+            "copy_to_inbox" | "open_in_unity" => {
+                project_path(&send.project_path)?;
+            }
+            _ => return Err("Invalid Unity send mode".into()),
+        }
+        send.normalized_json = serde_json::to_value(&send)
+            .map_err(|_| "Invalid Unity payload")?
+            .to_string();
+        Ok(send)
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UnityProjectEntry {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    path: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveUnityProjectsPayload {
+    projects: Vec<UnityProjectEntry>,
+}
+
+impl SaveUnityProjectsPayload {
+    fn parse(raw: &str) -> Result<(Vec<String>, String), String> {
+        let parsed: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|_| "save_unity_projects requires valid JSON object".to_string())?;
+        let payload: Self =
+            serde_json::from_value(parsed).map_err(|_| "Invalid Unity projects list")?;
+        if payload.projects.len() > 64 {
+            return Err("Invalid Unity projects list".into());
+        }
+        let mut paths = Vec::with_capacity(payload.projects.len());
+        for item in &payload.projects {
+            checked_optional_text(&item.name, 128)?;
+            paths.push(project_path(&item.path)?.to_owned());
+        }
+        let normalized_json = serde_json::to_value(&payload)
+            .map_err(|_| "Invalid Unity projects list")?
+            .to_string();
+        Ok((paths, normalized_json))
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SendOutfitToUnityPayload {
+    project_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    project_name: String,
+}
+
+impl SendOutfitToUnityPayload {
+    fn parse(raw: &str) -> Result<(String, String), String> {
+        let parsed: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|_| "send_outfit_to_unity requires valid JSON object".to_string())?;
+        let payload: Self =
+            serde_json::from_value(parsed).map_err(|_| "Invalid Unity outfit payload")?;
+        let project = project_path(&payload.project_path)?.to_owned();
+        checked_optional_text(&payload.project_name, 128)?;
+        let normalized_json = serde_json::to_value(&payload)
+            .map_err(|_| "Invalid Unity outfit payload")?
+            .to_string();
+        Ok((project, normalized_json))
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn save_unity_projects(
     app: AppHandle,
     projects_json: String,
 ) -> Result<LocalBridgeFetchResponse, String> {
-    let parsed: serde_json::Value = serde_json::from_str(&projects_json)
-        .map_err(|_| "save_unity_projects requires valid JSON object".to_string())?;
-    let obj = parsed
-        .as_object()
-        .ok_or_else(|| "save_unity_projects requires JSON object".to_string())?;
-    let Some(projects_arr) = obj.get("projects").and_then(serde_json::Value::as_array) else {
-        return Err("save_unity_projects requires projects array".to_string());
-    };
+    let (paths, normalized_json) = SaveUnityProjectsPayload::parse(&projects_json)?;
     #[cfg(all(windows, not(feature = "e2e")))]
-    let confirm = {
-        let count = projects_arr.len();
-        let mut preview_items: Vec<String> = projects_arr
-            .iter()
-            .take(5)
-            .filter_map(|item| item.get("path").and_then(serde_json::Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
-        if count > 5 {
-            preview_items.push(format!("…（他 {} 件）", count - 5));
-        }
-        let preview = if preview_items.is_empty() {
-            "（一覧をクリア）".to_string()
-        } else {
-            preview_items.join(" / ")
-        };
-        move || crate::local_bridge::confirm_unity_projects_save(count, &preview)
-    };
+    let confirm = move || crate::local_bridge::confirm_unity_projects_save(&paths);
     #[cfg(not(all(windows, not(feature = "e2e"))))]
-    {
-        let _ = projects_arr;
-    }
+    let _ = paths;
     super::confirmed_bridge_post(
         app,
         "/api/unity/projects".to_string(),
-        projects_json,
+        normalized_json,
         "Unity projects save",
         #[cfg(all(windows, not(feature = "e2e")))]
         confirm,
@@ -75,48 +191,24 @@ pub async fn send_to_unity(
     app: AppHandle,
     payload_json: String,
 ) -> Result<LocalBridgeFetchResponse, String> {
-    let parsed: serde_json::Value = serde_json::from_str(&payload_json)
-        .map_err(|_| "send_to_unity requires valid JSON object".to_string())?;
-    let obj = parsed
-        .as_object()
-        .ok_or_else(|| "send_to_unity requires JSON object".to_string())?;
-    let mode = obj
-        .get("mode")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    if !matches!(mode, "" | "copy_to_inbox" | "open_in_unity") {
-        return Err(format!("unsupported unity send mode: {mode}"));
-    }
-    if mode == "open_in_unity" {
+    let send = UnitySend::parse(&payload_json)?;
+    if send.mode == "open_in_unity" {
         enforce_os_open_rate_limit()?;
     }
+    let body = send.normalized_json;
     #[cfg(all(windows, not(feature = "e2e")))]
-    let confirm = {
-        let mode_for_dlg = if mode.is_empty() {
-            "copy_to_inbox"
-        } else {
-            mode
-        }
-        .to_string();
-        let project_for_dlg = obj
-            .get("projectPath")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("(OS 関連付け起動)")
-            .to_string();
-        let rel_for_dlg = obj
-            .get("relPath")
-            .and_then(serde_json::Value::as_str)
-            .or_else(|| obj.get("assetId").and_then(serde_json::Value::as_str))
-            .unwrap_or("(未指定)")
-            .to_string();
-        move || {
-            crate::local_bridge::confirm_unity_send(&mode_for_dlg, &project_for_dlg, &rel_for_dlg)
-        }
+    let confirm = move || {
+        crate::local_bridge::confirm_unity_send(
+            &send.mode,
+            &send.project_path,
+            &send.asset_id,
+            &send.rel_path,
+        )
     };
     super::confirmed_bridge_post(
         app,
         "/api/unity/send".to_string(),
-        payload_json,
+        body,
         "Unity asset send",
         #[cfg(all(windows, not(feature = "e2e")))]
         confirm,
@@ -132,32 +224,110 @@ pub async fn send_outfit_to_unity(
     payload_json: String,
 ) -> Result<LocalBridgeFetchResponse, String> {
     let id = validate_outfit_id(&outfit_id)?.to_string();
-    let parsed: serde_json::Value = serde_json::from_str(&payload_json)
-        .map_err(|_| "send_outfit_to_unity requires valid JSON object".to_string())?;
-    let obj = parsed
-        .as_object()
-        .ok_or_else(|| "send_outfit_to_unity requires JSON object".to_string())?;
+    let (project, normalized_json) = SendOutfitToUnityPayload::parse(&payload_json)?;
     #[cfg(all(windows, not(feature = "e2e")))]
     let confirm = {
         let id_for_dlg = id.clone();
-        let project_for_dlg = obj
-            .get("projectPath")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("(未指定)")
-            .to_string();
-        move || crate::local_bridge::confirm_unity_outfit_send(&id_for_dlg, &project_for_dlg)
+        move || crate::local_bridge::confirm_unity_outfit_send(&id_for_dlg, &project)
     };
     #[cfg(not(all(windows, not(feature = "e2e"))))]
-    {
-        let _ = obj;
-    }
+    let _ = project;
     super::confirmed_bridge_post(
         app,
         format!("/api/outfits/{id}/send-unity"),
-        payload_json,
+        normalized_json,
         "Unity outfit send",
         #[cfg(all(windows, not(feature = "e2e")))]
         confirm,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unity_send_requires_an_unambiguous_target() {
+        let valid = json!({"assetId":"asset-123","relPath":"a/b.prefab","projectPath":"D:/Project","mode":"copy_to_inbox","projectName":"Example","writeLicenseMemo":true});
+        let parsed = UnitySend::parse(&format!("  {}  ", valid)).expect("valid payload");
+        assert_eq!(parsed.normalized_json, valid.to_string());
+        // 重複キーは検証済みの単一値へ正規化される。
+        let dup_raw = r#"{"assetId":"asset-123","assetId":"asset-456","relPath":"a/b.prefab","projectPath":"D:/Project","mode":"copy_to_inbox"}"#;
+        let dup = UnitySend::parse(dup_raw).expect("deduplicated payload");
+        assert_eq!(dup.asset_id, "asset-456");
+        let reparsed: serde_json::Value = serde_json::from_str(&dup.normalized_json).unwrap();
+        assert_eq!(reparsed["assetId"], "asset-456");
+        assert_eq!(dup.normalized_json.matches("\"assetId\"").count(), 1);
+        let too_long = "a".repeat(129);
+        for (field, value) in [
+            ("assetId", ""),
+            ("assetId", "id\nother"),
+            ("relPath", "../secret"),
+            ("projectPath", ""),
+            ("projectPath", "D:/a\u{202e}b"),
+            ("projectName", "bad\nname"),
+            ("projectName", "bad\u{202e}name"),
+            ("projectName", too_long.as_str()),
+            ("mode", "unknown"),
+            ("projectPath", "D:/a/../other"),
+            ("extra", "untrusted"),
+        ] {
+            let mut bad = valid.clone();
+            bad[field] = json!(value);
+            assert!(UnitySend::parse(&bad.to_string()).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn unity_project_confirmation_includes_every_path() {
+        let mut items = vec![json!({"path":"D:/Project"}); 6];
+        items[5] = json!({"name":"Main","path":"C:/Other"});
+        let (paths, normalized) =
+            SaveUnityProjectsPayload::parse(&json!({"projects":items}).to_string()).unwrap();
+        assert_eq!(paths[5], "C:/Other");
+        let reparsed: serde_json::Value = serde_json::from_str(&normalized).unwrap();
+        assert_eq!(reparsed["projects"][5]["name"], "Main");
+
+        for bad_payload in [
+            json!({"projects":[{"path":"C:/Other\nhidden"}]}),
+            json!({"projects":[{"name":"bad\u{202e}name","path":"C:/Other"}]}),
+            json!({"projects":[{"name":"x".repeat(129),"path":"C:/Other"}]}),
+            json!({"projects":[{"path":"C:/Other","extra":1}]}),
+            json!({"projects":[{}]}),
+            json!({"projects":[{"path":"C:/Other"}],"extra":true}),
+        ] {
+            assert!(
+                SaveUnityProjectsPayload::parse(&bad_payload.to_string()).is_err(),
+                "{bad_payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn send_outfit_to_unity_rejects_unknown_fields_and_invalid_project_name() {
+        let valid = json!({"projectPath":"D:/Project","projectName":"AvatarProject"});
+        let (project, normalized) =
+            SendOutfitToUnityPayload::parse(&valid.to_string()).expect("valid outfit payload");
+        assert_eq!(project, "D:/Project");
+        assert_eq!(normalized, valid.to_string());
+
+        let min_valid = json!({"projectPath":"D:/Project"});
+        assert!(SendOutfitToUnityPayload::parse(&min_valid.to_string()).is_ok());
+
+        for bad in [
+            json!({"projectPath":"D:/Project","extra":"nope"}),
+            json!({"projectPath":"D:/Project","projectName":"bad\nname"}),
+            json!({"projectPath":"D:/Project","projectName":"bad\u{202e}name"}),
+            json!({"projectPath":"D:/Project","projectName":"a".repeat(129)}),
+            json!({"projectPath":"D:/Project","projectName":" leading"}),
+            json!({"projectPath":"D:/Project/../Other"}),
+        ] {
+            assert!(
+                SendOutfitToUnityPayload::parse(&bad.to_string()).is_err(),
+                "{bad}"
+            );
+        }
+    }
 }

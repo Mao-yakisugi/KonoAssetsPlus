@@ -647,21 +647,21 @@ fn f02_dashboard_session_exchange_is_onetime_and_scoped_away_from_admin_apis() {
 
     // One-time code exchanges exactly once for a scoped dashboard session token.
     let code = policy.issue_dashboard_code().unwrap();
-    let session = policy
-        .exchange_dashboard_code(&code)
-        .unwrap()
-        .expect("first exchange must succeed");
+    let super::super::sessions::ExchangeResult::Issued(session) =
+        policy.exchange_dashboard_code(&code).unwrap()
+    else {
+        panic!("first exchange must succeed");
+    };
     assert!(session.starts_with(DASHBOARD_SESSION_PREFIX));
     assert_ne!(session, "master-secret");
-    assert!(
-        policy.exchange_dashboard_code(&code).unwrap().is_none(),
+    assert_eq!(
+        policy.exchange_dashboard_code(&code).unwrap(),
+        super::super::sessions::ExchangeResult::Invalid,
         "reused exchange code must be rejected"
     );
-    assert!(
-        policy
-            .exchange_dashboard_code("invalid-code")
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        policy.exchange_dashboard_code("invalid-code").unwrap(),
+        super::super::sessions::ExchangeResult::Invalid
     );
 
     // Scoped session can access normal dashboard UI APIs.
@@ -994,4 +994,33 @@ fn config_reload_cannot_disable_normal_port_authentication() {
         test.authorize(&parts("127.0.0.1:18322", "/api/assets"), "")
             .is_ok()
     );
+}
+
+#[test]
+fn f01_health_challenge_proof_binds_token_nonce_and_port() {
+    let p1 = Policy::new(&json!({"api_token":"tok-alpha"}), 18321, false);
+    let p2 = Policy::new(&json!({"api_token":"tok-alpha"}), 18325, false);
+    let p_wrong = Policy::new(&json!({"api_token":"tok-other"}), 18321, false);
+    let p_empty = Policy::new(&json!({"api_token":""}), 18321, false);
+
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let proof1 = p1.health_challenge_proof(nonce).expect("proof for port 18321");
+    let proof2 = p2.health_challenge_proof(nonce).expect("proof for port 18325");
+    let proof_wrong = p_wrong
+        .health_challenge_proof(nonce)
+        .expect("proof for other token");
+
+    assert_eq!(proof1.len(), 64);
+    assert!(proof1.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(proof1, proof2, "challengeProof must be bound to active port");
+    assert_ne!(
+        proof1, proof_wrong,
+        "challengeProof must depend on api_token"
+    );
+    assert_ne!(
+        proof1,
+        p1.health_challenge_proof("fedcba9876543210fedcba9876543210").unwrap(),
+        "challengeProof must depend on nonce"
+    );
+    assert!(p_empty.health_challenge_proof(nonce).is_none());
 }

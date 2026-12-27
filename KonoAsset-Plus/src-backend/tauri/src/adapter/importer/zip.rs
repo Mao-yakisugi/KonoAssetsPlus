@@ -40,13 +40,10 @@ where
     let _cleanup = DeleteOnDrop::new(temp_dir.clone());
 
     zip::extract_zip(path, temp_dir.clone(), |progress, filename| {
-        let app_handle = app_handle.clone();
-
-        if app_handle.is_none() {
-            // app_handle will only be None when running in a test environment
+        // app_handle will only be None when running in a test environment
+        let Some(app) = app_handle.clone() else {
             return;
-        }
-        let app = app_handle.unwrap();
+        };
 
         let emit_result =
             ProgressEvent::new(progress * 90f32, format!("Extracting: {}", filename)).emit(&app);
@@ -60,13 +57,10 @@ where
 
     let temp_dir_prefix = temp_dir.to_string_lossy().to_string();
     let progress_callback = move |progress: f32, filename: String| {
-        let app_handle = app_handle.clone();
-
-        if app_handle.is_none() {
-            // app_handle will only be None when running in a test environment
+        // app_handle will only be None when running in a test environment
+        let Some(app) = app_handle.clone() else {
             return;
-        }
-        let app = app_handle.unwrap();
+        };
 
         let filename = if filename.starts_with(&temp_dir_prefix) {
             filename[temp_dir_prefix.len()..].to_string()

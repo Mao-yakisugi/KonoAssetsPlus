@@ -6,11 +6,16 @@ use super::{
         write_local_full_approval_ticket_with_secret, write_parent_stdin_handshake,
     },
     files::{
-        BRIDGE_EXE, BRIDGE_SUBDIR, GENERIC_WRITE, WRITE_DAC, config_path, port_file_matches,
-        read_configured_token_in_roots,
+        BRIDGE_EXE, BRIDGE_SUBDIR, GENERIC_WRITE, WRITE_DAC, build_roots_with_fallback,
+        config_path, port_file_matches, read_configured_field_in_roots,
+        read_configured_token_in_roots, write_port_file_atomic,
     },
     logs::{BRIDGE_LOG_FILE, append_bridge_log_line_with_cap},
-    ports::{pick_safe_launch_port, resolve_launch_port, validate_bridge_port},
+    ports::{
+        pick_safe_launch_port, probe_konoasset_health_with_challenge, probe_verified_bridge_port,
+        resolve_launch_port, validate_bridge_port,
+    },
+    process::{BUNDLED_BRIDGE_SHA256, sha256_regular_file_locked, verify_bridge_binary_integrity},
     safe_path::validate_local_safe_dir,
     win_acl::{
         DACL_SECURITY_INFORMATION, LocalMemGuard, SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -273,16 +278,20 @@ fn read_configured_token_uses_local_data_bridge_config() {
 fn write_extension_port_file_writes_only_when_extension_dir_exists() {
     let root = tempfile::tempdir().unwrap();
     let bridge_dir = root.path().join(BRIDGE_SUBDIR);
+    let local_data = root.path().join("local_data");
     fs::create_dir_all(&bridge_dir).unwrap();
 
-    // extension/ が無ければファイルもディレクトリも作らない
-    write_extension_port_file(&bridge_dir, 19005);
+    // extension/ が無ければ拡張側ディレクトリは作らず、local_data 側へ同期する
+    write_extension_port_file(&bridge_dir, Some(&local_data), 19005);
     assert!(!bridge_dir.join("extension").exists());
+    let local_text = fs::read_to_string(local_data.join("bridge_port.json")).unwrap();
+    let local_parsed: serde_json::Value = serde_json::from_str(&local_text).unwrap();
+    assert_eq!(local_parsed["port"], 19005);
 
     // extension/ がある場合は bridge_port.json にポート番号を書き出す
     let ext_dir = bridge_dir.join("extension");
     fs::create_dir_all(&ext_dir).unwrap();
-    write_extension_port_file(&bridge_dir, 19005);
+    write_extension_port_file(&bridge_dir, Some(&local_data), 19005);
     let text = fs::read_to_string(ext_dir.join("bridge_port.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(parsed["port"], 19005);
@@ -587,11 +596,11 @@ fn write_extension_port_file_skips_when_existing_port_matches() {
     assert!(port_file_matches(&port_file, 18321));
     assert!(!port_file_matches(&port_file, 18325));
 
-    write_extension_port_file(&bridge_dir, 18321);
+    write_extension_port_file(&bridge_dir, None, 18321);
     assert_eq!(fs::read_to_string(&port_file).unwrap(), r#"{"port":18321}"#);
 
     // ポートが変わった場合のみ更新する
-    write_extension_port_file(&bridge_dir, 18325);
+    write_extension_port_file(&bridge_dir, None, 18325);
     assert!(port_file_matches(&port_file, 18325));
 }
 
@@ -751,4 +760,261 @@ fn port_confirmation_requires_consent_and_throttles_retries() {
         authorize_port_change(&mut last, 23456, 12345, |_, _| panic!("duplicate prompt")),
         Err("RATE_LIMITED")
     );
+}
+
+#[test]
+fn m01_release_build_roots_excludes_local_data_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let resources = root.path().join("resources");
+    let local_data = root.path().join("local_data");
+    let rogue_dir = local_data.join(BRIDGE_SUBDIR);
+    fs::create_dir_all(&resources).unwrap();
+    fs::create_dir_all(&rogue_dir).unwrap();
+    fs::write(rogue_dir.join(BRIDGE_EXE), b"MZ-rogue").unwrap();
+
+    let release_roots =
+        build_roots_with_fallback(Some(resources.clone()), Some(local_data.clone()), false);
+    assert!(release_roots.contains(&resources));
+    assert!(
+        !release_roots.contains(&local_data),
+        "release build roots must not include user-writable local_data"
+    );
+    assert!(
+        find_bridge(release_roots).is_none(),
+        "bridge placed under local_data must not be discovered in release mode"
+    );
+
+    let debug_roots = build_roots_with_fallback(Some(resources), Some(local_data.clone()), true);
+    assert!(debug_roots.contains(&local_data));
+}
+
+#[test]
+fn m01_verify_bridge_binary_integrity_rejects_mismatch_missing_and_reparse() {
+    let root = tempfile::tempdir().unwrap();
+    let exe_path = root.path().join(BRIDGE_EXE);
+    fs::write(&exe_path, b"MZ-expected-bridge-binary").unwrap();
+
+    let (digest, lock) = sha256_regular_file_locked(&exe_path).unwrap();
+    drop(lock);
+    assert_eq!(digest.len(), 64);
+
+    // 一致時は許可（大文字 hex も正規化照合）
+    let verified = verify_bridge_binary_integrity(&exe_path, &digest).unwrap();
+    drop(verified);
+    let verified_upper =
+        verify_bridge_binary_integrity(&exe_path, &digest.to_ascii_uppercase()).unwrap();
+    drop(verified_upper);
+
+    // 不一致・空文字・不正長・非 hex はすべてフェイルクローズで拒否
+    let wrong_hash = "0".repeat(64);
+    assert!(verify_bridge_binary_integrity(&exe_path, &wrong_hash).is_err());
+    assert!(verify_bridge_binary_integrity(&exe_path, "").is_err());
+    assert!(verify_bridge_binary_integrity(&exe_path, "deadbeef").is_err());
+    assert!(verify_bridge_binary_integrity(&exe_path, &"z".repeat(64)).is_err());
+
+    // 1 バイト改ざんで拒否されること
+    fs::write(&exe_path, b"MZ-tampered-bridge-binary").unwrap();
+    assert!(verify_bridge_binary_integrity(&exe_path, &digest).is_err());
+
+    // 存在しないファイルは拒否
+    assert!(verify_bridge_binary_integrity(&root.path().join("missing.exe"), &digest).is_err());
+
+    // リパースポイント（ジャンクション）は拒否
+    let target_dir = root.path().join("target_dir");
+    let link_path = root.path().join("reparse_bridge");
+    fs::create_dir(&target_dir).unwrap();
+    let status = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link_path)
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    assert!(verify_bridge_binary_integrity(&link_path, &digest).is_err());
+    let _ = fs::remove_dir(&link_path);
+
+    // build.rs が埋め込んだ同梱バイナリハッシュが sha2::Sha256 実測値と一致すること
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../KonoAsset-Ext")
+        .join(BRIDGE_EXE);
+    if bundled.is_file() && !BUNDLED_BRIDGE_SHA256.is_empty() {
+        let verified_bundled =
+            verify_bridge_binary_integrity(&bundled, BUNDLED_BRIDGE_SHA256).unwrap();
+        drop(verified_bundled);
+    }
+}
+
+#[test]
+fn m03_write_port_file_rejects_junction_parent_directories() {
+    let base = tempfile::tempdir().unwrap();
+    let target = base.path().join("outside_target");
+    let link = base.path().join("junction_dir");
+    fs::create_dir_all(&target).unwrap();
+    let status = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+
+    // ジャンクション直下およびジャンクション配下の未作成サブディレクトリへの書き込みを拒否
+    assert!(write_port_file_atomic(&link, 19010).is_err());
+    assert!(write_port_file_atomic(&link.join("nested"), 19011).is_err());
+    assert!(!target.join("bridge_port.json").exists());
+    assert!(!target.join("nested").exists());
+
+    // write_extension_port_file でも local_data がジャンクションなら書き込まない
+    let bridge_dir = base.path().join(BRIDGE_SUBDIR);
+    let ext_link = bridge_dir.join("extension");
+    fs::create_dir_all(&bridge_dir).unwrap();
+    let ext_status = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&ext_link)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(ext_status.status.success(), "{ext_status:?}");
+
+    let warning = write_extension_port_file(&bridge_dir, Some(&link), 19012);
+    assert!(
+        warning.is_some(),
+        "extension junction sync failure should report warning"
+    );
+    assert!(!target.join("bridge_port.json").exists());
+
+    let _ = fs::remove_dir(&ext_link);
+    let _ = fs::remove_dir(&link);
+}
+
+#[test]
+fn configured_tokens_reject_crlf_nul_and_control_characters() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(BRIDGE_SUBDIR);
+    let plugin_dir = dir.join("plugin_data");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(dir.join(BRIDGE_EXE), b"MZ").unwrap();
+    let cfg = plugin_dir.join("config.json");
+
+    for field in ["api_token", "mcp_token"] {
+        for bad in [
+            "tok\r\nX-Injected: 1",
+            "tok\nline2",
+            "tok\rline2",
+            "tok\0nul",
+            "tok\x07bell",
+            "tok\x1fctrl",
+        ] {
+            fs::write(
+                &cfg,
+                serde_json::json!({ field: bad }).to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                read_configured_field_in_roots([root.path().to_owned()], None, field),
+                None,
+                "field {field} with {bad:?} must be rejected"
+            );
+        }
+
+        fs::write(
+            &cfg,
+            serde_json::json!({ field: "valid-token_abc123" }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            read_configured_field_in_roots([root.path().to_owned()], None, field).as_deref(),
+            Some("valid-token_abc123")
+        );
+    }
+}
+
+#[test]
+fn probe_bridge_port_rejects_unauthenticated_health_spoof_and_requires_hmac_or_managed_port() {
+    // 1. 偽装サーバー: /api/health が ok=true, service="konoasset-bridge" を返すが challengeProof がない
+    let spoof = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let spoof_port = spoof.local_addr().unwrap().port();
+    let h_spoof = std::thread::spawn(move || {
+        // is_tcp_open + probe の 2 接続×2 テストケース分を応答
+        for _ in 0..4 {
+            if let Ok((mut stream, _)) = spoof.accept() {
+                let mut req = [0u8; 512];
+                let _ = stream.read(&mut req);
+                let body = r#"{"ok":true,"service":"konoasset-bridge","version":"0.1.0-beta.2"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    // トークンありで challengeProof がない偽サーバーは OccupiedByOther (is_available=false)
+    let res_with_tok = probe_verified_bridge_port(spoof_port, Some("secret-token"), None);
+    assert_eq!(res_with_tok.state, BridgePortState::OccupiedByOther);
+    assert!(!res_with_tok.is_available);
+
+    // トークンなし・管理下ポートでもない偽サーバーも OccupiedByOther (is_available=false)
+    let res_unmanaged = probe_verified_bridge_port(spoof_port, None, None);
+    assert_eq!(res_unmanaged.state, BridgePortState::OccupiedByOther);
+    assert!(!res_unmanaged.is_available);
+    drop(h_spoof);
+
+    // 2. 正規ブリッジ模擬サーバー: challenge を読み取り正しい HMAC-SHA256 を返す
+    let real = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let real_port = real.local_addr().unwrap().port();
+    let token = "verified-bridge-token-123";
+    let h_real = std::thread::spawn(move || {
+        for _ in 0..5 {
+            if let Ok((mut stream, _)) = real.accept() {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                let mut req = [0u8; 1024];
+                let n = stream.read(&mut req).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&req[..n]);
+                let first_line = text.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let challenge = path
+                    .split_once("challenge=")
+                    .map(|(_, c)| c)
+                    .unwrap_or("");
+                let proof = hmac_sha256_hex(
+                    token.as_bytes(),
+                    format!("konoasset-bridge-health-v1:{challenge}:{real_port}").as_bytes(),
+                );
+                let body = serde_json::json!({
+                    "ok": true,
+                    "service": "konoasset-bridge",
+                    "version": "0.1.0-beta.2",
+                    "challengeProof": proof
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    assert_eq!(
+        probe_konoasset_health_with_challenge(real_port, token).as_deref(),
+        Some("0.1.0-beta.2")
+    );
+    let ok_res = probe_verified_bridge_port(real_port, Some(token), None);
+    assert_eq!(ok_res.state, BridgePortState::OccupiedByBridge);
+    assert!(ok_res.is_available);
+    assert_eq!(ok_res.bridge_version.as_deref(), Some("0.1.0-beta.2"));
+
+    // 別トークンでの照合は必ず失敗し OccupiedByOther に倒れる
+    let wrong_tok_res = probe_verified_bridge_port(real_port, Some("wrong-token"), None);
+    assert_eq!(wrong_tok_res.state, BridgePortState::OccupiedByOther);
+    assert!(!wrong_tok_res.is_available);
+    let _ = h_real.join();
 }

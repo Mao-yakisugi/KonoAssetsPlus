@@ -1,7 +1,7 @@
 use super::{
     dialogs::confirm_native_action,
     files::{
-        GENERIC_WRITE, NEXT_TMP_ID, WRITE_DAC, atomic_replace_file, build_roots, find_bridge,
+        GENERIC_WRITE, WRITE_DAC, atomic_replace_file, build_roots, find_bridge, random_tmp_suffix,
         resolve_config_path, validate_not_reparse_file,
     },
     safe_path::validate_local_safe_dir,
@@ -14,7 +14,7 @@ use std::{
     io::Write,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::{Mutex, atomic::Ordering},
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -150,10 +150,9 @@ pub(super) fn write_local_full_approval_ticket_with_secret(
         .map_err(|e| format!("Failed to serialize approval ticket: {e}"))?;
     let target = plugin_data_dir.join(LOCAL_FULL_APPROVAL_FILE);
     validate_not_reparse_file(&target).map_err(|e| format!("Unsafe approval ticket path: {e}"))?;
-    let tmp_id = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
     let tmp = plugin_data_dir.join(format!(
-        "{LOCAL_FULL_APPROVAL_FILE}.{}.{tmp_id}.tmp",
-        std::process::id()
+        "{LOCAL_FULL_APPROVAL_FILE}.{}.tmp",
+        random_tmp_suffix()
     ));
     let mut file = OpenOptions::new()
         .access_mode(GENERIC_WRITE | WRITE_DAC)

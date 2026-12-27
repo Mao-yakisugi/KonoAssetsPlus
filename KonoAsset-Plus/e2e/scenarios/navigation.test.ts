@@ -30,7 +30,7 @@ test(
     )
     for (const href of [
       'https://github.com/siloneco/KonoAsset',
-      'https://github.com/siloneco/KonoAsset/blob/develop/CHANGELOG.md',
+      'https://github.com/Mao-yakisugi/KonoAssetsPlus/blob/main/KonoAsset-Plus/CHANGELOG.md',
       'https://github.com/siloneco',
       'https://github.com/Raifa21',
       'https://github.com/puk06',
@@ -45,6 +45,23 @@ test(
         '_blank',
       )
     }
+    await waitForUi(
+      browser,
+      async () =>
+        browser.execute(() =>
+          Array.from(document.links).some(({ href, hostname, pathname }) => {
+            const host = hostname.toLowerCase().replace(/\.$/, '')
+            return (
+              host === 'konoasset.dev' ||
+              host.endsWith('.konoasset.dev') ||
+              (host === 'github.com' &&
+                /^\/siloneco\/konoasset(?:\/|$)/i.test(pathname) &&
+                href !== 'https://github.com/siloneco/KonoAsset')
+            )
+          }),
+        ),
+      false,
+    )
     await browser.$(button('一般設定')).click()
     await browser.$('#preference-theme').waitForDisplayed()
     await browser.$(button('トップ画面に戻る')).click()
