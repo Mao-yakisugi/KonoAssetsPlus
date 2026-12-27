@@ -40,6 +40,17 @@ fn is_windows_reserved_name(name: &str) -> bool {
     )
 }
 
+fn normalize_for_file_manager(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        crate::safe_path::normalize_os_local_path(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
+}
+
 fn resolve_managed_dir(data_dir: &Path, id: &str) -> Result<PathBuf, String> {
     if id.is_empty()
         || id.contains('\0')
@@ -72,7 +83,7 @@ fn resolve_managed_dir(data_dir: &Path, id: &str) -> Result<PathBuf, String> {
     if !canonical_target.starts_with(&canonical_base) || canonical_target == canonical_base {
         return Err("Resolved path escapes managed data directory".to_string());
     }
-    Ok(canonical_target)
+    Ok(normalize_for_file_manager(canonical_target))
 }
 
 #[tauri::command]
@@ -92,8 +103,8 @@ pub async fn open_managed_dir(
 pub async fn open_data_dir(
     pref_store: State<'_, Arc<Mutex<PreferenceStore>>>,
 ) -> Result<(), String> {
-    let path = &pref_store.lock().await.data_dir_path;
-    file::open_in_file_manager(path)
+    let path = normalize_for_file_manager(pref_store.lock().await.data_dir_path.clone());
+    file::open_in_file_manager(&path)
 }
 
 #[tauri::command]
@@ -101,7 +112,7 @@ pub async fn open_data_dir(
 pub async fn open_metadata_dir(
     pref_store: State<'_, Arc<Mutex<PreferenceStore>>>,
 ) -> Result<(), String> {
-    let path = pref_store.lock().await.data_dir_path.join("metadata");
+    let path = normalize_for_file_manager(pref_store.lock().await.data_dir_path.join("metadata"));
     file::open_in_file_manager(&path)
 }
 
@@ -110,7 +121,7 @@ pub async fn open_metadata_dir(
 pub async fn open_asset_data_dir(
     pref_store: State<'_, Arc<Mutex<PreferenceStore>>>,
 ) -> Result<(), String> {
-    let path = pref_store.lock().await.data_dir_path.join("data");
+    let path = normalize_for_file_manager(pref_store.lock().await.data_dir_path.join("data"));
     file::open_in_file_manager(&path)
 }
 
@@ -171,7 +182,7 @@ fn validate_open_file_path(path: &Path, allowed_roots: &[PathBuf]) -> Result<Pat
     {
         return Err("Target path is outside allowed data directories".to_string());
     }
-    Ok(canonical_target)
+    Ok(normalize_for_file_manager(canonical_target))
 }
 
 #[tauri::command]
@@ -197,7 +208,7 @@ pub async fn open_logs_dir(handle: State<'_, AppHandle>) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_managed_dir, validate_open_file_path};
+    use super::{normalize_for_file_manager, resolve_managed_dir, validate_open_file_path};
     use std::{fs, path::Path};
 
     #[test]
@@ -205,9 +216,16 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("konoasset_open_ok_{}", std::process::id()));
         let asset_dir = tmp.join("data").join("asset-123_abc");
         fs::create_dir_all(&asset_dir).expect("create asset dir");
+        let resolved = resolve_managed_dir(&tmp, "asset-123_abc").expect("valid dir");
         assert_eq!(
-            resolve_managed_dir(&tmp, "asset-123_abc").expect("valid dir"),
-            asset_dir.canonicalize().expect("canonicalize")
+            resolved,
+            normalize_for_file_manager(asset_dir.canonicalize().expect("canonicalize"))
+        );
+        #[cfg(windows)]
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "Windows Explorer path must not retain verbatim prefix: {}",
+            resolved.display()
         );
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -252,14 +270,34 @@ mod tests {
         fs::write(&outside_file, b"no").expect("write outside");
 
         let roots = vec![allowed.clone()];
+        let resolved_allowed = validate_open_file_path(&allowed, &roots).expect("allowed root");
         assert_eq!(
-            validate_open_file_path(&allowed, &roots).expect("allowed root"),
-            allowed.canonicalize().expect("canonical root")
+            resolved_allowed,
+            normalize_for_file_manager(allowed.canonicalize().expect("canonical root"))
         );
+        let resolved_nested = validate_open_file_path(&nested_file, &roots).expect("nested file");
         assert_eq!(
-            validate_open_file_path(&nested_file, &roots).expect("nested file"),
-            nested_file.canonicalize().expect("canonical nested")
+            resolved_nested,
+            normalize_for_file_manager(nested_file.canonicalize().expect("canonical nested"))
         );
+        #[cfg(windows)]
+        {
+            assert!(
+                !resolved_allowed.to_string_lossy().starts_with(r"\\?\"),
+                "resolved allowed dir must strip verbatim prefix: {}",
+                resolved_allowed.display()
+            );
+            assert!(
+                !resolved_nested.to_string_lossy().starts_with(r"\\?\"),
+                "resolved nested file must strip verbatim prefix: {}",
+                resolved_nested.display()
+            );
+            let verbatim_input = nested_file.canonicalize().expect("canonical nested");
+            assert!(
+                validate_open_file_path(&verbatim_input, &roots).is_err(),
+                "raw verbatim input from external caller must remain rejected"
+            );
+        }
 
         // 親ディレクトリ参照・UNC/デバイスパス・ヌル文字・許可外パス・存在しないパスをすべて拒否
         let traversal = allowed.join("..").join("outside.txt");

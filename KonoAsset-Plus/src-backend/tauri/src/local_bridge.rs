@@ -46,8 +46,25 @@ use process::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(6);
 const POLL_INTERVAL: Duration = Duration::from_millis(120);
-const EXIT_ADDR_IN_USE: i32 = 98;
+pub(super) const EXIT_ADDR_IN_USE: i32 = 98;
+pub(super) const EXIT_ALREADY_RUNNING: i32 = 99;
 static PORT_CHANGE_LOCK: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub(super) fn is_terminal_start_exit_code(code: i32) -> bool {
+    matches!(code, EXIT_ADDR_IN_USE | EXIT_ALREADY_RUNNING)
+}
+
+pub(super) fn start_failure_message(exit_code: i32, configured: u16, active_port: u16) -> String {
+    match exit_code {
+        EXIT_ADDR_IN_USE => {
+            format!("Port {configured} is already in use by another application")
+        }
+        EXIT_ALREADY_RUNNING => {
+            "Another KonoAsset-Bridge instance is already running for this configuration. Close the external bridge (e.g. Start_Bridge.bat) and retry.".to_string()
+        }
+        _ => format!("KonoAsset-Bridge.exe did not respond on port {active_port} in time"),
+    }
+}
 
 pub fn status(resources: Option<PathBuf>, local_data: Option<PathBuf>) -> LocalBridgeStatus {
     let found = find_bridge(build_roots(resources, local_data.clone()));
@@ -141,13 +158,11 @@ pub fn start_and_wait(
     };
     let error = if running {
         None
-    } else if LAST_EXIT_CODE.load(Ordering::Acquire) == EXIT_ADDR_IN_USE {
-        Some(format!(
-            "Port {configured} is already in use by another application"
-        ))
     } else {
-        Some(format!(
-            "KonoAsset-Bridge.exe did not respond on port {active_port} in time"
+        Some(start_failure_message(
+            LAST_EXIT_CODE.load(Ordering::Acquire),
+            configured,
+            active_port,
         ))
     };
     LocalBridgeStatus {
@@ -359,10 +374,10 @@ pub fn set_port_and_restart(
         if had_pipe {
             std::thread::spawn(move || run(resources, local_data));
         }
-        let error_code = if exit_code == EXIT_ADDR_IN_USE {
-            "ADDR_IN_USE"
-        } else {
-            "START_TIMEOUT"
+        let error_code = match exit_code {
+            EXIT_ADDR_IN_USE => "ADDR_IN_USE",
+            EXIT_ALREADY_RUNNING => "EXTERNAL_BRIDGE_RUNNING",
+            _ => "START_TIMEOUT",
         };
         return port_change_failure(
             port,

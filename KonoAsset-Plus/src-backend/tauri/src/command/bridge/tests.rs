@@ -593,3 +593,47 @@ fn mcp_safe_mode_cannot_be_unlocked_by_ipc() {
         );
     }
 }
+
+#[test]
+fn proxy_routes_allow_asset_boxes_and_unity_toggle_with_strict_methods() {
+    for (method, path) in [
+        ("GET", "/api/boxes"),
+        ("POST", "/api/boxes/create"),
+        ("POST", "/api/boxes/move"),
+        ("POST", "/api/boxes/import-share"),
+        ("POST", "/api/boxes/import-share/preview"),
+        ("POST", "/api/boxes/box-1"),
+        ("POST", "/api/boxes/box-1/delete"),
+        ("POST", "/api/boxes/box-1/clear"),
+        ("POST", "/api/boxes/box-1/assets/add"),
+        ("POST", "/api/boxes/box-1/assets/remove"),
+        ("POST", "/api/boxes/box-1/share"),
+        ("POST", "/api/boxes/box-1/shared-items/rematch"),
+        ("POST", "/api/boxes/box-1/shared-items/item-42/delete"),
+        ("POST", "/api/assets/asset-1/boxes"),
+        ("POST", "/api/shortcuts/toggle-unity"),
+    ] {
+        assert!(
+            validate_bridge_request(path, method).is_ok(),
+            "expected allowed route: {method} {path}"
+        );
+    }
+
+    // メソッド不一致・未許可サブパス・トラバーサルは拒否を維持
+    for (method, path) in [
+        ("POST", "/api/boxes"),
+        ("GET", "/api/boxes/create"),
+        ("GET", "/api/boxes/box-1"),
+        ("GET", "/api/boxes/box-1/delete"),
+        ("GET", "/api/assets/asset-1/boxes"),
+        ("GET", "/api/shortcuts/toggle-unity"),
+        ("POST", "/api/boxes/box-1/unknown"),
+        ("POST", "/api/boxes/box-1/shared-items//delete"),
+        ("POST", "/api/boxes/../mcp/config"),
+    ] {
+        assert!(
+            validate_bridge_request(path, method).is_err(),
+            "expected rejected route: {method} {path}"
+        );
+    }
+}

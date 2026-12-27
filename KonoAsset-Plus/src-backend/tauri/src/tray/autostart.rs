@@ -50,9 +50,37 @@ pub fn build_autostart_command(exe_path: &Path) -> Result<String, String> {
     Ok(format!("\"{normalized}\" {MINIMIZED_ARG}"))
 }
 
+#[cfg(any(test, all(windows, not(feature = "e2e"))))]
+pub fn decode_reg_sz_utf16(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    if units.is_empty() {
+        return None;
+    }
+    String::from_utf16(&units).ok()
+}
+
+/// レジストリ登録済みコマンドラインが現在の実行ファイル向けコマンドと一致するか検証する。
+/// フォルダ移動や別ビルド更新で古い・存在しないパスが残った状態を ON と誤認させない。
+#[cfg(any(test, all(windows, not(feature = "e2e"))))]
+pub fn matches_autostart_command(registered: &str, expected: &str) -> bool {
+    let reg = registered.trim();
+    let exp = expected.trim();
+    !reg.is_empty() && reg.eq_ignore_ascii_case(exp)
+}
+
 #[cfg(all(windows, not(feature = "e2e")))]
 mod win_registry {
-    use super::{RUN_SUBKEY, RUN_VALUE_NAME, build_autostart_command};
+    use super::{
+        RUN_SUBKEY, RUN_VALUE_NAME, build_autostart_command, decode_reg_sz_utf16,
+        matches_autostart_command,
+    };
     use std::{ffi::c_void, fs, os::windows::fs::MetadataExt};
 
     type Hkey = *mut c_void;
@@ -134,6 +162,9 @@ mod win_registry {
     }
 
     pub fn is_windows_startup_enabled() -> bool {
+        let Ok(expected_cmd) = current_exe_autostart_command() else {
+            return false;
+        };
         let subkey = to_wide_nul(RUN_SUBKEY);
         let value_name = to_wide_nul(RUN_VALUE_NAME);
         let mut handle: Hkey = std::ptr::null_mut();
@@ -164,7 +195,29 @@ mod win_registry {
                 &raw mut byte_len,
             )
         };
-        query_status == ERROR_SUCCESS && reg_type == REG_SZ && byte_len > 2
+        if query_status != ERROR_SUCCESS || reg_type != REG_SZ || byte_len <= 2 || byte_len > 65_536
+        {
+            return false;
+        }
+        let mut buf = vec![0u8; byte_len as usize];
+        let mut read_len = byte_len;
+        // SAFETY: buf は byte_len バイト確保済みで、RegQueryValueExW に実サイズを渡す。
+        let read_status = unsafe {
+            RegQueryValueExW(
+                handle,
+                value_name.as_ptr(),
+                std::ptr::null(),
+                &raw mut reg_type,
+                buf.as_mut_ptr(),
+                &raw mut read_len,
+            )
+        };
+        if read_status != ERROR_SUCCESS || reg_type != REG_SZ {
+            return false;
+        }
+        let actual_len = (read_len as usize).min(buf.len());
+        decode_reg_sz_utf16(&buf[..actual_len])
+            .is_some_and(|registered| matches_autostart_command(&registered, &expected_cmd))
     }
 
     pub fn set_windows_startup_enabled(enabled: bool) -> Result<(), String> {

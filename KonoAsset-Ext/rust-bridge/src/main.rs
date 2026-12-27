@@ -53,6 +53,14 @@ fn acquire(path: &std::path::Path) -> Result<Option<std::os::windows::io::OwnedH
 }
 
 const APPROVAL_SECRET_HANDSHAKE_PREFIX: &str = "KAP_APPROVAL_SECRET=";
+const EXIT_ADDR_IN_USE: i32 = 98;
+#[cfg(any(test, windows))]
+const EXIT_ALREADY_RUNNING: i32 = 99;
+
+#[cfg(any(test, windows))]
+fn duplicate_instance_exit_code(parent_stdin: bool) -> Option<i32> {
+    parent_stdin.then_some(EXIT_ALREADY_RUNNING)
+}
 
 fn parse_parent_stdin_handshake_line(line: &str) -> Option<String> {
     let trimmed = line.trim_end_matches(['\r', '\n']);
@@ -121,6 +129,10 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| root.join("plugin_data/config.json"));
     #[cfg(windows)]
     let Some(_instance) = acquire(&path)? else {
+        if let Some(code) = duplicate_instance_exit_code(args.parent_stdin) {
+            eprintln!("BRIDGE_ERROR:ALREADY_RUNNING {}", path.display());
+            std::process::exit(code);
+        }
         return Ok(());
     };
     let ctx = Context::open(path)?;
@@ -142,7 +154,7 @@ async fn main() -> Result<()> {
         Ok(listener) => listener,
         Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
             eprintln!("BRIDGE_ERROR:ADDR_IN_USE {host}:{port} ({err})");
-            std::process::exit(98);
+            std::process::exit(EXIT_ADDR_IN_USE);
         }
         Err(err) => return Err(err.into()),
     };
@@ -267,5 +279,14 @@ mod tests {
         let mut empty_captured = Vec::new();
         read_parent_stdin_until_eof(io::Cursor::new(b""), |s| empty_captured.push(s));
         assert!(empty_captured.is_empty());
+    }
+
+    #[test]
+    fn duplicate_instance_reports_exit_code_only_for_managed_parent_launch() {
+        assert_eq!(duplicate_instance_exit_code(false), None);
+        assert_eq!(
+            duplicate_instance_exit_code(true),
+            Some(EXIT_ALREADY_RUNNING)
+        );
     }
 }

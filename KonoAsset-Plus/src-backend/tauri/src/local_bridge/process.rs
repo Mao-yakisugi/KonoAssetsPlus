@@ -1,5 +1,5 @@
 use super::{
-    EXIT_ADDR_IN_USE, POLL_INTERVAL,
+    EXIT_ADDR_IN_USE, POLL_INTERVAL, is_terminal_start_exit_code,
     approval::{
         APPROVAL_SECRET, clear_approval_secret, generate_approval_secret,
         write_parent_stdin_handshake,
@@ -126,15 +126,15 @@ impl Drop for StartingGuard {
 pub(super) fn wait_until_running(port: u16, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if probe_konoasset_health(port).is_some() {
+        if verified_managed_port() == Some(port) && probe_konoasset_health(port).is_some() {
             return true;
         }
-        if LAST_EXIT_CODE.load(Ordering::Acquire) == EXIT_ADDR_IN_USE {
+        if is_terminal_start_exit_code(LAST_EXIT_CODE.load(Ordering::Acquire)) {
             return false;
         }
         std::thread::sleep(POLL_INTERVAL);
     }
-    probe_konoasset_health(port).is_some()
+    verified_managed_port() == Some(port) && probe_konoasset_health(port).is_some()
 }
 
 /// F-01: 自アプリ管理下で生存中の子プロセスに紐づく検証済みポートのみを返す（フェイルクローズ）。
@@ -143,7 +143,19 @@ pub fn verified_managed_port() -> Option<u16> {
     let managed = slot.as_mut()?;
     match managed.child.try_wait() {
         Ok(None) => Some(managed.port),
-        Ok(Some(_)) | Err(_) => {
+        Ok(Some(status)) => {
+            let code = status.code().unwrap_or(-1);
+            LAST_EXIT_CODE.store(code, Ordering::Release);
+            if !status.success() {
+                log::warn!("Bridge exited with {status}");
+            }
+            *slot = None;
+            clear_approval_secret();
+            None
+        }
+        Err(err) => {
+            LAST_EXIT_CODE.store(-1, Ordering::Release);
+            log::warn!("Could not wait for bridge: {err}");
             *slot = None;
             clear_approval_secret();
             None
@@ -159,7 +171,7 @@ pub(super) fn wait_until_managed_running(timeout: Duration) -> Option<u16> {
         {
             return Some(active_port);
         }
-        if LAST_EXIT_CODE.load(Ordering::Acquire) == EXIT_ADDR_IN_USE {
+        if is_terminal_start_exit_code(LAST_EXIT_CODE.load(Ordering::Acquire)) {
             return None;
         }
         std::thread::sleep(POLL_INTERVAL);
@@ -310,9 +322,27 @@ pub fn run(resources: Option<PathBuf>, local_data: Option<PathBuf>) {
         .as_mut()
         .is_some_and(|pipe| write_parent_stdin_handshake(pipe, &approval_secret).is_ok());
     if !sent {
-        log::warn!("Failed to send approval secret handshake to bridge stdin");
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(stdin.take());
+        // 子プロセスが重複起動等で即終了してパイプが閉じた場合、終了コードを確実に回収する。
+        let exited = match child.try_wait() {
+            Ok(Some(status)) => Some(status),
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(50));
+                child.try_wait().ok().flatten()
+            }
+            Err(_) => None,
+        };
+        if let Some(status) = exited {
+            let code = status.code().unwrap_or(-1);
+            LAST_EXIT_CODE.store(code, Ordering::Release);
+            log::warn!("Bridge exited before approval handshake completed ({status})");
+        } else {
+            log::warn!("Failed to send approval secret handshake to bridge stdin");
+            let _ = child.kill();
+            if let Ok(status) = child.wait() {
+                LAST_EXIT_CODE.store(status.code().unwrap_or(-1), Ordering::Release);
+            }
+        }
         return;
     }
     let job = JobObject::assign_child(&child);

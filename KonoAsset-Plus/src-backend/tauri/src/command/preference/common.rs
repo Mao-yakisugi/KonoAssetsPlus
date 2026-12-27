@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use model::preference::PreferenceStore;
-use tauri::{State, async_runtime::Mutex};
+use tauri::{AppHandle, State, async_runtime::Mutex};
 
 use crate::definitions::entities::InitialSetup;
 
@@ -31,6 +31,7 @@ pub async fn get_preferences(
 #[tauri::command]
 #[specta::specta]
 pub async fn set_preferences(
+    app: AppHandle,
     preference: State<'_, Arc<Mutex<PreferenceStore>>>,
     new_preference: PreferenceStore,
 ) -> Result<(), String> {
@@ -49,6 +50,9 @@ pub async fn set_preferences(
         log::error!("{}", err);
         err
     })?;
+    let next_lang = candidate.language.clone();
     *preference = candidate;
+    drop(preference);
+    crate::tray::refresh_tray_menu_language(&app, &next_lang);
     Ok(())
 }

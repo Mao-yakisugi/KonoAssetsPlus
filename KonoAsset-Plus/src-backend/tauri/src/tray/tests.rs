@@ -1,5 +1,6 @@
 use super::{
-    MINIMIZED_ARG, PersistedTraySettings, TraySettings, autostart::build_autostart_command,
+    MINIMIZED_ARG, PersistedTraySettings, TraySettings,
+    autostart::{build_autostart_command, decode_reg_sz_utf16, matches_autostart_command},
     has_minimized_arg, read_persisted_settings, should_show_tray_icon, should_start_minimized,
     write_persisted_settings,
 };
@@ -107,4 +108,37 @@ fn persisted_tray_settings_round_trip() {
     };
     write_persisted_settings(&path, expected).expect("write settings");
     assert_eq!(read_persisted_settings(&path), expected);
+}
+
+#[test]
+fn autostart_registry_matching_detects_stale_or_mismatched_paths() {
+    let expected = "\"C:\\Apps\\KonoAsset+Plus\\KonoAsset+Plus.exe\" --minimized";
+    assert!(matches_autostart_command(expected, expected));
+    assert!(matches_autostart_command(
+        "  \"c:\\apps\\konoasset+plus\\konoasset+plus.exe\" --minimized  ",
+        expected
+    ));
+    // 別ディレクトリ（古いビルド・移動前の場所）や引数違いは不一致として検知する
+    assert!(!matches_autostart_command(
+        "\"D:\\OldFolder\\KonoAsset+Plus.exe\" --minimized",
+        expected
+    ));
+    assert!(!matches_autostart_command(
+        "\"C:\\Apps\\KonoAsset+Plus\\KonoAsset+Plus.exe\"",
+        expected
+    ));
+    assert!(!matches_autostart_command("", expected));
+
+    let utf16_bytes: Vec<u8> = expected
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(
+        decode_reg_sz_utf16(&utf16_bytes).as_deref(),
+        Some(expected)
+    );
+    assert_eq!(decode_reg_sz_utf16(&[]), None);
+    assert_eq!(decode_reg_sz_utf16(&[0, 0]), None);
+    assert_eq!(decode_reg_sz_utf16(&[1]), None);
 }

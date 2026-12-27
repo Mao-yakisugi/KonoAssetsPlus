@@ -228,19 +228,34 @@ def lifecycle(root, path):
         assert cfg["require_auth_token"] is True and len(cfg["api_token"]) == 32
         if os.name == "nt":
             # 設定パス単位の Mutex により二重起動が即終了することを確認する。
-            with subprocess.Popen(command(path), stdin=subprocess.PIPE) as other:
+            # --parent-stdin 指定時（Tauri 管理下）は EXIT_ALREADY_RUNNING (99) とエラー出力を返す。
+            with subprocess.Popen(
+                command(path), stdin=subprocess.PIPE, stderr=subprocess.PIPE
+            ) as other:
                 try:
-                    assert other.wait(timeout=5) == 0
+                    assert other.wait(timeout=5) == 99
+                    assert b"BRIDGE_ERROR:ALREADY_RUNNING" in other.stderr.read()
                 finally:
                     if other.poll() is None:
                         other.kill()
-            # 開いたパイプのまま終了することを確認し、EOF 終了と区別する。
-            with subprocess.Popen(command(str(path).upper()), stdin=subprocess.PIPE) as duplicate:
+            # 開いたパイプのまま終了することを確認し、EOF 終了と区別する（大文字小文字違いの同一パスも対象）。
+            with subprocess.Popen(
+                command(str(path).upper()), stdin=subprocess.PIPE, stderr=subprocess.PIPE
+            ) as duplicate:
                 try:
-                    assert duplicate.wait(timeout=4) == 0
+                    assert duplicate.wait(timeout=4) == 99
+                    assert b"BRIDGE_ERROR:ALREADY_RUNNING" in duplicate.stderr.read()
                 finally:
                     if duplicate.poll() is None:
                         duplicate.kill()
+            # 単体起動（--parent-stdin なし）は従来通り終了コード 0 で静かに終了する。
+            standalone_cmd = [arg for arg in command(path) if arg != "--parent-stdin"]
+            with subprocess.Popen(standalone_cmd, stdin=subprocess.PIPE) as standalone:
+                try:
+                    assert standalone.wait(timeout=4) == 0
+                finally:
+                    if standalone.poll() is None:
+                        standalone.kill()
         assert request(port, "/api/health")[0] == 200
     with socket.socket() as slow:
         with running(path) as port:

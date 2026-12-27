@@ -588,7 +588,9 @@ document.getElementById("btn-unity-add-proj").addEventListener("click", async ()
   const path = document.getElementById("unity-proj-path").value.trim();
   if (!path) return;
   const next = unityProjectsCache.map((p) => ({ name: p.name, path: p.path }));
-  next.push({ name: name || path.split("/").pop() || "UnityProject", path });
+  const tail = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+  const defaultName = tail && !/^[A-Za-z]:$/.test(tail) ? tail : "";
+  next.push({ name: name || defaultName || "UnityProject", path });
   const hostCall = invokeParentUnityAction("save_projects", { projects: next });
   if (hostCall) {
     await hostCall;

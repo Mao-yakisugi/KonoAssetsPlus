@@ -269,18 +269,23 @@ fn tray_menu_labels(lang: &LanguageCode) -> TrayMenuLabels {
 }
 
 #[cfg(all(windows, not(feature = "e2e")))]
+fn build_tray_menu(app: &AppHandle, lang: &LanguageCode) -> tauri::Result<Menu<tauri::Wry>> {
+    let labels = tray_menu_labels(lang);
+    let open_item = MenuItem::with_id(app, TRAY_MENU_OPEN, labels.open, true, None::<&str>)?;
+    let hide_item = MenuItem::with_id(app, TRAY_MENU_HIDE, labels.hide, true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, TRAY_MENU_QUIT, labels.quit, true, None::<&str>)?;
+    Menu::with_items(app, &[&open_item, &hide_item, &sep, &quit_item])
+}
+
+#[cfg(all(windows, not(feature = "e2e")))]
 pub fn setup_tray(
     app: &AppHandle,
     settings: &TraySettings,
     started_minimized: bool,
     lang: &LanguageCode,
 ) -> tauri::Result<()> {
-    let labels = tray_menu_labels(lang);
-    let open_item = MenuItem::with_id(app, TRAY_MENU_OPEN, labels.open, true, None::<&str>)?;
-    let hide_item = MenuItem::with_id(app, TRAY_MENU_HIDE, labels.hide, true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, TRAY_MENU_QUIT, labels.quit, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_item, &hide_item, &sep, &quit_item])?;
+    let menu = build_tray_menu(app, lang)?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
         .tooltip("KonoAsset+Plus")
@@ -325,6 +330,23 @@ pub fn setup_tray(
     Ok(())
 }
 
+#[cfg(all(windows, not(feature = "e2e")))]
+pub fn refresh_tray_menu_language(app: &AppHandle, lang: &LanguageCode) {
+    let Some(tray) = app.tray_by_id(TRAY_ICON_ID) else {
+        return;
+    };
+    match build_tray_menu(app, lang) {
+        Ok(menu) => {
+            if let Err(err) = tray.set_menu(Some(menu)) {
+                log::warn!("Failed to refresh tray menu language: {err}");
+            }
+        }
+        Err(err) => {
+            log::warn!("Failed to build localized tray menu: {err}");
+        }
+    }
+}
+
 #[cfg(not(all(windows, not(feature = "e2e"))))]
 pub fn setup_tray(
     _app: &AppHandle,
@@ -334,6 +356,9 @@ pub fn setup_tray(
 ) -> tauri::Result<()> {
     Ok(())
 }
+
+#[cfg(not(all(windows, not(feature = "e2e"))))]
+pub fn refresh_tray_menu_language(_app: &AppHandle, _lang: &LanguageCode) {}
 
 pub fn show_and_focus_main_window(app: &AppHandle) -> tauri::Result<()> {
     let window = app

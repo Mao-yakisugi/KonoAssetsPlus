@@ -32,6 +32,7 @@ const PROXY_ROUTES: &[(&str, &str, BodyPolicy)] = &[
     ("GET", "/api/config", PassThrough),
     ("GET", "/api/assets", PassThrough),
     ("GET", "/api/assets/{id}/thumbnail", PassThrough),
+    ("GET", "/api/boxes", PassThrough),
     ("GET", "/api/plugins", PassThrough),
     ("GET", "/api/plugins/bundled", PassThrough),
     ("GET", "/api/plugins/{plugin}/media", PassThrough),
@@ -44,6 +45,23 @@ const PROXY_ROUTES: &[(&str, &str, BodyPolicy)] = &[
     ("GET", "/locales/{locale}.json", PassThrough),
     ("POST", "/api/config", Config),
     ("POST", "/api/assets/bulk-update", BulkUpdate),
+    ("POST", "/api/assets/{id}/boxes", PassThrough),
+    ("POST", "/api/boxes/create", PassThrough),
+    ("POST", "/api/boxes/move", PassThrough),
+    ("POST", "/api/boxes/import-share", PassThrough),
+    ("POST", "/api/boxes/import-share/preview", PassThrough),
+    ("POST", "/api/boxes/{id}", PassThrough),
+    ("POST", "/api/boxes/{id}/delete", PassThrough),
+    ("POST", "/api/boxes/{id}/clear", PassThrough),
+    ("POST", "/api/boxes/{id}/assets/add", PassThrough),
+    ("POST", "/api/boxes/{id}/assets/remove", PassThrough),
+    ("POST", "/api/boxes/{id}/share", PassThrough),
+    ("POST", "/api/boxes/{id}/shared-items/rematch", PassThrough),
+    (
+        "POST",
+        "/api/boxes/{id}/shared-items/{item}/delete",
+        PassThrough,
+    ),
     ("POST", "/api/booth/tags/fetch", PassThrough),
     ("POST", "/api/plugins/rescan", PassThrough),
     ("POST", "/api/plugins/{plugin}/storage", PassThrough),
@@ -54,6 +72,7 @@ const PROXY_ROUTES: &[(&str, &str, BodyPolicy)] = &[
         PassThrough,
     ),
     ("POST", "/api/shortcuts/config", PassThrough),
+    ("POST", "/api/shortcuts/toggle-unity", PassThrough),
 ];
 
 fn matches_route(pattern: &str, path: &str) -> bool {
@@ -66,7 +85,7 @@ fn matches_route(pattern: &str, path: &str) -> bool {
         let matches = match segment {
             // 動的 ID が特権ルートの先頭と衝突する場合は子パスも含め拒否する。
             "{plugin}" => !matches!(value, "" | "install" | "native-policy" | "open-folder"),
-            "{id}" | "{slot}" => !value.is_empty(),
+            "{id}" | "{slot}" | "{item}" => !value.is_empty(),
             "{locale}.json" => value.ends_with(".json"),
             "{*path}" => {
                 return expected.peek().is_none()

@@ -139,7 +139,7 @@ fn purge_outdated_logs(logs_dir: &Path) -> Result<(), std::io::Error> {
                     }
                 };
 
-                let Some(timestamp) = file_stem.strip_prefix("konoasset-") else {
+                let Some(timestamp) = extract_log_timestamp(file_stem) else {
                     log::debug!("skipping non-log file: {}", path.display());
                     continue;
                 };
@@ -156,6 +156,13 @@ fn purge_outdated_logs(logs_dir: &Path) -> Result<(), std::io::Error> {
     }
 
     Ok(())
+}
+
+fn extract_log_timestamp(file_stem: &str) -> Option<&str> {
+    if file_stem == "konoasset-bridge" || file_stem.starts_with("konoasset-bridge.") {
+        return None;
+    }
+    file_stem.strip_prefix("konoasset-")
 }
 
 fn is_outdated_timestamp(timestamp: &str) -> bool {
@@ -200,5 +207,16 @@ mod tests {
     #[test]
     fn test_invalid_timestamp() {
         assert!(!is_outdated_timestamp("invalid"));
+    }
+
+    #[test]
+    fn test_extract_log_timestamp_skips_bridge_auxiliary_logs() {
+        assert_eq!(
+            extract_log_timestamp("konoasset-2026-12-27_23-45-00.123456"),
+            Some("2026-12-27_23-45-00.123456")
+        );
+        assert_eq!(extract_log_timestamp("konoasset-bridge"), None);
+        assert_eq!(extract_log_timestamp("konoasset-bridge.log"), None);
+        assert_eq!(extract_log_timestamp("other-app"), None);
     }
 }

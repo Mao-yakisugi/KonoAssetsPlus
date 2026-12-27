@@ -1071,3 +1071,21 @@ fn find_bridge_and_safe_path_separate_os_verbatim_from_external_input() {
         assert!(validate_os_local_safe_dir(&p).is_err());
     }
 }
+
+#[test]
+fn terminal_start_exit_codes_report_external_bridge_conflict_immediately() {
+    assert!(is_terminal_start_exit_code(EXIT_ADDR_IN_USE));
+    assert!(is_terminal_start_exit_code(EXIT_ALREADY_RUNNING));
+    assert!(!is_terminal_start_exit_code(0));
+    assert!(!is_terminal_start_exit_code(1));
+
+    let dup_msg = start_failure_message(EXIT_ALREADY_RUNNING, 18321, 18323);
+    assert!(dup_msg.contains("already running"), "msg={dup_msg}");
+    assert!(dup_msg.contains("Start_Bridge.bat"), "msg={dup_msg}");
+
+    let addr_msg = start_failure_message(EXIT_ADDR_IN_USE, 18321, 18321);
+    assert!(addr_msg.contains("18321"), "msg={addr_msg}");
+
+    let timeout_msg = start_failure_message(0, 18321, 18323);
+    assert!(timeout_msg.contains("18323"), "msg={timeout_msg}");
+}
