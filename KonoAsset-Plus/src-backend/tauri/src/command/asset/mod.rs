@@ -1,4 +1,5 @@
 pub mod adapter;
+pub mod bulk_update;
 pub mod create;
 pub mod delete;
 pub mod filter;

@@ -7,7 +7,9 @@ use reqwest::Client;
 
 use crate::{PximgResolveError, PximgResolverValidationError};
 
-use super::client::get_reqwest_client;
+use super::client::get_pximg_client;
+
+const MAX_PXIMG_BYTES: usize = 30 * 1024 * 1024;
 
 type ImageUrl = String;
 type Filename = String;
@@ -25,7 +27,7 @@ impl PximgResolver {
         S: AsRef<str>,
     {
         Self {
-            client: get_reqwest_client(version).expect("Failed to create reqwest client"),
+            client: get_pximg_client(version).expect("Failed to create reqwest client"),
             images_dir: images_dir.as_ref().to_path_buf(),
             file_map: HashMap::new(),
         }
@@ -36,11 +38,15 @@ impl PximgResolver {
         P: AsRef<Path>,
     {
         self.images_dir = images_dir.as_ref().to_path_buf();
+        self.file_map.clear();
     }
 
     pub async fn resolve(&mut self, url: &str) -> Result<String, PximgResolveError> {
         if let Some(filename) = self.file_map.get(url) {
-            return Ok(filename.clone());
+            if self.images_dir.join(filename).is_file() {
+                return Ok(filename.clone());
+            }
+            self.file_map.remove(url);
         }
 
         log::info!("Resolving image from URL: {}", url);
@@ -85,8 +91,27 @@ impl PximgResolver {
 async fn fetch_image(client: &Client, url: &str) -> Result<Vec<u8>, PximgResolveError> {
     validate_url(url)?;
 
-    let bytes = client.get(url).send().await?.bytes().await?;
-    Ok(bytes.to_vec())
+    let mut response = client.get(url).send().await?.error_for_status()?;
+    validate_url(response.url().as_str())?;
+    if let Some(len) = response.content_length()
+        && len as usize > MAX_PXIMG_BYTES
+    {
+        return Err(PximgResolveError::IoError(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Image exceeds maximum size of {MAX_PXIMG_BYTES} bytes"),
+        )));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if buf.len().saturating_add(chunk.len()) > MAX_PXIMG_BYTES {
+            return Err(PximgResolveError::IoError(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Image exceeds maximum size of {MAX_PXIMG_BYTES} bytes"),
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 fn validate_url(url: &str) -> Result<(), PximgResolverValidationError> {
@@ -167,47 +192,60 @@ mod tests {
             .encode_and_save_image(bytes, string_url.into())
             .await;
 
-        matches!(result, Err(PximgResolveError::EncodeError(_)));
+        assert!(matches!(result, Err(PximgResolveError::EncodeError(_))));
+    }
+
+    #[tokio::test]
+    async fn test_change_images_dir_clears_cache() {
+        let dir1 = PathBuf::from("test/temp/pximg-dir-switch-1/");
+        let dir2 = PathBuf::from("test/temp/pximg-dir-switch-2/");
+        for d in [&dir1, &dir2] {
+            if std::fs::exists(d).unwrap() {
+                std::fs::remove_dir_all(d).unwrap();
+            }
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut resolver = PximgResolver::new(dir1.clone(), "0.0.0+cargo-test");
+        let bytes = include_bytes!("../../../test/images/thumbnail.jpg");
+        let url = "https://booth.pximg.net/dummy-switch.jpg";
+        let _ = resolver.encode_and_save_image(bytes, url.into()).await.unwrap();
+        assert!(resolver.file_map.contains_key(url));
+        resolver.change_images_dir(dir2.clone());
+        assert!(!resolver.file_map.contains_key(url));
     }
 
     #[test]
     fn test_validate_url() {
         // 適切
-        matches!(
-            validate_url("https://booth.pximg.net/dummy-path.jpg"),
-            Ok(())
-        );
-        matches!(
-            validate_url("https://booth.pximg.net/path1/path2/something.png"),
-            Ok(())
-        );
+        assert!(validate_url("https://booth.pximg.net/dummy-path.jpg").is_ok());
+        assert!(validate_url("https://booth.pximg.net/path1/path2/something.png").is_ok());
 
         // ドメインが不適
-        matches!(
+        assert!(matches!(
             validate_url("https://dummy.konoasset.dev/dummy-path.jpg"),
             Err(PximgResolverValidationError::InvalidDomain(_))
-        );
-        matches!(
+        ));
+        assert!(matches!(
             validate_url("https://i.pximg.net/dummy-path.jpg"),
             Err(PximgResolverValidationError::InvalidDomain(_))
-        );
-        matches!(
+        ));
+        assert!(matches!(
             validate_url("https://pximg.net/path1/path2/dummy-path.png"),
             Err(PximgResolverValidationError::InvalidDomain(_))
-        );
+        ));
 
         // プロトコルが不適
-        matches!(
+        assert!(matches!(
             validate_url("http://booth.pximg.net/dummy-path.jpg"),
             Err(PximgResolverValidationError::InvalidScheme(_))
-        );
-        matches!(
+        ));
+        assert!(matches!(
             validate_url("ftp://booth.pximg.net/dummy-path.jpg"),
             Err(PximgResolverValidationError::InvalidScheme(_))
-        );
-        matches!(
+        ));
+        assert!(matches!(
             validate_url("file://dummy.konoasset.dev/dummy-path.jpg"),
             Err(PximgResolverValidationError::InvalidScheme(_))
-        );
+        ));
     }
 }

@@ -1,7 +1,9 @@
 import startPlus from 'virtual:konoasset-plus'
 import {
   commands,
+  type BridgeExtensionPairingInfo,
   type BridgePortCheckResult,
+  type BulkUpdateAssetResult,
   type LocalBridgeStatus,
   type SetBridgePortResult,
   type TraySettings,
@@ -67,6 +69,11 @@ type PlusBridge = Readonly<{
     outfitId: string,
     payload: Record<string, unknown>,
   ) => Promise<Response>
+  updateBridgeConfig: (payload: Record<string, unknown>) => Promise<Response>
+  revealBridgeApiToken: () => Promise<BridgeExtensionPairingInfo>
+  bulkUpdateAssetsConfirmed: (
+    payload: Record<string, unknown>,
+  ) => Promise<BulkUpdateAssetResult>
 }>
 
 export const DEFAULT_PORT = 18321
@@ -429,6 +436,35 @@ export function startPlusUi() {
         JSON.stringify(payload ?? {}),
       )
       return toBridgeResponse(res)
+    },
+    updateBridgeConfig: async (
+      payload: Record<string, unknown>,
+    ): Promise<Response> => {
+      const res = await commands.updateBridgeConfig(
+        JSON.stringify(payload ?? {}),
+      )
+      return toBridgeResponse(res)
+    },
+    revealBridgeApiToken: async (): Promise<BridgeExtensionPairingInfo> => {
+      const res = await commands.revealBridgeApiToken()
+      if (res.status === 'error') throw new Error(res.error)
+      return res.data
+    },
+    bulkUpdateAssetsConfirmed: async (
+      payload: Record<string, unknown>,
+    ): Promise<BulkUpdateAssetResult> => {
+      const res = await commands.bulkUpdateAssetsConfirmed(
+        JSON.stringify(payload ?? {}),
+      )
+      if (res.status === 'error') throw new Error(res.error)
+      if (!res.data.dryRun && res.data.updatedCount > 0) {
+        try {
+          window.dispatchEvent(new CustomEvent('kap:assets-updated'))
+        } catch {
+          // ignore dispatch error in non-browser contexts
+        }
+      }
+      return res.data
     },
   })
   startPlus(() => ipc)

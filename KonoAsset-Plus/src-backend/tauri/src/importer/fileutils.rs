@@ -88,9 +88,12 @@ where
             delete_on_drop.mark_as_completed();
         }
     } else {
-        let extension = src.extension();
+        let is_zip = src
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
 
-        if zip_extraction && extension == Some(OsStr::new("zip")) {
+        if zip_extraction && is_zip {
             let file_stem = src
                 .file_stem()
                 .unwrap_or(OsStr::new("imported"))
@@ -169,7 +172,11 @@ where
     let mut i = 1;
     while preferred_path.exists() {
         let new_file_stem = format!("{} ({})", file_stem, i);
-        preferred_path = base.join(format!("{}.{}", new_file_stem, file_extension));
+        preferred_path = if file_extension.is_empty() {
+            base.join(new_file_stem)
+        } else {
+            base.join(format!("{}.{}", new_file_stem, file_extension))
+        };
         i += 1;
     }
 

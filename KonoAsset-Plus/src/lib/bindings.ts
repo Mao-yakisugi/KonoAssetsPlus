@@ -16,6 +16,11 @@ export const commands = {
 	requestOtherAssetImport: (request: AssetImportRequest<PreOtherAsset>) => typedError<string, string>(__TAURI_INVOKE("request_other_asset_import", { request })),
 	requestAssetDeletion: (id: string) => typedError<null, string>(__TAURI_INVOKE("request_asset_deletion", { id })),
 	updateAsset: (payload: AssetUpdatePayload) => typedError<boolean, string>(__TAURI_INVOKE("update_asset", { payload })),
+	/**
+	 *  複数アセットのタグ／カテゴリを本体 `AssetStorage` へ直接・整合性を保って一括反映する。
+	 *  `dryRun: false` の場合は Windows ネイティブ確認ダイアログによるユーザー承認を必須とする。
+	 */
+	bulkUpdateAssetsConfirmed: (payloadJson: string) => typedError<BulkUpdateAssetResult, string>(__TAURI_INVOKE("bulk_update_assets_confirmed", { payloadJson })),
 	getFilteredAssetIds: (request: FilterRequest) => typedError<string[], string>(__TAURI_INVOKE("get_filtered_asset_ids", { request })),
 	checkExternalMetadataChanges: () => typedError<ExternalMetadataChanges, string>(__TAURI_INVOKE("check_external_metadata_changes")),
 	reloadMetadataFromDisk: () => typedError<ReloadMetadataResult, string>(__TAURI_INVOKE("reload_metadata_from_disk")),
@@ -104,6 +109,8 @@ export const commands = {
 	saveUnityProjects: (projectsJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("save_unity_projects", { projectsJson })),
 	sendToUnity: (payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("send_to_unity", { payloadJson })),
 	sendOutfitToUnity: (outfitId: string, payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("send_outfit_to_unity", { outfitId, payloadJson })),
+	updateBridgeConfig: (configJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("update_bridge_config", { configJson })),
+	revealBridgeApiToken: () => typedError<BridgeExtensionPairingInfo, string>(__TAURI_INVOKE("reveal_bridge_api_token")),
 	getTraySettings: () => typedError<TraySettingsStatus, string>(__TAURI_INVOKE("get_tray_settings")),
 	setTraySettings: (settings: TraySettings) => typedError<TraySettingsStatus, string>(__TAURI_INVOKE("set_tray_settings", { settings })),
 };
@@ -212,6 +219,11 @@ export type BoothAssetInfo = {
 	estimatedAssetType: AssetType | null,
 };
 
+export type BridgeExtensionPairingInfo = {
+	apiToken: string,
+	port: number,
+};
+
 export type BridgePortCheckResult = {
 	port: number,
 	state: BridgePortState,
@@ -222,6 +234,13 @@ export type BridgePortCheckResult = {
 };
 
 export type BridgePortState = "free" | "occupiedByBridge" | "occupiedByOther" | "invalidRange" | "reservedTestPort";
+
+export type BulkUpdateAssetResult = {
+	ok: boolean,
+	dryRun: boolean,
+	updatedCount: number,
+	updatedIds: string[],
+};
 
 export type CustomLanguageFileLoadResult = CustomLanguageFileLoadResult_Serialize | CustomLanguageFileLoadResult_Deserialize;
 

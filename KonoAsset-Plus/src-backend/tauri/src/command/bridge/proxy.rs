@@ -27,7 +27,6 @@ impl BodyPolicy {
 use BodyPolicy::{BulkUpdate, Config, PassThrough};
 
 const PROXY_ROUTES: &[(&str, &str, BodyPolicy)] = &[
-    ("GET", "/health", PassThrough),
     ("GET", "/api/health", PassThrough),
     ("GET", "/api/config", PassThrough),
     ("GET", "/api/assets", PassThrough),

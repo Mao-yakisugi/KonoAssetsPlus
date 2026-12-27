@@ -85,6 +85,16 @@ where
 
         cleanups.push(DeleteOnDrop::new(to.clone()));
 
+        if !from.exists() {
+            tokio::fs::create_dir_all(&to).await.map_err(|e| {
+                format!(
+                    "Failed to create empty asset directory {}: {}",
+                    to_path, e
+                )
+            })?;
+            continue;
+        }
+
         let callback = |progress, filename| {
             let progress = ((count as f32 + progress) / total as f32) * 0.9f32;
             progress_callback(progress, filename);

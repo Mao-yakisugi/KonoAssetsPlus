@@ -222,6 +222,21 @@ pub(super) fn build_http_request(
     Ok(req)
 }
 
+#[cfg_attr(any(not(windows), feature = "e2e"), allow(dead_code))]
+fn read_timeout_for_path(path: &str) -> std::time::Duration {
+    let path_only = path.split('?').next().unwrap_or(path);
+    let is_long_running = matches!(
+        path_only,
+        "/api/booth/tags/fetch"
+            | "/api/booth/backfill-thumbnails"
+            | "/api/updates/check"
+            | "/api/unity/send"
+            | "/api/hashes/scan"
+    ) || path_only.starts_with("/api/migration/")
+        || (path_only.starts_with("/api/outfits/") && path_only.ends_with("/send-unity"));
+    std::time::Duration::from_secs(if is_long_running { 90 } else { 15 })
+}
+
 pub(super) async fn verified_request<T: Send + 'static>(
     app: AppHandle,
     path: String,
@@ -263,7 +278,7 @@ pub(super) async fn verified_request<T: Send + 'static>(
                 Duration::from_secs(3),
             )
             .map_err(|e| format!("failed to connect to local bridge: {e}"))?;
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+            let _ = stream.set_read_timeout(Some(read_timeout_for_path(&path)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
             stream

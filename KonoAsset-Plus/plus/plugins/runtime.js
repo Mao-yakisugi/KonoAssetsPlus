@@ -89,7 +89,12 @@
         createPluginAPI(p),
         BRIDGE_URL,
         getActiveUiLang,
-        open => _pluginSettingsPanels.set(pid, [open]),
+        open => {
+          _pluginSettingsPanels.set(pid, [open]);
+          if (_activePlusView?.type === "plugin" && _activePlusView.pluginId === pid) {
+            renderPluginDetailContent(pid);
+          }
+        },
         pluginFramesLayer || undefined
       );
       frames.set(pid, frame);

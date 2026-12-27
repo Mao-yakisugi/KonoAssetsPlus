@@ -774,8 +774,10 @@ fn external_http_endpoints_use_separate_semaphore_pool() {
         "/api/booth/tags/fetch",
         "/api/updates/check",
         "/api/booth/crawl/fetch",
-        "/api/booth/items",
-        "/api/updates",
+        "/api/booth/crawl/register",
+        "/api/booth/auto-capture",
+        "/api/booth/flush-purchased",
+        "/api/booth/backfill-thumbnails",
         "/api/vtyle/register",
     ] {
         assert!(is_external_http_path(ext), "expected external: {ext}");
@@ -787,6 +789,8 @@ fn external_http_endpoints_use_separate_semaphore_pool() {
         "/api/assets",
         "/api/boxes",
         "/api/downloads/list",
+        "/api/booth/crawl",
+        "/api/updates",
     ] {
         assert!(!is_external_http_path(local), "expected local: {local}");
     }

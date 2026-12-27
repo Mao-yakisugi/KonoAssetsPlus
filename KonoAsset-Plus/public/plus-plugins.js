@@ -117,6 +117,14 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
     ["toast",api.toast], ["list",api.assets.list],
     ["fetchBoothTags",api.assets.fetchBoothTags], ["bulkUpdate",api.assets.bulkUpdate],
     ["get",api.storage.get], ["set",api.storage.set],
+    ["copyText", (...a) => {
+      if (!api.ui?.copyText) throw new Error("Clipboard API unavailable");
+      return api.ui.copyText(...a);
+    }],
+    ["downloadFile", (...a) => {
+      if (!api.ui?.downloadFile) throw new Error("Download API unavailable");
+      return api.ui.downloadFile(...a);
+    }],
     ["panel",() => {
       if (!plugin.permissions.includes("ui:settings")) throw new Error("Permission denied");
       hasPanel = true;
@@ -169,7 +177,7 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
         const timer = setTimeout(() => {
           disposeFrame();
           rejectOnce(new Error("Plugin timeout"));
-        }, 5000);
+        }, 15000);
         let handshakeToken;
         try {
           if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -210,6 +218,17 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
               return;
             }
             const { op, args, seq } = data || {};
+            if (op === "handshake_ok") {
+              if (typeof data?.handshakeToken !== "string" || data.handshakeToken !== handshakeToken) {
+                clearTimeout(timer);
+                disposeFrame();
+                rejectOnce(new Error("Plugin handshake token mismatch"));
+                return;
+              }
+              handshakeVerified = true;
+              frameReady = true;
+              return;
+            }
             if (op === "ready") {
               clearTimeout(timer);
               if (typeof data?.handshakeToken !== "string" || data.handshakeToken !== handshakeToken) {
@@ -218,13 +237,17 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
                 return;
               }
               handshakeVerified = true;
+              frameReady = true;
+              pushHostTheme();
               resolveOnce();
               return;
             }
             if (op === "error") {
               clearTimeout(timer);
-              if (!handshakeVerified) disposeFrame();
-              rejectOnce(new Error(data?.message || "Plugin error"));
+              if (!settled) {
+                disposeFrame();
+                rejectOnce(new Error(data?.message || "Plugin error"));
+              }
               return;
             }
             if (!handshakeVerified) {

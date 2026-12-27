@@ -95,6 +95,55 @@
         _requirePluginPerm(manifest, "toast");
         showKpToast(message, tone);
       },
+      ui: Object.freeze({
+        async copyText(text) {
+          _requirePluginPerm(manifest, "ui:settings");
+          if (typeof text !== "string") {
+            throw new Error("copyText requires a string");
+          }
+          if (text.length > 1024 * 1024) {
+            throw new Error("Text exceeds maximum clipboard size (1 MiB)");
+          }
+          await navigator.clipboard.writeText(text);
+          return true;
+        },
+        async downloadFile(filename, content) {
+          _requirePluginPerm(manifest, "ui:settings");
+          if (typeof filename !== "string" || typeof content !== "string") {
+            throw new Error("downloadFile requires string filename and content");
+          }
+          if (content.length > 10 * 1024 * 1024) {
+            throw new Error("Download content exceeds maximum size (10 MiB)");
+          }
+          const leaf = filename.replace(/[\\/]+/g, "_").replace(/[^\w.-]/g, "_").replace(/^\.+/, "");
+          const extMatch = /\.(json|csv|md|txt)$/i.exec(leaf);
+          if (!leaf || !extMatch) {
+            throw new Error("Allowed download extensions are .json, .csv, .md, .txt");
+          }
+          const ext = extMatch[1].toLowerCase();
+          const mime = ext === "json"
+            ? "application/json;charset=utf-8"
+            : ext === "csv"
+            ? "text/csv;charset=utf-8"
+            : ext === "md"
+            ? "text/markdown;charset=utf-8"
+            : "text/plain;charset=utf-8";
+          const blob = new Blob([content], { type: mime });
+          const url = URL.createObjectURL(blob);
+          try {
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = leaf;
+            a.style.display = "none";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          } finally {
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
+          return true;
+        },
+      }),
       i18n: Object.freeze({
         getLang() {
           _requirePluginPerm(manifest, "i18n");
@@ -170,16 +219,29 @@
           const cleanBody = {
             assetIds,
             dryRun: Boolean(payload.dryRun),
-            allowIfRunning: false,
           };
           if (typeof payload.category === "string" && payload.category.trim()) {
             cleanBody.category = payload.category.trim();
+          }
+          if (payload.clearCategory === true) {
+            cleanBody.clearCategory = true;
           }
           if (Array.isArray(payload.addTags)) {
             cleanBody.addTags = payload.addTags.map((t) => String(t || "").trim()).filter(Boolean);
           }
           if (Array.isArray(payload.removeTags)) {
             cleanBody.removeTags = payload.removeTags.map((t) => String(t || "").trim()).filter(Boolean);
+          }
+          if (Array.isArray(payload.addSupportedAvatars)) {
+            cleanBody.addSupportedAvatars = payload.addSupportedAvatars.map((t) => String(t || "").trim()).filter(Boolean);
+          }
+          if (Array.isArray(payload.removeSupportedAvatars)) {
+            cleanBody.removeSupportedAvatars = payload.removeSupportedAvatars.map((t) => String(t || "").trim()).filter(Boolean);
+          }
+          // 本体稼働中は専用 Tauri コマンド経由でネイティブ確認＋本体 AssetStorage へ直接アトミック反映する。
+          const bridgeIpc = typeof getBridgeIpc === "function" ? getBridgeIpc() : null;
+          if (bridgeIpc && typeof bridgeIpc.bulkUpdateAssetsConfirmed === "function") {
+            return await bridgeIpc.bulkUpdateAssetsConfirmed(cleanBody);
           }
           const cfgRes = await _bridgeFetch(`${BRIDGE_URL}/api/config`);
           const cfgData = cfgRes.ok ? await cfgRes.json().catch(() => ({})) : {};
@@ -190,7 +252,7 @@
           const res = await _bridgeFetch(`${BRIDGE_URL}/api/assets/bulk-update`, {
             method: "POST",
             headers: reqHeaders,
-            body: JSON.stringify(cleanBody),
+            body: JSON.stringify({ ...cleanBody, allowIfRunning: false }),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {

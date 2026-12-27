@@ -27,9 +27,12 @@ where
         ));
     }
 
-    let extension = path.extension().unwrap_or(OsStr::new("")).to_str();
+    let is_zip = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
 
-    if extension != Some("zip") {
+    if !is_zip {
         return Err(format!(
             "Invalid file extension. Expected a zip file: {}",
             path.display()

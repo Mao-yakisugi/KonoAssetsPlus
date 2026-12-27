@@ -22,16 +22,48 @@ export const useDataPathSelector = (): ReturnProps => {
     async (path: string) => {
       const result = await commands.migrateDataDir(path, false)
 
-      if (result.status === 'ok') {
-        setPreference({ ...preference, dataDirPath: path }, false)
+      if (result.status !== 'ok') {
+        console.error(result.error)
+        toast({
+          title: t('preference:settings:destination-select:error-toast'),
+          description: result.error,
+        })
         return
       }
 
-      console.error(result.error)
-      toast({
-        title: t('preference:settings:destination-select:error-toast'),
-        description: result.error,
-      })
+      const taskId = result.data
+      for (let i = 0; i < 120; i++) {
+        const statusRes = await commands.getTaskStatus(taskId)
+        if (statusRes.status !== 'ok') {
+          toast({
+            title: t('preference:settings:destination-select:error-toast'),
+            description: statusRes.error,
+          })
+          return
+        }
+        if (statusRes.data === 'Completed') {
+          const prefRes = await commands.getPreferences()
+          if (prefRes.status === 'ok') {
+            setPreference(prefRes.data, false)
+          } else {
+            setPreference({ ...preference, dataDirPath: path }, false)
+          }
+          return
+        }
+        if (statusRes.data === 'Failed' || statusRes.data === 'Cancelled') {
+          const errRes = await commands.getTaskError(taskId)
+          const errMsg =
+            errRes.status === 'ok' && errRes.data
+              ? errRes.data
+              : statusRes.data
+          toast({
+            title: t('preference:settings:destination-select:error-toast'),
+            description: errMsg,
+          })
+          return
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
     },
     [preference, setPreference, t],
   )

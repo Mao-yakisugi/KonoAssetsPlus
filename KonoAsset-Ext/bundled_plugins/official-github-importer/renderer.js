@@ -367,17 +367,26 @@
 
         const bCopy = el("button", "ogi-btn primary", t.copyJson); bCopy.type = "button";
         bCopy.addEventListener("click", async () => {
-          try { await navigator.clipboard.writeText(outArea.value); api.toast(t.copied, "ok"); }
-          catch { api.toast("Copy failed", "error"); }
+          try {
+            if (api.ui?.copyText) await api.ui.copyText(outArea.value);
+            else await navigator.clipboard.writeText(outArea.value);
+            api.toast(t.copied, "ok");
+          } catch { api.toast("Copy failed", "error"); }
         });
 
         const bDl = el("button", "ogi-btn", t.dlJson); bDl.type = "button";
-        bDl.addEventListener("click", () => {
-          const blob = new Blob([outArea.value], { type: "application/json;charset=utf-8" });
-          const u = URL.createObjectURL(blob);
-          const a = document.createElement("a"); a.href = u; a.download = "github-asset-payload.json"; a.click();
-          setTimeout(() => URL.revokeObjectURL(u), 1000);
-          api.toast(t.dlOk, "ok");
+        bDl.addEventListener("click", async () => {
+          try {
+            if (api.ui?.downloadFile) {
+              await api.ui.downloadFile("github-asset-payload.json", outArea.value);
+            } else {
+              const blob = new Blob([outArea.value], { type: "application/json;charset=utf-8" });
+              const u = URL.createObjectURL(blob);
+              const a = document.createElement("a"); a.href = u; a.download = "github-asset-payload.json"; a.click();
+              setTimeout(() => URL.revokeObjectURL(u), 1000);
+            }
+            api.toast(t.dlOk, "ok");
+          } catch { api.toast("Download failed", "error"); }
         });
 
         const actRow = el("div", "ogi-actions");

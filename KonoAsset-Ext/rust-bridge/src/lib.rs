@@ -25,6 +25,9 @@ pub fn set_parent_approval_secret(secret: String) -> bool {
     mcp::set_parent_approval_secret(secret)
 }
 pub mod protection;
+#[cfg(windows)]
+#[path = "../../../shared/bridge_security/safe_path.rs"]
+pub(crate) mod safe_path;
 mod stats;
 #[cfg(test)]
 mod stopped_tests;

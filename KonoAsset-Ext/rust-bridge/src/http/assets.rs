@@ -37,6 +37,7 @@ fn bundled(name: &str) -> io::Result<Bytes> {
         "dashboard-autocat-modal.js",
         "dashboard-downloads-outfits.js",
         "i18n.js",
+        "port_sync.js",
         "plugin-frame.js",
         "icons/icon-32.png",
         "locales/en.json",
@@ -151,7 +152,8 @@ pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::R
         | "/dashboard-unity-booth.js"
         | "/dashboard-autocat-modal.js"
         | "/dashboard-downloads-outfits.js"
-        | "/i18n.js" => &path[1..],
+        | "/i18n.js"
+        | "/port_sync.js" => &path[1..],
         "/icons/icon-32.png" => "icons/icon-32.png",
         "/plugin-frame" => "plugin-frame.js",
         _ => {

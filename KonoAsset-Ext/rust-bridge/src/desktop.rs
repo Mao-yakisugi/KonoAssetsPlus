@@ -90,16 +90,13 @@ fn inspect_local_target(path: &Path) -> Result<std::fs::Metadata> {
         "パスに制御文字が含まれています"
     );
     let meta = path.symlink_metadata()?;
-    ensure!(!meta.is_symlink(), "シンボリックリンクは開けません");
     #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        ensure!(
-            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-            "リパースポイントは開けません"
-        );
-    }
+    ensure!(
+        !crate::safe_path::is_disallowed_reparse_point(path, &meta),
+        "シンボリックリンクまたは禁止リパースポイントは開けません"
+    );
+    #[cfg(not(windows))]
+    ensure!(!meta.is_symlink(), "シンボリックリンクは開けません");
     Ok(meta)
 }
 

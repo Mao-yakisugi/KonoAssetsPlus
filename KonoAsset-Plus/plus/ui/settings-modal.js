@@ -70,6 +70,16 @@
                 <div data-kp-label="browserExtStep2"></div>
                 <div data-kp-label="browserExtStep3"></div>
               </div>
+              <div style="border-top:1px solid var(--border,hsl(240 5.9% 90%));padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+                <div class="kp-setting-title" style="font-size:13px;margin:0;">ブラウザ拡張ペアリング設定（初回必須）</div>
+                <div class="kp-setting-desc" style="margin:0;line-height:1.5;">拡張機能のポップアップから拡張機能 ID をコピーして下に登録し、API トークンを拡張機能側へ貼り付けてください。</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input type="text" id="kp-ext-allowed-ids" placeholder="拡張機能 ID（例: abcdef... カンマ区切りで複数可）" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
+                  <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled>拡張 ID を保存</button>
+                  <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled>接続トークンをコピー</button>
+                </div>
+                <div id="kp-ext-pairing-status" class="kp-setting-desc" style="margin:0;font-size:12px;"></div>
+              </div>
             </div>
             <div id="kp-tray-settings-card" class="kp-card" style="margin:6px 0;padding:14px 16px;display:flex;flex-direction:column;gap:12px;">
               <div>

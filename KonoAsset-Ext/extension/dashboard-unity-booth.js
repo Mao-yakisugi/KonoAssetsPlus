@@ -40,13 +40,21 @@ async function loadUnityProjects() {
         .filter((_, i) => i !== idx)
         .map((p) => ({ name: p.name, path: p.path }));
       const hostCall = invokeParentUnityAction("save_projects", { projects: next });
-      if (hostCall) {
+      if (!hostCall) {
+        const msg = "Unity プロジェクトの削除は KonoAsset+Plus アプリ内の管理画面から実行してください";
+        const out = document.getElementById("unity-output");
+        if (out) out.textContent = msg;
+        showToast(msg, "warn");
+        return;
+      }
+      try {
         await hostCall;
-      } else {
-        await api("/api/unity/projects", {
-          method: "POST",
-          body: JSON.stringify({ projects: next }),
-        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const out = document.getElementById("unity-output");
+        if (out) out.textContent = msg;
+        showToast(msg, "error");
+        return;
       }
       await loadUnityProjects();
     });
@@ -130,12 +138,10 @@ async function sendToUnity(assetId, relPath, mode) {
       writeLicenseMemo: document.getElementById("unity-write-memo").checked,
     };
     const hostCall = invokeParentUnityAction("send_asset", payload);
-    const res = hostCall
-      ? await hostCall
-      : await api("/api/unity/send", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
+    if (!hostCall) {
+      throw new Error("Unity への送信は KonoAsset+Plus アプリ内の管理画面から実行してください");
+    }
+    const res = await hostCall;
     const msg = mode === "copy_to_inbox"
       ? _t("dash.unity.copyDone", { path: res.destWindowsPath })
       : _t("dash.unity.openDone", { path: res.launchedWindowsPath });
@@ -559,24 +565,53 @@ document.getElementById("btn-save-config").addEventListener("click", async () =>
     .value.split("\n")
     .map((s) => s.trim())
     .filter(Boolean);
-  await api("/api/config", {
-    method: "POST",
-    body: JSON.stringify({
-      share_original: document.getElementById("cfg-share").checked,
-      konoasset_data_dir: document.getElementById("cfg-konoasset-dir").value.trim(),
-      watch_dirs: watchDirs,
-      booth_capture_unpurchased: Boolean(document.getElementById("cfg-capture-unpurchased")?.checked),
-    }),
-  }).catch(err => {
+  const nextShare = document.getElementById("cfg-share").checked;
+  const nextDataDir = document.getElementById("cfg-konoasset-dir").value.trim();
+  const nextCapture = Boolean(document.getElementById("cfg-capture-unpurchased")?.checked);
+
+  const prevWatchDirs = Array.isArray(savedConfig?.watch_dirs) ? savedConfig.watch_dirs : [];
+  const privilegedChanged =
+    !savedConfig ||
+    nextShare !== (savedConfig.share_original === true) ||
+    nextDataDir !== String(savedConfig.konoasset_data_dir || "") ||
+    JSON.stringify(watchDirs) !== JSON.stringify(prevWatchDirs);
+
+  const restoreInputs = () => {
     if (savedConfig) {
       document.getElementById("cfg-share").checked = savedConfig.share_original === true;
-      document.getElementById("cfg-konoasset-dir").value = savedConfig.konoasset_data_dir;
-      document.getElementById("cfg-watch-dirs").value = savedConfig.watch_dirs.join("\n");
+      document.getElementById("cfg-konoasset-dir").value = savedConfig.konoasset_data_dir || "";
+      document.getElementById("cfg-watch-dirs").value = (savedConfig.watch_dirs || []).join("\n");
       document.getElementById("cfg-capture-unpurchased").checked = !!savedConfig.booth_capture_unpurchased;
     }
-    showToast(err.message, "error");
-    throw err;
-  });
+  };
+
+  try {
+    if (privilegedChanged) {
+      const hostCall = invokeParentUnityAction("save_config", {
+        share_original: nextShare,
+        konoasset_data_dir: nextDataDir,
+        watch_dirs: watchDirs,
+        booth_capture_unpurchased: nextCapture,
+      });
+      if (!hostCall) {
+        throw new Error("フォルダや共有設定の変更は KonoAsset+Plus アプリ内の管理画面から保存してください");
+      }
+      await hostCall;
+    } else {
+      await api("/api/config", {
+        method: "POST",
+        body: JSON.stringify({
+          booth_capture_unpurchased: nextCapture,
+        }),
+      });
+    }
+  } catch (err) {
+    restoreInputs();
+    const errMsg = err instanceof Error ? err.message : String(err);
+    out.textContent = errMsg;
+    showToast(errMsg, "error");
+    return;
+  }
   const msg = _t("dash.config.saved");
   out.textContent = msg;
   showToast(msg, "ok");
@@ -584,6 +619,7 @@ document.getElementById("btn-save-config").addEventListener("click", async () =>
 });
 
 document.getElementById("btn-unity-add-proj").addEventListener("click", async () => {
+  const out = document.getElementById("unity-output");
   const name = document.getElementById("unity-proj-name").value.trim();
   const path = document.getElementById("unity-proj-path").value.trim();
   if (!path) return;
@@ -592,13 +628,19 @@ document.getElementById("btn-unity-add-proj").addEventListener("click", async ()
   const defaultName = tail && !/^[A-Za-z]:$/.test(tail) ? tail : "";
   next.push({ name: name || defaultName || "UnityProject", path });
   const hostCall = invokeParentUnityAction("save_projects", { projects: next });
-  if (hostCall) {
+  if (!hostCall) {
+    const msg = "Unity プロジェクトの追加・削除は KonoAsset+Plus アプリ内の管理画面から実行してください";
+    if (out) out.textContent = msg;
+    showToast(msg, "warn");
+    return;
+  }
+  try {
     await hostCall;
-  } else {
-    await api("/api/unity/projects", {
-      method: "POST",
-      body: JSON.stringify({ projects: next }),
-    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (out) out.textContent = msg;
+    showToast(msg, "error");
+    return;
   }
   document.getElementById("unity-proj-name").value = "";
   document.getElementById("unity-proj-path").value = "";

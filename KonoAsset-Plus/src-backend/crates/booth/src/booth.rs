@@ -31,6 +31,7 @@ impl BoothFetcher {
         if response.status().as_u16() == 404 {
             return Err(BoothInfoFetchError::NotFound(id));
         }
+        let response = response.error_for_status()?;
 
         let body = response.text().await?;
         self.parse_response_and_process(&body)
@@ -44,7 +45,10 @@ impl BoothFetcher {
 
         let id = response.id;
         let image_urls: Vec<String> = response.images.into_iter().map(|i| i.original).collect();
-        let published_at = DateTime::parse_from_rfc3339(&response.published_at)?.timestamp_millis();
+        let published_at = match response.published_at.as_deref().map(str::trim) {
+            Some(raw) if !raw.is_empty() => DateTime::parse_from_rfc3339(raw)?.timestamp_millis(),
+            _ => 0,
+        };
 
         let estimated_asset_type = estimate_asset_type_from_category(response.category.id);
 

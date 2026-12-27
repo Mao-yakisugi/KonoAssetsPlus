@@ -2693,8 +2693,10 @@
             } else if (action === "send_outfit") {
               const outfitId = typeof event.data.outfitId === "string" ? event.data.outfitId : "";
               res = await requireBridgeIpc("sendOutfitToUnity").sendOutfitToUnity(outfitId, payload);
+            } else if (action === "save_config") {
+              res = await requireBridgeIpc("updateBridgeConfig").updateBridgeConfig(payload);
             } else {
-              throw new Error(`Unsupported Unity action: ${action}`);
+              throw new Error(`Unsupported host action: ${action}`);
             }
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
@@ -3665,6 +3667,55 @@
         _requirePluginPerm(manifest, "toast");
         showKpToast(message, tone);
       },
+      ui: Object.freeze({
+        async copyText(text) {
+          _requirePluginPerm(manifest, "ui:settings");
+          if (typeof text !== "string") {
+            throw new Error("copyText requires a string");
+          }
+          if (text.length > 1024 * 1024) {
+            throw new Error("Text exceeds maximum clipboard size (1 MiB)");
+          }
+          await navigator.clipboard.writeText(text);
+          return true;
+        },
+        async downloadFile(filename, content) {
+          _requirePluginPerm(manifest, "ui:settings");
+          if (typeof filename !== "string" || typeof content !== "string") {
+            throw new Error("downloadFile requires string filename and content");
+          }
+          if (content.length > 10 * 1024 * 1024) {
+            throw new Error("Download content exceeds maximum size (10 MiB)");
+          }
+          const leaf = filename.replace(/[\\/]+/g, "_").replace(/[^\w.-]/g, "_").replace(/^\.+/, "");
+          const extMatch = /\.(json|csv|md|txt)$/i.exec(leaf);
+          if (!leaf || !extMatch) {
+            throw new Error("Allowed download extensions are .json, .csv, .md, .txt");
+          }
+          const ext = extMatch[1].toLowerCase();
+          const mime = ext === "json"
+            ? "application/json;charset=utf-8"
+            : ext === "csv"
+            ? "text/csv;charset=utf-8"
+            : ext === "md"
+            ? "text/markdown;charset=utf-8"
+            : "text/plain;charset=utf-8";
+          const blob = new Blob([content], { type: mime });
+          const url = URL.createObjectURL(blob);
+          try {
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = leaf;
+            a.style.display = "none";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          } finally {
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
+          return true;
+        },
+      }),
       i18n: Object.freeze({
         getLang() {
           _requirePluginPerm(manifest, "i18n");
@@ -3740,16 +3791,29 @@
           const cleanBody = {
             assetIds,
             dryRun: Boolean(payload.dryRun),
-            allowIfRunning: false,
           };
           if (typeof payload.category === "string" && payload.category.trim()) {
             cleanBody.category = payload.category.trim();
+          }
+          if (payload.clearCategory === true) {
+            cleanBody.clearCategory = true;
           }
           if (Array.isArray(payload.addTags)) {
             cleanBody.addTags = payload.addTags.map((t) => String(t || "").trim()).filter(Boolean);
           }
           if (Array.isArray(payload.removeTags)) {
             cleanBody.removeTags = payload.removeTags.map((t) => String(t || "").trim()).filter(Boolean);
+          }
+          if (Array.isArray(payload.addSupportedAvatars)) {
+            cleanBody.addSupportedAvatars = payload.addSupportedAvatars.map((t) => String(t || "").trim()).filter(Boolean);
+          }
+          if (Array.isArray(payload.removeSupportedAvatars)) {
+            cleanBody.removeSupportedAvatars = payload.removeSupportedAvatars.map((t) => String(t || "").trim()).filter(Boolean);
+          }
+          // 本体稼働中は専用 Tauri コマンド経由でネイティブ確認＋本体 AssetStorage へ直接アトミック反映する。
+          const bridgeIpc = typeof getBridgeIpc === "function" ? getBridgeIpc() : null;
+          if (bridgeIpc && typeof bridgeIpc.bulkUpdateAssetsConfirmed === "function") {
+            return await bridgeIpc.bulkUpdateAssetsConfirmed(cleanBody);
           }
           const cfgRes = await _bridgeFetch(`${BRIDGE_URL}/api/config`);
           const cfgData = cfgRes.ok ? await cfgRes.json().catch(() => ({})) : {};
@@ -3760,7 +3824,7 @@
           const res = await _bridgeFetch(`${BRIDGE_URL}/api/assets/bulk-update`, {
             method: "POST",
             headers: reqHeaders,
-            body: JSON.stringify(cleanBody),
+            body: JSON.stringify({ ...cleanBody, allowIfRunning: false }),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
@@ -3870,7 +3934,12 @@
         createPluginAPI(p),
         BRIDGE_URL,
         getActiveUiLang,
-        open => _pluginSettingsPanels.set(pid, [open]),
+        open => {
+          _pluginSettingsPanels.set(pid, [open]);
+          if (_activePlusView?.type === "plugin" && _activePlusView.pluginId === pid) {
+            renderPluginDetailContent(pid);
+          }
+        },
         pluginFramesLayer || undefined
       );
       frames.set(pid, frame);
@@ -4325,6 +4394,7 @@
             });
             const idata = await ir.json();
             if (!ir.ok || !idata.ok) throw new Error(idata.error || `HTTP ${ir.status}`);
+            unloadPlugin(item.id);
             showKpToast(extensionText("bundledInstallDone", { name: localName }), "ok");
             await refreshPluginsTab(false);
           } catch (err) {
@@ -4453,6 +4523,7 @@
           d = await res.json();
         }
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        if (d.id) unloadPlugin(d.id);
         const isLowTrust = d.provenance?.level === "low_trust";
         showKpToast(
           kpPluginT(isLowTrust ? "plugin.installDoneLowTrust" : "plugin.installDone", { name: d.name || d.id }),
@@ -4484,6 +4555,7 @@
           d = await res.json();
         }
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        if (d.id) unloadPlugin(d.id);
         const isLowTrust = d.provenance?.level === "low_trust";
         showKpToast(
           kpPluginT(isLowTrust ? "plugin.installDoneLowTrust" : "plugin.installDone", { name: d.name || d.id }),
@@ -4507,6 +4579,7 @@
           const r = await requireBridgeIpc("installPluginPackage").installPluginPackage("bundled", { overwrite: true });
           const d = await r.json();
           if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+          for (const id of Array.from(frames.keys())) unloadPlugin(id);
           showKpToast(`公式プラグインまとめセットを導入/更新しました（${d.installedCount || 0} 件）`, "ok");
           await refreshPluginsTab(false);
         } catch (err) {
@@ -4706,9 +4779,27 @@
     chk.disabled = Boolean(p.error);
     chk.addEventListener("change", async (e) => {
       const next = e.target.checked;
+      if (next && p.runtime === "native") {
+        if (!window.__kapAllowNativePlugins) {
+          chk.checked = false;
+          showKpToast(kpPluginT("plugin.nativeDisabledToast"), "warn");
+          return;
+        }
+        if (p.trustStatus !== "approved") {
+          chk.checked = false;
+          openNativeApprovalModal(p, async () => {
+            await refreshPluginsTab(false);
+            renderPluginDetailContent(p.id);
+          });
+          return;
+        }
+      }
       try {
         const tr = await requireBridgeIpc("togglePlugin").togglePlugin(p.id, next);
-        if (!tr.ok) throw new Error(`HTTP ${tr.status}`);
+        if (!tr.ok) {
+          const errData = await tr.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${tr.status}`);
+        }
         if (next) {
           await mountSinglePlugin(p);
           showKpToast(kpPluginT("plugin.enabledToast", { name: p.name || p.id }), "ok");
@@ -4823,7 +4914,8 @@
         const img = document.createElement("img");
         img.alt = "";
         img.className = "kp-sidebar-plugin-icon";
-        _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/files/${p.icon}`)
+        const encodedIcon = String(p.icon).split("/").map((seg) => encodeURIComponent(seg)).join("/");
+        _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/files/${encodedIcon}`)
           .then((r) => (r.ok ? r.blob() : Promise.reject()))
           .then((blob) => {
             const reader = new FileReader();
@@ -4955,6 +5047,7 @@
       if (epoch !== bridgeEpoch || !_bridgeOnline) return;
       const plugins = Array.isArray(data.plugins) ? data.plugins : [];
       _latestPlugins = plugins;
+      window.__kapAllowNativePlugins = Boolean(data.allowNativePlugins);
       for (const id of frames.keys()) {
         if (doRescan || !plugins.some(p => p.id === id && p.enabled && !p.error)) unloadPlugin(id);
       }
@@ -4996,7 +5089,8 @@
 
         if (p.icon) {
           const img = document.createElement("img");
-          _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/files/${p.icon}`)
+          const encodedIcon = String(p.icon).split("/").map((seg) => encodeURIComponent(seg)).join("/");
+          _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/files/${encodedIcon}`)
             .then(r => r.ok ? r.blob() : Promise.reject()).then(blob => {
               const reader = new FileReader();
               reader.onload = () => { img.src = reader.result; };
@@ -7718,6 +7812,8 @@
     const btnCopyPath = document.getElementById("kp-ext-copy-path");
     const btnOpenFolder = document.getElementById("kp-ext-open-folder");
     const btnOpenGuide = document.getElementById("kp-ext-open-guide");
+    const btnSaveIds = document.getElementById("kp-ext-save-ids");
+    const btnCopyToken = document.getElementById("kp-ext-copy-token");
     if (!badge && !pathEl) return;
 
     if (!info || !info.ok) {
@@ -7730,6 +7826,8 @@
       if (btnCopyPath) btnCopyPath.disabled = true;
       if (btnOpenFolder) btnOpenFolder.disabled = true;
       if (btnOpenGuide) btnOpenGuide.disabled = true;
+      if (btnSaveIds) btnSaveIds.disabled = true;
+      if (btnCopyToken) btnCopyToken.disabled = true;
       return;
     }
 
@@ -7756,6 +7854,63 @@
     if (btnCopyPath) btnCopyPath.disabled = !info.extensionDir;
     if (btnOpenFolder) btnOpenFolder.disabled = !manifestOk;
     if (btnOpenGuide) btnOpenGuide.disabled = !info.guideAvailable;
+    if (btnSaveIds) btnSaveIds.disabled = false;
+    if (btnCopyToken) btnCopyToken.disabled = false;
+  }
+
+  async function refreshAllowedExtensionIds() {
+    const input = document.getElementById("kp-ext-allowed-ids");
+    const status = document.getElementById("kp-ext-pairing-status");
+    if (!input) return;
+    try {
+      const res = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!res.ok) return;
+      const cfg = await res.json();
+      const ids = Array.isArray(cfg?.allowed_extension_ids) ? cfg.allowed_extension_ids : [];
+      if (document.activeElement !== input) {
+        input.value = ids.join(", ");
+      }
+      if (status) {
+        status.textContent = ids.length
+          ? `登録済み拡張 ID: ${ids.length} 件`
+          : "未登録（ブラウザ拡張のポップアップから ID をコピーして登録してください）";
+      }
+    } catch {}
+  }
+
+  async function handleSaveAllowedExtensionIds() {
+    const input = document.getElementById("kp-ext-allowed-ids");
+    const status = document.getElementById("kp-ext-pairing-status");
+    if (!input || !_bridgeOnline) return;
+    const ids = input.value
+      .split(/[,\n\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    try {
+      const res = await requireBridgeIpc("updateBridgeConfig").updateBridgeConfig({
+        allowed_extension_ids: ids,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      showKpToast(`許可するブラウザ拡張 ID を保存しました（${ids.length} 件）`, "ok");
+      if (status) status.textContent = ids.length ? `登録済み拡張 ID: ${ids.length} 件` : "登録済み拡張 ID: 0 件";
+      await refreshAllowedExtensionIds();
+    } catch (err) {
+      showKpToast(`拡張 ID の保存に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async function handleCopyBridgeApiToken() {
+    if (!_bridgeOnline) return;
+    try {
+      const info = await requireBridgeIpc("revealBridgeApiToken").revealBridgeApiToken();
+      await navigator.clipboard.writeText(info.apiToken);
+      showKpToast(`接続トークンをコピーしました（ポート: ${info.port}）`, "ok");
+    } catch (err) {
+      showKpToast(`トークン取得に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
   }
 
   async function refreshExtensionSetupInfo() {
@@ -7771,6 +7926,7 @@
       if (!data || data.ok !== true) throw new Error("invalid");
       _latestExtensionSetup = data;
       renderExtensionSetupCard(data);
+      void refreshAllowedExtensionIds();
       return data;
     } catch {
       if (epoch !== bridgeEpoch) return null;
@@ -7896,6 +8052,8 @@
     document.getElementById("kp-ext-open-folder")?.addEventListener("click", () => handleOpenExtensionFolder());
     document.getElementById("kp-ext-copy-url")?.addEventListener("click", () => handleCopyExtensionsUrl());
     document.getElementById("kp-ext-open-guide")?.addEventListener("click", () => handleOpenExtensionGuide());
+    document.getElementById("kp-ext-save-ids")?.addEventListener("click", () => handleSaveAllowedExtensionIds());
+    document.getElementById("kp-ext-copy-token")?.addEventListener("click", () => handleCopyBridgeApiToken());
     document.getElementById("kap-open-tut-btn").onclick = openTutorial;
     document.getElementById("kp-refresh-status").onclick = async () => {
       const epoch = bridgeEpoch;
@@ -8454,6 +8612,16 @@
                 <div data-kp-label="browserExtStep1"></div>
                 <div data-kp-label="browserExtStep2"></div>
                 <div data-kp-label="browserExtStep3"></div>
+              </div>
+              <div style="border-top:1px solid var(--border,hsl(240 5.9% 90%));padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+                <div class="kp-setting-title" style="font-size:13px;margin:0;">ブラウザ拡張ペアリング設定（初回必須）</div>
+                <div class="kp-setting-desc" style="margin:0;line-height:1.5;">拡張機能のポップアップから拡張機能 ID をコピーして下に登録し、API トークンを拡張機能側へ貼り付けてください。</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input type="text" id="kp-ext-allowed-ids" placeholder="拡張機能 ID（例: abcdef... カンマ区切りで複数可）" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 90%));background:var(--background,#fff);color:var(--foreground,inherit);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;" />
+                  <button type="button" class="kp-btn sm primary" id="kp-ext-save-ids" disabled>拡張 ID を保存</button>
+                  <button type="button" class="kp-btn sm secondary" id="kp-ext-copy-token" disabled>接続トークンをコピー</button>
+                </div>
+                <div id="kp-ext-pairing-status" class="kp-setting-desc" style="margin:0;font-size:12px;"></div>
               </div>
             </div>
             <div id="kp-tray-settings-card" class="kp-card" style="margin:6px 0;padding:14px 16px;display:flex;flex-direction:column;gap:12px;">

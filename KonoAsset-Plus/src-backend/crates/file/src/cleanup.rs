@@ -23,10 +23,18 @@ impl Drop for DeleteOnDrop {
 
             if path.is_file() {
                 log::debug!("Deleting file: {}", path.display());
-                std::fs::remove_file(path).unwrap();
+                if let Err(e) = std::fs::remove_file(&path) {
+                    log::warn!("Failed to delete temporary file {}: {}", path.display(), e);
+                }
             } else if path.is_dir() {
                 log::debug!("Deleting directory: {}", path.display());
-                std::fs::remove_dir_all(path).unwrap();
+                if let Err(e) = std::fs::remove_dir_all(&path) {
+                    log::warn!(
+                        "Failed to delete temporary directory {}: {}",
+                        path.display(),
+                        e
+                    );
+                }
             }
         }
     }

@@ -110,6 +110,23 @@ pub async fn migrate_data_dir(
             basic_store.data_dir().to_path_buf()
         };
 
+        if migrate_data {
+            let abs_new = std::fs::canonicalize(&new_path)
+                .or_else(|_| std::path::absolute(&new_path))
+                .unwrap_or_else(|_| new_path.clone());
+            let abs_cur = std::fs::canonicalize(&current_data_dir)
+                .or_else(|_| std::path::absolute(&current_data_dir))
+                .unwrap_or_else(|_| current_data_dir.clone());
+            if file::path_starts_with_normalized(&abs_new, &abs_cur) {
+                let err = format!(
+                    "Cannot migrate data directory into itself or a subdirectory: {}",
+                    new_path.display()
+                );
+                log::error!("{}", err);
+                return Err(err);
+            }
+        }
+
         let mut staged = if migrate_data {
             AssetStorage::create(&current_data_dir)?
         } else {

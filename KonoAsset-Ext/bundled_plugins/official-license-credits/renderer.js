@@ -401,18 +401,27 @@
 
         const bCopy = el("button", "olc-btn primary", t.copy); bCopy.type = "button";
         bCopy.addEventListener("click", async () => {
-          try { await navigator.clipboard.writeText(outArea.value); api.toast(t.copied, "ok"); }
-          catch { api.toast(t.copyErr, "error"); }
+          try {
+            if (api.ui?.copyText) await api.ui.copyText(outArea.value);
+            else await navigator.clipboard.writeText(outArea.value);
+            api.toast(t.copied, "ok");
+          } catch { api.toast(t.copyErr, "error"); }
         });
 
         const bDl = el("button", "olc-btn", t.dl); bDl.type = "button";
-        bDl.addEventListener("click", () => {
+        bDl.addEventListener("click", async () => {
           const ext = prefs.format === "csv" ? "csv" : prefs.format === "markdown" ? "md" : "txt";
-          const blob = new Blob([outArea.value], { type: "text/plain;charset=utf-8" });
-          const u = URL.createObjectURL(blob);
-          const a = document.createElement("a"); a.href = u; a.download = "credits." + ext; a.click();
-          setTimeout(() => URL.revokeObjectURL(u), 1000);
-          api.toast(t.dlOk, "ok");
+          try {
+            if (api.ui?.downloadFile) {
+              await api.ui.downloadFile("credits." + ext, outArea.value);
+            } else {
+              const blob = new Blob([outArea.value], { type: "text/plain;charset=utf-8" });
+              const u = URL.createObjectURL(blob);
+              const a = document.createElement("a"); a.href = u; a.download = "credits." + ext; a.click();
+              setTimeout(() => URL.revokeObjectURL(u), 1000);
+            }
+            api.toast(t.dlOk, "ok");
+          } catch { api.toast("Download failed", "error"); }
         });
         acts.append(bReload, bSave, bCopy, bDl);
         wrap.appendChild(acts);

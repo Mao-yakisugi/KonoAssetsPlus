@@ -253,6 +253,9 @@ function applyDashboardTheme(themeName) {
   const normalized = themeName.trim();
   if (!ALLOWED_DASHBOARD_THEMES.has(normalized)) return;
   document.documentElement.dataset.theme = normalized;
+  if (typeof applyDashboardAccent === "function") {
+    applyDashboardAccent();
+  }
 }
 
 // URLパラメータ(?theme=...)やKonoAsset+Plus親ウィンドウからのpostMessageで即座にテーマ同期
@@ -271,14 +274,24 @@ function invokeParentUnityAction(action, payload, outfitId) {
   const reqId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const enrichedPayload =
+    (action === "send_asset" || action === "send_outfit") &&
+    payload &&
+    typeof payload === "object" &&
+    !Array.isArray(payload) &&
+    typeof displayedLibraryId === "string" &&
+    displayedLibraryId
+      ? { ...payload, libraryId: displayedLibraryId }
+      : payload;
   return new Promise((resolve, reject) => {
+    // ネイティブ確認ダイアログのユーザー確認時間を見込んで 5 分待機する
     const timer = setTimeout(() => {
       _pendingUnityActions.delete(reqId);
-      reject(new Error("Unity host action timed out"));
-    }, 15000);
+      reject(new Error("Host action timed out"));
+    }, 300000);
     _pendingUnityActions.set(reqId, { resolve, reject, timer });
     window.parent.postMessage(
-      { type: "kap-unity-action", requestId: reqId, action, payload, outfitId },
+      { type: "kap-unity-action", requestId: reqId, action, payload: enrichedPayload, outfitId },
       appOrigin
     );
   });
@@ -615,19 +628,24 @@ function applyDashboardAccent(mode, buttons = document.querySelectorAll("button"
       localStorage.setItem(_KAP_ACCENT_KEY, mode);
     } catch {}
   }
-  let el = document.getElementById("kap-dash-accent-style");
-  if (!el) {
-    el = document.createElement("style");
-    el.id = "kap-dash-accent-style";
-    document.head.appendChild(el);
+  // CSP (style-src 'self'; style-src-attr 'unsafe-inline') 準拠のため、
+  // <style> 要素ではなく :root のインライン CSS 変数でアクセント色を同期する。
+  const rootStyle = document.documentElement.style;
+  const theme = document.documentElement.dataset.theme || "";
+  const isDarkTheme = ["dark", "amoled", "discord", "sakura_dark", "cyber"].includes(theme);
+  if (effective === "pink") {
+    rootStyle.setProperty("--accent", "#e11d48");
+    rootStyle.setProperty("--accent-hover", "#be123c");
+    rootStyle.setProperty("--primary", "#e11d48");
+    rootStyle.setProperty("--accent-soft", isDarkTheme ? "rgba(244, 63, 94, 0.2)" : "rgba(225, 29, 72, 0.12)");
+    rootStyle.setProperty("--accent-soft-text", isDarkTheme ? "#fda4af" : "#be123c");
+  } else {
+    rootStyle.setProperty("--accent", "#0ea5e9");
+    rootStyle.setProperty("--accent-hover", "#0284c7");
+    rootStyle.setProperty("--primary", "#0ea5e9");
+    rootStyle.setProperty("--accent-soft", isDarkTheme ? "rgba(14, 165, 233, 0.2)" : "#e0f2fe");
+    rootStyle.setProperty("--accent-soft-text", isDarkTheme ? "#7dd3fc" : "#0369a1");
   }
-  const css = effective === "pink"
-    ? `:root { --accent: #e11d48 !important; --accent-hover: #be123c !important; --accent-soft: rgba(225, 29, 72, 0.12) !important; --accent-soft-text: #be123c !important; --primary: #e11d48 !important; }
-       :root[data-theme="dark"], :root[data-theme="amoled"], :root[data-theme="discord"], :root[data-theme="sakura_dark"], :root[data-theme="cyber"] { --accent-soft: rgba(244, 63, 94, 0.2) !important; --accent-soft-text: #fda4af !important; }`
-    : `:root { --accent: #0ea5e9 !important; --accent-hover: #0284c7 !important; --accent-soft: #e0f2fe !important; --accent-soft-text: #0369a1 !important; --primary: #0ea5e9 !important; }
-       :root[data-theme="dark"], :root[data-theme="amoled"], :root[data-theme="discord"], :root[data-theme="sakura_dark"], :root[data-theme="cyber"] { --accent-soft: rgba(14, 165, 233, 0.2) !important; --accent-soft-text: #7dd3fc !important; }`;
-
-  if (el.textContent !== css) el.textContent = css;
   buttons.forEach((btn) => {
     if (btn.classList.contains("tab") || btn.classList.contains("group-tab") || btn.classList.contains("ghost") || btn.classList.contains("secondary")) return;
     if (btn.dataset.kapOrigBg === undefined) {

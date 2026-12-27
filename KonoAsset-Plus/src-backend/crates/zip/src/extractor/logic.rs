@@ -116,6 +116,7 @@ fn extract_zip_blocking_with_limits(
 
         let mut dirs = Vec::new();
         let mut files = Vec::new();
+        let mut used_file_keys = std::collections::HashSet::new();
         let mut name_bytes = 0u64;
         let mut declared_total = 0u64;
 
@@ -137,6 +138,7 @@ fn extract_zip_blocking_with_limits(
 
             let decoded = decode_name(&raw_name);
             reject_raw_traversal(&decoded)?;
+            let is_dir_entry = is_dir || decoded.ends_with('/') || decoded.ends_with('\\');
             let filename = sanitize_name(&decoded);
             if filename.is_empty() {
                 log::warn!("Ignoring empty filename");
@@ -144,9 +146,8 @@ fn extract_zip_blocking_with_limits(
             }
 
             let path = checked_path(&dest, &filename)?;
-            let is_dir = is_dir || filename.ends_with('/');
 
-            if is_dir {
+            if is_dir_entry {
                 dirs.push((path, filename));
             } else {
                 if declared_size > limits.max_file_size {
@@ -162,10 +163,12 @@ fn extract_zip_blocking_with_limits(
                         limits.max_total_size
                     )));
                 }
+                let unique_filename = deduplicate_zip_file_name(&filename, &mut used_file_keys);
+                let unique_path = checked_path(&dest, &unique_filename)?;
                 files.push(FileJob {
                     index,
-                    path,
-                    name: filename,
+                    path: unique_path,
+                    name: unique_filename,
                 });
             }
         }
@@ -431,11 +434,60 @@ fn ensure_existing_dir_within_canonical_dest(dir: &Path, canonical_dest: &Path) 
 }
 
 fn sanitize_name(name: &str) -> String {
-    name.replace('\\', "/")
+    let normalized = name.replace('\\', "/");
+    // 先頭スラッシュ（絶対パス）は checked_path で確実に拒否させるため保持する
+    if normalized.starts_with('/') {
+        return normalized;
+    }
+    normalized
         .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
         .map(sanitize_filename::sanitize)
+        .filter(|seg| !seg.is_empty())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+fn deduplicate_zip_file_name(
+    filename: &str,
+    used: &mut std::collections::HashSet<String>,
+) -> String {
+    let key_of = |s: &str| {
+        #[cfg(windows)]
+        {
+            s.to_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            s.to_string()
+        }
+    };
+    if used.insert(key_of(filename)) {
+        return filename.to_string();
+    }
+    let (dir, leaf) = match filename.rsplit_once('/') {
+        Some((d, f)) => (Some(d), f),
+        None => (None, filename),
+    };
+    let (stem, ext) = match leaf.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, Some(e)),
+        _ => (leaf, None),
+    };
+    let mut counter = 1usize;
+    loop {
+        let candidate_leaf = match ext {
+            Some(e) => format!("{stem} ({counter}).{e}"),
+            None => format!("{stem} ({counter})"),
+        };
+        let candidate = match dir {
+            Some(d) => format!("{d}/{candidate_leaf}"),
+            None => candidate_leaf,
+        };
+        if used.insert(key_of(&candidate)) {
+            return candidate;
+        }
+        counter += 1;
+    }
 }
 
 fn checked_path(dest: &Path, filename: &str) -> Result<PathBuf> {
@@ -829,6 +881,31 @@ mod tests {
         let err = extract_at(&src, &dest).await.unwrap_err();
         assert!(err.contains("Symlink"), "unexpected: {err}");
         assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn extracts_dot_slash_entries_and_deduplicates_collisions() {
+        let tmp = TestDir::new("dot-slash-dedup");
+        let src = tmp.path().join("archive.zip");
+        let dest = tmp.path().join("dest");
+        write_zip(&src, |writer| {
+            writer
+                .start_file("./dir/hello.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"first").unwrap();
+            writer
+                .start_file("dir/HELLO.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"second").unwrap();
+        });
+
+        extract_at(&src, &dest).await.unwrap();
+        assert_eq!(fs::read(dest.join("dir").join("hello.txt")).unwrap(), b"first");
+        #[cfg(windows)]
+        assert_eq!(
+            fs::read(dest.join("dir").join("HELLO (1).txt")).unwrap(),
+            b"second"
+        );
     }
 
     #[tokio::test]

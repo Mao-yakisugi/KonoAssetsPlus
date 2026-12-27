@@ -63,8 +63,28 @@ struct UnitySend {
     project_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     write_license_memo: Option<bool>,
+    #[serde(default, skip_serializing)]
+    library_id: Option<String>,
     #[serde(skip)]
     normalized_json: String,
+}
+
+fn validate_optional_library_id(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("Invalid libraryId".to_string());
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 impl UnitySend {
@@ -91,6 +111,7 @@ impl UnitySend {
             return Err("Invalid Unity asset path".into());
         }
         checked_optional_text(&send.project_name, 128)?;
+        send.library_id = validate_optional_library_id(send.library_id.as_deref())?;
         match send.mode.as_str() {
             "open_in_unity" if send.project_path.is_empty() => {}
             "copy_to_inbox" | "open_in_unity" => {
@@ -146,21 +167,52 @@ struct SendOutfitToUnityPayload {
     project_path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     project_name: String,
+    #[serde(default, skip_serializing)]
+    library_id: Option<String>,
 }
 
 impl SendOutfitToUnityPayload {
-    fn parse(raw: &str) -> Result<(String, String), String> {
+    fn parse(raw: &str) -> Result<(String, Option<String>, String), String> {
         let parsed: serde_json::Value = serde_json::from_str(raw)
             .map_err(|_| "send_outfit_to_unity requires valid JSON object".to_string())?;
         let payload: Self =
             serde_json::from_value(parsed).map_err(|_| "Invalid Unity outfit payload")?;
         let project = project_path(&payload.project_path)?.to_owned();
         checked_optional_text(&payload.project_name, 128)?;
+        let library_id = validate_optional_library_id(payload.library_id.as_deref())?;
         let normalized_json = serde_json::to_value(&payload)
             .map_err(|_| "Invalid Unity outfit payload")?
             .to_string();
-        Ok((project, normalized_json))
+        Ok((project, library_id, normalized_json))
     }
+}
+
+async fn resolve_library_headers(
+    app: &AppHandle,
+    explicit_library_id: Option<String>,
+) -> Result<Vec<(String, String)>, String> {
+    if let Some(lib_id) = explicit_library_id {
+        return Ok(vec![("x-konoasset-library-id".to_string(), lib_id)]);
+    }
+    let resp = super::http::execute_verified_bridge_fetch(
+        app.clone(),
+        "/api/config?view=connection".to_string(),
+        "GET",
+        vec![],
+        None,
+    )
+    .await?;
+    use base64::Engine;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(&resp.body_base64)
+        .map_err(|_| "Failed to decode bridge connection config".to_string())?;
+    let val: serde_json::Value = serde_json::from_slice(&decoded)
+        .map_err(|_| "Failed to parse bridge connection config".to_string())?;
+    let lib_id = val["libraryId"]
+        .as_str()
+        .and_then(|s| validate_optional_library_id(Some(s)).ok().flatten())
+        .ok_or_else(|| "Active library ID is unavailable".to_string())?;
+    Ok(vec![("x-konoasset-library-id".to_string(), lib_id)])
 }
 
 #[tauri::command]
@@ -195,6 +247,7 @@ pub async fn send_to_unity(
     if send.mode == "open_in_unity" {
         enforce_os_open_rate_limit()?;
     }
+    let headers = resolve_library_headers(&app, send.library_id.clone()).await?;
     let body = send.normalized_json;
     #[cfg(all(windows, not(feature = "e2e")))]
     let confirm = move || {
@@ -205,9 +258,10 @@ pub async fn send_to_unity(
             &send.rel_path,
         )
     };
-    super::confirmed_bridge_post(
+    super::confirmed_bridge_post_with_headers(
         app,
         "/api/unity/send".to_string(),
+        headers,
         body,
         "Unity asset send",
         #[cfg(all(windows, not(feature = "e2e")))]
@@ -224,7 +278,8 @@ pub async fn send_outfit_to_unity(
     payload_json: String,
 ) -> Result<LocalBridgeFetchResponse, String> {
     let id = validate_outfit_id(&outfit_id)?.to_string();
-    let (project, normalized_json) = SendOutfitToUnityPayload::parse(&payload_json)?;
+    let (project, library_id, normalized_json) = SendOutfitToUnityPayload::parse(&payload_json)?;
+    let headers = resolve_library_headers(&app, library_id).await?;
     #[cfg(all(windows, not(feature = "e2e")))]
     let confirm = {
         let id_for_dlg = id.clone();
@@ -232,9 +287,10 @@ pub async fn send_outfit_to_unity(
     };
     #[cfg(not(all(windows, not(feature = "e2e"))))]
     let _ = project;
-    super::confirmed_bridge_post(
+    super::confirmed_bridge_post_with_headers(
         app,
         format!("/api/outfits/{id}/send-unity"),
+        headers,
         normalized_json,
         "Unity outfit send",
         #[cfg(all(windows, not(feature = "e2e")))]
@@ -308,10 +364,17 @@ mod tests {
     #[test]
     fn send_outfit_to_unity_rejects_unknown_fields_and_invalid_project_name() {
         let valid = json!({"projectPath":"D:/Project","projectName":"AvatarProject"});
-        let (project, normalized) =
+        let (project, library_id, normalized) =
             SendOutfitToUnityPayload::parse(&valid.to_string()).expect("valid outfit payload");
         assert_eq!(project, "D:/Project");
+        assert_eq!(library_id, None);
         assert_eq!(normalized, valid.to_string());
+
+        let with_lib = json!({"projectPath":"D:/Project","libraryId":"lib-123"});
+        let (_, parsed_lib, lib_norm) =
+            SendOutfitToUnityPayload::parse(&with_lib.to_string()).expect("payload with libraryId");
+        assert_eq!(parsed_lib.as_deref(), Some("lib-123"));
+        assert!(!lib_norm.contains("libraryId"));
 
         let min_valid = json!({"projectPath":"D:/Project"});
         assert!(SendOutfitToUnityPayload::parse(&min_valid.to_string()).is_ok());

@@ -413,6 +413,30 @@ impl<T: AssetTrait + HashSetVersionedLoader<T> + Clone + Serialize + Deserialize
         Ok(())
     }
 
+    /// 複数アセットをメモリ上で一括編集し、変更があった場合のみアトミックに 1 回保存する。
+    pub async fn update_many_and_save<F>(&self, mut edit: F) -> Result<usize, String>
+    where
+        F: FnMut(&mut T) -> bool,
+    {
+        let mut live = self.assets.lock().await;
+        let mut assets = HashSet::with_capacity(live.len());
+        let mut changed = 0usize;
+
+        for item in live.iter() {
+            let mut next = item.clone();
+            if edit(&mut next) {
+                changed += 1;
+            }
+            assets.insert(next);
+        }
+
+        if changed > 0 {
+            self.persist(&assets).await?;
+            *live = assets;
+        }
+        Ok(changed)
+    }
+
     pub async fn delete_asset_and_save(&self, id: Uuid) -> Result<bool, String> {
         let mut live = self.assets.lock().await;
         let mut assets = live.clone();
@@ -509,6 +533,13 @@ impl<T: AssetTrait + HashSetVersionedLoader<T> + Clone + Serialize + Deserialize
             for mut asset in other_assets {
                 if let Some(new_id) = reassign_map.get(&asset.get_id()) {
                     asset.set_id(*new_id);
+                }
+                if !reassign_map.is_empty() {
+                    for dep in &mut asset.get_description_as_mut().dependencies {
+                        if let Some(new_dep) = reassign_map.get(dep) {
+                            *dep = *new_dep;
+                        }
+                    }
                 }
 
                 assets.insert(asset);

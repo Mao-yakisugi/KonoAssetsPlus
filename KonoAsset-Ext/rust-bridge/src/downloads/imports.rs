@@ -32,11 +32,15 @@ fn lock_context(app: &crate::App) -> Result<MutexGuard<'_, Context>> {
         .map_err(|_| anyhow::anyhow!("設定を取得できません"))
 }
 
-fn verify_target_and_import(app: &crate::App, target: &DownloadTarget) -> Result<()> {
+fn verify_target_and_import(
+    app: &crate::App,
+    target: &DownloadTarget,
+    allow_while_running: bool,
+) -> Result<()> {
     let running = store::is_konoasset_running();
     let ctx = lock_context(app)?;
     target.verify(&ctx)?;
-    ctx.check_write_with_running(running, false)
+    ctx.check_write_with_running(running, allow_while_running)
 }
 
 struct Copy {
@@ -51,17 +55,24 @@ struct Pending<'a> {
     app: &'a crate::App,
     target: &'a DownloadTarget,
     allowed_dirs: &'a [PathBuf],
+    allow_while_running: bool,
     dirs: Vec<PathBuf>,
     files: Vec<Copy>,
     committed: bool,
 }
 
 impl<'a> Pending<'a> {
-    fn new(app: &'a crate::App, target: &'a DownloadTarget, allowed_dirs: &'a [PathBuf]) -> Self {
+    fn new(
+        app: &'a crate::App,
+        target: &'a DownloadTarget,
+        allowed_dirs: &'a [PathBuf],
+        allow_while_running: bool,
+    ) -> Self {
         Self {
             app,
             target,
             allowed_dirs,
+            allow_while_running,
             dirs: vec![],
             files: vec![],
             committed: false,
@@ -79,7 +90,7 @@ impl<'a> Pending<'a> {
         }
     }
     fn verify_import(&self) -> Result<()> {
-        verify_target_and_import(self.app, self.target)
+        verify_target_and_import(self.app, self.target, self.allow_while_running)
     }
     fn directory(&mut self, dir: &Path, exclusive: bool) -> Result<()> {
         self.check(dir)?;
@@ -149,7 +160,12 @@ impl Drop for Pending<'_> {
         if self.committed {
             return;
         }
-        if crate::protection::permit_write(store::is_konoasset_running(), false).is_err() {
+        if crate::protection::permit_write(
+            store::is_konoasset_running(),
+            self.allow_while_running,
+        )
+        .is_err()
+        {
             return;
         }
         for copy in self.files.iter().rev() {
@@ -228,7 +244,8 @@ pub(super) fn auto_link(
     if !matches!(mode, "copy" | "move" | "move_backup") {
         return bad(&format!("invalid mode: {mode}"));
     }
-    let mut pending = Pending::new(app, &target, &allowed_dirs);
+    let allow_while_running = crate::resolve_allow_if_running(&target.config, body);
+    let mut pending = Pending::new(app, &target, &allowed_dirs, allow_while_running);
     pending.verify_import()?;
     let dir = base.join("inbox_downloads").join(
         id.as_ref()
@@ -258,7 +275,7 @@ pub(super) fn auto_link(
         let running = store::is_konoasset_running();
         let ctx = lock_context(app)?;
         target.verify(&ctx)?;
-        ctx.check_write_with_running(running, false)?;
+        ctx.check_write_with_running(running, allow_while_running)?;
         check_path(&plugin, &log)?;
         if let Some(original) = before {
             ensure!(fs::read(&log)? == original, "外部で履歴が変更されました");
@@ -299,7 +316,7 @@ pub(super) fn import(
     let kind = fallback(body, "assetType", "AvatarWearable");
     let archive = flag(body, "archiveOriginal", true);
     let moved = flag(body, "moveOriginal", false);
-    let mut pending = Pending::new(app, &target, &allowed_dirs);
+    let mut pending = Pending::new(app, &target, &allowed_dirs, false);
     pending.verify_import()?;
     ensure!(
         store::ASSET_TYPE_FILES

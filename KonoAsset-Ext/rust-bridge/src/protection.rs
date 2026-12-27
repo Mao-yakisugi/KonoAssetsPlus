@@ -54,9 +54,14 @@ fn multiple_links(_: &Path, meta: &std::fs::Metadata) -> std::io::Result<bool> {
 pub(crate) fn check_path(base: &Path, path: &Path) -> Result<()> {
     use std::{io::ErrorKind, path::Component};
     const INVALID: &str = "許可された保存先の範囲外です";
+    #[cfg(windows)]
+    let suffix = crate::safe_path::strip_prefix_case_insensitive(path, base)
+        .ok_or_else(|| anyhow::anyhow!(INVALID))?;
+    #[cfg(not(windows))]
     let suffix = path
         .strip_prefix(base)
-        .map_err(|_| anyhow::anyhow!(INVALID))?;
+        .map_err(|_| anyhow::anyhow!(INVALID))?
+        .to_path_buf();
     let mut current = base.to_path_buf();
     for part in std::iter::once(None).chain(suffix.components().map(Some)) {
         if let Some(component) = part {
@@ -70,16 +75,13 @@ pub(crate) fn check_path(base: &Path, path: &Path) -> Result<()> {
             Err(err) if err.kind() == ErrorKind::NotFound => continue,
             other => other?,
         };
-        ensure!(!meta.is_symlink(), INVALID);
         #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            ensure!(
-                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-                INVALID
-            );
-        }
+        ensure!(
+            !crate::safe_path::is_disallowed_reparse_point(&current, &meta),
+            INVALID
+        );
+        #[cfg(not(windows))]
+        ensure!(!meta.is_symlink(), INVALID);
         ensure!(
             meta.is_dir() || (meta.is_file() && !multiple_links(&current, &meta)?),
             INVALID

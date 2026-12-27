@@ -10,6 +10,130 @@ use std::{
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
+/// Microsoft Cloud Files (OneDrive Files On-Demand 等) の非リダイレクト系リパースタグのみを許可する。
+/// シンボリックリンク (`0xA000_000C`)・マウントポイント/ジャンクション (`0xA000_0003`)・
+/// AppExecLink (`0x8000_001B`)・未知タグはすべて拒否（fail-closed）する。
+#[allow(dead_code)]
+pub(crate) fn is_cloud_reparse_tag(tag: u32) -> bool {
+    matches!(
+        tag,
+        0x9000_001A
+            | 0x9000_101A
+            | 0x9000_201A
+            | 0x9000_301A
+            | 0x9000_401A
+            | 0x9000_501A
+            | 0x9000_601A
+            | 0x9000_701A
+            | 0x9000_801A
+            | 0x9000_901A
+            | 0x9000_A01A
+            | 0x9000_B01A
+            | 0x9000_C01A
+            | 0x9000_D01A
+            | 0x9000_E01A
+            | 0x9000_F01A
+    )
+}
+
+#[allow(dead_code)]
+fn query_reparse_tag(path: &Path) -> Option<u32> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    struct Win32FindDataW {
+        dw_file_attributes: u32,
+        ft_creation_time: FileTime,
+        ft_last_access_time: FileTime,
+        ft_last_write_time: FileTime,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        dw_reserved0: u32,
+        dw_reserved1: u32,
+        c_file_name: [u16; 260],
+        c_alternate_file_name: [u16; 14],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FindFirstFileW(lp_file_name: *const u16, lp_find_file_data: *mut Win32FindDataW)
+            -> *mut c_void;
+        fn FindClose(h_find_file: *mut c_void) -> i32;
+    }
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    while wide.len() > 3 && matches!(wide.last(), Some(&c) if c == b'\\' as u16 || c == b'/' as u16)
+    {
+        wide.pop();
+    }
+    if wide.is_empty() || wide.contains(&0) {
+        return None;
+    }
+    wide.push(0);
+
+    let mut data = std::mem::MaybeUninit::<Win32FindDataW>::zeroed();
+    let handle = unsafe { FindFirstFileW(wide.as_ptr(), data.as_mut_ptr()) };
+    if handle.is_null() || handle as isize == -1 {
+        return None;
+    }
+    unsafe {
+        FindClose(handle);
+        let data = data.assume_init();
+        if (data.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 {
+            return None;
+        }
+        Some(data.dw_reserved0)
+    }
+}
+
+/// シンボリックリンク・ジャンクション等の禁止リパースポイントか判定する。
+/// OneDrive (Cloud Files) の非リダイレクト属性のみを許可し、それ以外およびタグ取得不能時は拒否する。
+#[allow(dead_code)]
+pub(crate) fn is_disallowed_reparse_point(path: &Path, meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0 {
+        return false;
+    }
+    !query_reparse_tag(path).is_some_and(is_cloud_reparse_tag)
+}
+
+/// Windows の大文字・小文字および `\\?\` VerbatimDisk 差異を吸収して `base` プレフィックスを剥がす。
+#[allow(dead_code)]
+pub(crate) fn strip_prefix_case_insensitive(path: &Path, base: &Path) -> Option<PathBuf> {
+    let norm_path = normalize_os_local_path(path.to_path_buf());
+    let norm_base = normalize_os_local_path(base.to_path_buf());
+    let mut path_comps = norm_path.components();
+    for base_comp in norm_base.components() {
+        let path_comp = path_comps.next()?;
+        let matched = match (base_comp, path_comp) {
+            (Component::RootDir, Component::RootDir)
+            | (Component::CurDir, Component::CurDir)
+            | (Component::ParentDir, Component::ParentDir) => true,
+            (Component::Prefix(a), Component::Prefix(b)) => a
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()),
+            (Component::Normal(a), Component::Normal(b)) => a
+                .to_string_lossy()
+                .to_lowercase()
+                == b.to_string_lossy().to_lowercase(),
+            _ => false,
+        };
+        if !matched {
+            return None;
+        }
+    }
+    Some(path_comps.as_path().to_path_buf())
+}
+
 fn is_windows_reserved_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
     let upper = stem.to_ascii_uppercase();
@@ -156,9 +280,7 @@ pub(crate) fn validate_os_local_safe_dir(path: &Path) -> Result<PathBuf, String>
 pub(crate) fn validate_not_reparse_file(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink()
-                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-            {
+            if is_disallowed_reparse_point(path, &meta) {
                 return Err(format!(
                     "symlink or reparse point rejected: {}",
                     path.display()

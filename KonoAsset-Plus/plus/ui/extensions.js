@@ -5,6 +5,8 @@
     const btnCopyPath = document.getElementById("kp-ext-copy-path");
     const btnOpenFolder = document.getElementById("kp-ext-open-folder");
     const btnOpenGuide = document.getElementById("kp-ext-open-guide");
+    const btnSaveIds = document.getElementById("kp-ext-save-ids");
+    const btnCopyToken = document.getElementById("kp-ext-copy-token");
     if (!badge && !pathEl) return;
 
     if (!info || !info.ok) {
@@ -17,6 +19,8 @@
       if (btnCopyPath) btnCopyPath.disabled = true;
       if (btnOpenFolder) btnOpenFolder.disabled = true;
       if (btnOpenGuide) btnOpenGuide.disabled = true;
+      if (btnSaveIds) btnSaveIds.disabled = true;
+      if (btnCopyToken) btnCopyToken.disabled = true;
       return;
     }
 
@@ -43,6 +47,63 @@
     if (btnCopyPath) btnCopyPath.disabled = !info.extensionDir;
     if (btnOpenFolder) btnOpenFolder.disabled = !manifestOk;
     if (btnOpenGuide) btnOpenGuide.disabled = !info.guideAvailable;
+    if (btnSaveIds) btnSaveIds.disabled = false;
+    if (btnCopyToken) btnCopyToken.disabled = false;
+  }
+
+  async function refreshAllowedExtensionIds() {
+    const input = document.getElementById("kp-ext-allowed-ids");
+    const status = document.getElementById("kp-ext-pairing-status");
+    if (!input) return;
+    try {
+      const res = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!res.ok) return;
+      const cfg = await res.json();
+      const ids = Array.isArray(cfg?.allowed_extension_ids) ? cfg.allowed_extension_ids : [];
+      if (document.activeElement !== input) {
+        input.value = ids.join(", ");
+      }
+      if (status) {
+        status.textContent = ids.length
+          ? `登録済み拡張 ID: ${ids.length} 件`
+          : "未登録（ブラウザ拡張のポップアップから ID をコピーして登録してください）";
+      }
+    } catch {}
+  }
+
+  async function handleSaveAllowedExtensionIds() {
+    const input = document.getElementById("kp-ext-allowed-ids");
+    const status = document.getElementById("kp-ext-pairing-status");
+    if (!input || !_bridgeOnline) return;
+    const ids = input.value
+      .split(/[,\n\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    try {
+      const res = await requireBridgeIpc("updateBridgeConfig").updateBridgeConfig({
+        allowed_extension_ids: ids,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      showKpToast(`許可するブラウザ拡張 ID を保存しました（${ids.length} 件）`, "ok");
+      if (status) status.textContent = ids.length ? `登録済み拡張 ID: ${ids.length} 件` : "登録済み拡張 ID: 0 件";
+      await refreshAllowedExtensionIds();
+    } catch (err) {
+      showKpToast(`拡張 ID の保存に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async function handleCopyBridgeApiToken() {
+    if (!_bridgeOnline) return;
+    try {
+      const info = await requireBridgeIpc("revealBridgeApiToken").revealBridgeApiToken();
+      await navigator.clipboard.writeText(info.apiToken);
+      showKpToast(`接続トークンをコピーしました（ポート: ${info.port}）`, "ok");
+    } catch (err) {
+      showKpToast(`トークン取得に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
   }
 
   async function refreshExtensionSetupInfo() {
@@ -58,6 +119,7 @@
       if (!data || data.ok !== true) throw new Error("invalid");
       _latestExtensionSetup = data;
       renderExtensionSetupCard(data);
+      void refreshAllowedExtensionIds();
       return data;
     } catch {
       if (epoch !== bridgeEpoch) return null;
@@ -183,6 +245,8 @@
     document.getElementById("kp-ext-open-folder")?.addEventListener("click", () => handleOpenExtensionFolder());
     document.getElementById("kp-ext-copy-url")?.addEventListener("click", () => handleCopyExtensionsUrl());
     document.getElementById("kp-ext-open-guide")?.addEventListener("click", () => handleOpenExtensionGuide());
+    document.getElementById("kp-ext-save-ids")?.addEventListener("click", () => handleSaveAllowedExtensionIds());
+    document.getElementById("kp-ext-copy-token")?.addEventListener("click", () => handleCopyBridgeApiToken());
     document.getElementById("kap-open-tut-btn").onclick = openTutorial;
     document.getElementById("kp-refresh-status").onclick = async () => {
       const epoch = bridgeEpoch;

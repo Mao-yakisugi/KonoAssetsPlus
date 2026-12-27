@@ -162,9 +162,17 @@ async fn check_bearer(server: &Server, parts: &Parts) -> Result<(), Response> {
 }
 
 pub(super) fn is_external_http_path(path: &str) -> bool {
-    path.starts_with("/api/booth/")
-        || path.starts_with("/api/updates")
-        || path == "/api/vtyle/register"
+    matches!(
+        path,
+        "/api/booth/tags/fetch"
+            | "/api/booth/crawl/fetch"
+            | "/api/booth/crawl/register"
+            | "/api/booth/auto-capture"
+            | "/api/booth/flush-purchased"
+            | "/api/booth/backfill-thumbnails"
+            | "/api/updates/check"
+            | "/api/vtyle/register"
+    )
 }
 
 async fn dispatch(

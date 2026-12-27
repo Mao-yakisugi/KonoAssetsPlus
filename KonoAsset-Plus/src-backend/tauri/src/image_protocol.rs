@@ -49,7 +49,7 @@ async fn image_response(store: &Mutex<AssetStorage>, uri_path: &str) -> Option<R
     }
 
     let data_dir = store.lock().await.data_dir();
-    let images = fs::canonicalize(data_dir).await.ok()?.join("images");
+    let images = fs::canonicalize(data_dir.join("images")).await.ok()?;
     let path = fs::canonicalize(images.join(filename.as_ref()))
         .await
         .ok()?;

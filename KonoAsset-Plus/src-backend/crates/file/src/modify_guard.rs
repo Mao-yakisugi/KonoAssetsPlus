@@ -37,7 +37,7 @@ impl DeletionGuard {
             )
         })?;
 
-        if !path_absolute.starts_with(&parent_absolute) {
+        if !crate::path_starts_with_normalized(&path_absolute, &parent_absolute) {
             return Err(tokio::io::Error::new(
                 tokio::io::ErrorKind::InvalidInput,
                 format!(
@@ -144,7 +144,7 @@ impl FileTransferGuard {
                 )
             })?;
 
-            if !src_absolute.starts_with(&src_must_be_parent_absolute) {
+            if !crate::path_starts_with_normalized(&src_absolute, &src_must_be_parent_absolute) {
                 return Err(tokio::io::Error::new(
                     tokio::io::ErrorKind::InvalidInput,
                     format!(
@@ -177,7 +177,7 @@ impl FileTransferGuard {
                 )
             })?;
 
-            if !dest_absolute.starts_with(&dest_must_be_parent_absolute) {
+            if !crate::path_starts_with_normalized(&dest_absolute, &dest_must_be_parent_absolute) {
                 return Err(tokio::io::Error::new(
                     tokio::io::ErrorKind::InvalidInput,
                     format!(
@@ -275,6 +275,9 @@ where
         ));
     }
 
+    // ガード検証をディレクトリ作成前に実行し、領域外へのディレクトリ生成を防ぐ
+    guard.assert(&src, &dest)?;
+
     if !dest.as_ref().exists()
         && let Err(e) = tokio::fs::create_dir_all(&dest).await
     {
@@ -283,8 +286,6 @@ where
             format!("Failed to create destination directory: {:?}", e),
         ));
     }
-
-    guard.assert(&src, &dest)?;
 
     let amount_of_entries = count_entries(&src)?;
 
@@ -373,11 +374,17 @@ where
         let new_path = new_path.as_ref().join(filename.unwrap());
 
         if path.is_dir() {
-            if new_path.exists() {
-                continue;
+            if !new_path.exists() {
+                tokio::fs::create_dir(&new_path).await?;
+            } else if !new_path.is_dir() {
+                return Err(tokio::io::Error::new(
+                    tokio::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "Destination path exists and is not a directory: {}",
+                        new_path.display()
+                    ),
+                ));
             }
-
-            tokio::fs::create_dir(&new_path).await?;
 
             Box::pin(copy_dir_internal(
                 path.clone().to_owned(),

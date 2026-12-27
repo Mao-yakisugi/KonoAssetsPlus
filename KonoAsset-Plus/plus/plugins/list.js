@@ -35,7 +35,8 @@
         const img = document.createElement("img");
         img.alt = "";
         img.className = "kp-sidebar-plugin-icon";
-        _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/files/${p.icon}`)
+        const encodedIcon = String(p.icon).split("/").map((seg) => encodeURIComponent(seg)).join("/");
+        _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/files/${encodedIcon}`)
           .then((r) => (r.ok ? r.blob() : Promise.reject()))
           .then((blob) => {
             const reader = new FileReader();
@@ -167,6 +168,7 @@
       if (epoch !== bridgeEpoch || !_bridgeOnline) return;
       const plugins = Array.isArray(data.plugins) ? data.plugins : [];
       _latestPlugins = plugins;
+      window.__kapAllowNativePlugins = Boolean(data.allowNativePlugins);
       for (const id of frames.keys()) {
         if (doRescan || !plugins.some(p => p.id === id && p.enabled && !p.error)) unloadPlugin(id);
       }
@@ -208,7 +210,8 @@
 
         if (p.icon) {
           const img = document.createElement("img");
-          _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/files/${p.icon}`)
+          const encodedIcon = String(p.icon).split("/").map((seg) => encodeURIComponent(seg)).join("/");
+          _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/files/${encodedIcon}`)
             .then(r => r.ok ? r.blob() : Promise.reject()).then(blob => {
               const reader = new FileReader();
               reader.onload = () => { img.src = reader.result; };

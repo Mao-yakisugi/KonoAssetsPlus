@@ -120,14 +120,24 @@
         fetchBoothTags:boothItemIds=>request("fetchBoothTags",boothItemIds),
         bulkUpdate:payload=>request("bulkUpdate",payload),
       },
-      ui:{registerSettingsPanel(panel){
-        requirePermission("ui:settings");
-        const box = document.createElement("section");
-        document.body.append(box);
-        const ready = Promise.resolve(panel.render(box)).then(() => request("panel"));
-        panels.push(ready);
-        return ready;
-      }},
+      ui:{
+        registerSettingsPanel(panel){
+          requirePermission("ui:settings");
+          const box = document.createElement("section");
+          document.body.append(box);
+          const ready = Promise.resolve(panel.render(box)).then(() => request("panel"));
+          panels.push(ready);
+          return ready;
+        },
+        copyText(text){
+          requirePermission("ui:settings");
+          return request("copyText", String(text ?? ""));
+        },
+        downloadFile(filename, content){
+          requirePermission("ui:settings");
+          return request("downloadFile", String(filename ?? ""), String(content ?? ""));
+        },
+      },
     });
     const baseStyle = document.createElement("style");
     baseStyle.nonce = nonce;
@@ -146,7 +156,8 @@
     style.nonce = nonce;
     style.textContent = css;
     document.head.append(style);
-    port.postMessage({op:"ready", handshakeToken: expectedToken});
+    // 1. 先にハンドシェイク成立のみ通知し、初期化中の RPC (storage/assets/panel) を受付可能にする
+    port.postMessage({op:"handshake_ok", handshakeToken: expectedToken});
     if (css && hasPermission.call(allowedPermissions, "theme")) {
       const style = getComputedStyle(document.documentElement);
       const values = {};
@@ -159,10 +170,18 @@
     const script = document.createElement("script");
     script.nonce = nonce;
     script.textContent = renderer;
-    window.addEventListener("error", e=>port.postMessage({op:"error", message:e.message}));
+    let initFailed = false;
+    window.addEventListener("error", e => {
+      initFailed = true;
+      port.postMessage({op:"error", message:e.message || "Plugin script error"});
+    });
     document.body.append(script);
     try {
       await Promise.all(panels);
+      if (!initFailed) {
+        // 2. renderer 実行および全パネル登録が完了してから ready を通知する
+        port.postMessage({op:"ready", handshakeToken: expectedToken});
+      }
     } catch (err) {
       port.postMessage({op:"error",message:String(err)});
     }

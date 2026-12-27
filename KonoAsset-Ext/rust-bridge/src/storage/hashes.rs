@@ -207,6 +207,10 @@ fn persist_hashes(db: &Connection, scan: Option<HashScan>) -> Result<Value> {
             ])?;
         }
     }
+    tx.execute(
+        "DELETE FROM asset_hashes WHERE indexed_at != ?",
+        params![scan.indexed_at],
+    )?;
     let unique: i64 = tx.query_row("SELECT COUNT(DISTINCT sha256) FROM asset_hashes", [], |r| {
         r.get(0)
     })?;

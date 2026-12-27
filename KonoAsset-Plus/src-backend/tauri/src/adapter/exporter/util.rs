@@ -105,18 +105,8 @@ where
         .map_err(|e| e.to_string())
 }
 
-pub fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
+pub fn is_symlink_or_reparse_point(path: &Path, metadata: &std::fs::Metadata) -> bool {
+    file::is_disallowed_reparse_point(path, metadata)
 }
 
 /// エントリがシンボリックリンク・リパースポイントでなく、かつ実体パスが `canonical_root` 配下にあることを検証する。
@@ -129,7 +119,7 @@ pub async fn resolve_safe_export_entry(
     let metadata = tokio::fs::symlink_metadata(entry_path)
         .await
         .map_err(|e| format!("Failed to stat export entry ({}): {e}", entry_path.display()))?;
-    if is_symlink_or_reparse_point(&metadata) {
+    if is_symlink_or_reparse_point(entry_path, &metadata) {
         log::warn!(
             "Skipping symlink or reparse point during export: {}",
             entry_path.display()
@@ -145,7 +135,7 @@ pub async fn resolve_safe_export_entry(
                 entry_path.display()
             )
         })?;
-    if !canonical_entry.starts_with(canonical_root) {
+    if !file::path_starts_with_normalized(&canonical_entry, canonical_root) {
         log::warn!(
             "Skipping export entry outside library root ({}): {} -> {}",
             canonical_root.display(),
@@ -169,10 +159,32 @@ pub async fn resolve_safe_export_entry(
 /// リパースポイント／シンボリックリンクを追跡せずに通常ファイルを開き、
 /// 開いたハンドル自身のメタデータで通常ファイルかつ非リパースポイントであることを検証する（TOCTOU 対策）。
 fn open_regular_file_no_follow(file_path: &Path) -> Result<Option<std::fs::File>, String> {
+    let pre_meta = std::fs::symlink_metadata(file_path).map_err(|e| {
+        format!(
+            "Failed to inspect export file ({}): {e}",
+            file_path.display()
+        )
+    })?;
+    if is_symlink_or_reparse_point(file_path, &pre_meta) {
+        log::warn!(
+            "Skipping symlink or reparse point at open time: {}",
+            file_path.display()
+        );
+        return Ok(None);
+    }
+
+    #[cfg(windows)]
+    let is_cloud_file = {
+        use std::os::windows::fs::MetadataExt;
+        (pre_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    };
+    #[cfg(not(windows))]
+    let is_cloud_file = false;
+
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(windows)]
-    {
+    if !is_cloud_file {
         use std::os::windows::fs::OpenOptionsExt;
         opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
@@ -181,7 +193,7 @@ fn open_regular_file_no_follow(file_path: &Path) -> Result<Option<std::fs::File>
         Ok(f) => f,
         Err(e) => {
             if let Ok(meta) = std::fs::symlink_metadata(file_path)
-                && is_symlink_or_reparse_point(&meta)
+                && is_symlink_or_reparse_point(file_path, &meta)
             {
                 log::warn!(
                     "Skipping symlink or reparse point at open time: {}",
@@ -202,9 +214,19 @@ fn open_regular_file_no_follow(file_path: &Path) -> Result<Option<std::fs::File>
             file_path.display()
         )
     })?;
-    if is_symlink_or_reparse_point(&handle_meta) || !handle_meta.is_file() {
+    if !handle_meta.is_file() || is_symlink_or_reparse_point(file_path, &handle_meta) {
         log::warn!(
             "Skipping non-regular file or reparse point at open time: {}",
+            file_path.display()
+        );
+        return Ok(None);
+    }
+    if is_cloud_file
+        && let Ok(post_meta) = std::fs::symlink_metadata(file_path)
+        && is_symlink_or_reparse_point(file_path, &post_meta)
+    {
+        log::warn!(
+            "Skipping replaced symlink or reparse point at open time: {}",
             file_path.display()
         );
         return Ok(None);

@@ -181,9 +181,27 @@
     chk.disabled = Boolean(p.error);
     chk.addEventListener("change", async (e) => {
       const next = e.target.checked;
+      if (next && p.runtime === "native") {
+        if (!window.__kapAllowNativePlugins) {
+          chk.checked = false;
+          showKpToast(kpPluginT("plugin.nativeDisabledToast"), "warn");
+          return;
+        }
+        if (p.trustStatus !== "approved") {
+          chk.checked = false;
+          openNativeApprovalModal(p, async () => {
+            await refreshPluginsTab(false);
+            renderPluginDetailContent(p.id);
+          });
+          return;
+        }
+      }
       try {
         const tr = await requireBridgeIpc("togglePlugin").togglePlugin(p.id, next);
-        if (!tr.ok) throw new Error(`HTTP ${tr.status}`);
+        if (!tr.ok) {
+          const errData = await tr.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${tr.status}`);
+        }
         if (next) {
           await mountSinglePlugin(p);
           showKpToast(kpPluginT("plugin.enabledToast", { name: p.name || p.id }), "ok");

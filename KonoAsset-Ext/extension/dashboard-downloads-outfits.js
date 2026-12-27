@@ -384,12 +384,10 @@ async function loadOutfits() {
         try {
           const outfitPayload = { projectPath: projPath, projectName: projName };
           const hostCall = invokeParentUnityAction("send_outfit", outfitPayload, btn.dataset.id);
-          const r = hostCall
-            ? await hostCall
-            : await api(`/api/outfits/${encodeURIComponent(btn.dataset.id)}/send-unity`, {
-                method: "POST",
-                body: JSON.stringify(outfitPayload),
-              });
+          if (!hostCall) {
+            throw new Error("衣装の Unity 送信は KonoAsset+Plus アプリ内の管理画面から実行してください");
+          }
+          const r = await hostCall;
           const msg = _t("dash.outfits.unityDone", { count: r.copiedFilesCount, dest: r.destWindowsDir || r.destDir });
           out.textContent = msg;
           showToast(msg, "ok");

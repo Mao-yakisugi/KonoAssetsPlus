@@ -24,6 +24,7 @@ pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
         asset::create::request_other_asset_import,
         asset::delete::request_asset_deletion,
         asset::update::update_asset,
+        asset::bulk_update::bulk_update_assets_confirmed,
         asset::filter::get_filtered_asset_ids,
         asset::reload::check_external_metadata_changes,
         asset::reload::reload_metadata_from_disk,
@@ -122,6 +123,8 @@ pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
         bridge::save_unity_projects,
         bridge::send_to_unity,
         bridge::send_outfit_to_unity,
+        bridge::update_bridge_config,
+        bridge::reveal_bridge_api_token,
         // システムトレイ・最小起動関係
         tray::get_tray_settings,
         tray::set_tray_settings,

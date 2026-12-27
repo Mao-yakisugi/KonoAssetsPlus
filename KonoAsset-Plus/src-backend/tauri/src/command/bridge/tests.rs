@@ -5,7 +5,8 @@ use super::*;
 fn validates_paths_methods_and_headers() {
     assert!(validate_bridge_request_path("/api/assets?limit=10").is_ok());
     assert!(validate_bridge_request_path("/locales/ja.json").is_ok());
-    assert!(validate_bridge_request_path("/health").is_ok());
+    assert!(validate_bridge_request_path("/api/health").is_ok());
+    assert!(validate_bridge_request_path("/health").is_err());
     assert!(validate_bridge_request("/api/config", "GET").is_ok());
     assert!(validate_bridge_request("/api/config", "POST").is_ok());
     for bad in [

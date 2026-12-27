@@ -154,6 +154,17 @@
     </label>
   </div>
   <div style="margin-top:8px;padding:8px 10px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;font-size:12px;">
+    <div style="font-weight:600;margin-bottom:6px;">ブリッジ認証（初回ペアリング）</div>
+    <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">
+      <input type="text" id="kap-ext-id-display" readonly placeholder="拡張 ID" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:ui-monospace,Consolas,monospace;font-size:11px;" />
+      <button type="button" id="kap-ext-id-copy" class="secondary" style="width:auto;margin-top:0;padding:4px 8px;font-size:11px;">IDコピー</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;">
+      <input type="password" id="kap-bridge-token" placeholder="KonoAsset+Plus の接続トークン" autocomplete="off" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:ui-monospace,Consolas,monospace;font-size:11px;" />
+      <button type="button" id="kap-bridge-token-save" class="secondary" style="width:auto;margin-top:0;padding:4px 10px;font-size:11px;">保存</button>
+    </div>
+  </div>
+  <div style="margin-top:8px;padding:8px 10px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;font-size:12px;">
     <div style="font-weight:600;margin-bottom:6px;" data-i18n="popup.bridgePortTitle">ローカルブリッジ ポート</div>
     <div style="display:flex;align-items:center;gap:6px;">
       <input type="number" id="kap-bridge-port" min="1024" max="65535" step="1" value="18321" style="width:92px;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:ui-monospace,Consolas,monospace;font-size:12px;" />

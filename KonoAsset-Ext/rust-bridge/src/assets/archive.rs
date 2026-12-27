@@ -22,14 +22,78 @@ pub(crate) fn local(value: &str) -> PathBuf {
     PathBuf::from(if s.is_empty() { "." } else { s })
 }
 
+#[cfg(windows)]
+fn windows_known_downloads_dir() -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    // FOLDERID_Downloads: {374DE290-123F-4565-9164-39C4925E467B}
+    const FOLDERID_DOWNLOADS: Guid = Guid {
+        data1: 0x374D_E290,
+        data2: 0x123F,
+        data3: 0x4565,
+        data4: [0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B],
+    };
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(
+            rfid: *const Guid,
+            dw_flags: u32,
+            h_token: *mut std::ffi::c_void,
+            ppsz_path: *mut *mut u16,
+        ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(pv: *mut std::ffi::c_void);
+    }
+
+    let mut ptr: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_DOWNLOADS, 0, std::ptr::null_mut(), &mut ptr) };
+    if hr != 0 || ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        let os = OsString::from_wide(slice);
+        CoTaskMemFree(ptr.cast());
+        if os.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(os))
+        }
+    }
+}
+
 pub(crate) fn allowed_dirs(ctx: &Context) -> Vec<PathBuf> {
     let plugin = config::plugin(&ctx.config);
     let mut dirs = vec![plugin];
     if config::is_test_port(&ctx.config) {
         dirs.push(ctx.library_root.clone());
     } else {
+        #[cfg(windows)]
+        if let Some(known_dl) = windows_known_downloads_dir() {
+            dirs.push(known_dl);
+        }
         if let Some(home) = std::env::home_dir() {
-            dirs.push(home.join("Downloads"))
+            let fallback = home.join("Downloads");
+            if !dirs.iter().any(|d| d == &fallback) {
+                dirs.push(fallback);
+            }
         }
         dirs.extend(
             values(&ctx.config["watch_dirs"])

@@ -1,4 +1,5 @@
 //! Tauri / specta の公開コマンドを維持し、検証と通信を分離する。
+mod config;
 mod http;
 mod iframe;
 mod mcp;
@@ -17,6 +18,7 @@ pub struct LocalBridgeFetchResponse {
     pub content_type: Option<String>,
     pub body_base64: String,
 }
+pub use config::*;
 pub use iframe::*;
 pub use mcp::*;
 pub use media::*;
@@ -47,24 +49,40 @@ async fn confirmed_bridge_post(
     action: &'static str,
     #[cfg(all(windows, not(feature = "e2e")))] confirm: impl FnOnce() -> bool + Send + 'static,
 ) -> Result<LocalBridgeFetchResponse, String> {
+    confirmed_bridge_post_with_headers(
+        app,
+        path,
+        vec![],
+        body,
+        action,
+        #[cfg(all(windows, not(feature = "e2e")))]
+        confirm,
+    )
+    .await
+}
+
+/// ライブラリ境界ヘッダ (`X-KonoAsset-Library-Id`) 等を伴う特権 POST をネイティブ確認後に送信する。
+async fn confirmed_bridge_post_with_headers(
+    app: tauri::AppHandle,
+    path: String,
+    extra_headers: Vec<(String, String)>,
+    body: String,
+    action: &'static str,
+    #[cfg(all(windows, not(feature = "e2e")))] confirm: impl FnOnce() -> bool + Send + 'static,
+) -> Result<LocalBridgeFetchResponse, String> {
     #[cfg(all(windows, not(feature = "e2e")))]
     {
         let confirmed = tokio::task::spawn_blocking(confirm)
             .await
             .map_err(|e| format!("Failed to run native confirmation: {e}"))?;
         ensure_native_confirmation(confirmed, action)?;
-        http::execute_verified_bridge_fetch(
-            app,
-            path,
-            "POST",
-            vec![("content-type".to_string(), "application/json".to_string())],
-            Some(body),
-        )
-        .await
+        let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+        headers.extend(extra_headers);
+        http::execute_verified_bridge_fetch(app, path, "POST", headers, Some(body)).await
     }
     #[cfg(not(all(windows, not(feature = "e2e"))))]
     {
-        let _ = (app, path, body);
+        let _ = (app, path, extra_headers, body);
         Err(format!("{action} requires native confirmation"))
     }
 }

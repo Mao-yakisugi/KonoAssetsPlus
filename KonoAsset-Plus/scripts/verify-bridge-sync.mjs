@@ -100,6 +100,14 @@ export function checkBridgeFreshness() {
     const mtime = fs.statSync(embeddedGuide).mtimeMs
     if (mtime > latestSourceMtime) latestSourceMtime = mtime
   }
+  // リリース版 KonoAsset-Bridge.exe は KonoAsset-Ext/extension/ 配下を include_bytes! で内蔵するため更新監視に含める
+  const embeddedExtensionDir = path.join(repoRoot, 'KonoAsset-Ext', 'extension')
+  if (fs.statSync(embeddedExtensionDir, { throwIfNoEntry: false })?.isDirectory()) {
+    latestSourceMtime = Math.max(
+      latestSourceMtime,
+      getLatestSourceMtimeMs(embeddedExtensionDir),
+    )
+  }
 
   const builtMtime = fs.statSync(builtExe).mtimeMs
   const bundledMtime = fs.statSync(bundledExe).mtimeMs

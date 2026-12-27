@@ -7,7 +7,20 @@
   const t = (k, v) => (i18n ? i18n.t(k, v) : k);
 
   let displayedLibraryId;
+  async function ensureLibraryId() {
+    if (displayedLibraryId) return;
+    try {
+      const reply = await chrome.runtime.sendMessage({ type: "kap-request", path: "/api/config" });
+      if (reply?.status && reply.status >= 200 && reply.status < 300) {
+        const cfg = JSON.parse(reply.text || "{}");
+        if (cfg.libraryId) displayedLibraryId = cfg.libraryId;
+      }
+    } catch {}
+  }
   async function bridgeFetch(path, options = {}) {
+    if (options.body && !displayedLibraryId) {
+      await ensureLibraryId();
+    }
     const reply = await chrome.runtime.sendMessage({type: "kap-request", path, body: options.body, libraryId: displayedLibraryId});
     if (!reply?.status) throw new Error("Bridge unavailable");
     return new Response(reply.text, {status: reply.status});

@@ -284,8 +284,11 @@
 
         const bCopy = el("button", "ost-btn", t.copy); bCopy.type = "button";
         bCopy.addEventListener("click", async () => {
-          try { await navigator.clipboard.writeText(outArea.value); api.toast(t.copied, "ok"); }
-          catch { api.toast("Copy failed", "error"); }
+          try {
+            if (api.ui?.copyText) await api.ui.copyText(outArea.value);
+            else await navigator.clipboard.writeText(outArea.value);
+            api.toast(t.copied, "ok");
+          } catch { api.toast("Copy failed", "error"); }
         });
         const act = el("div", "ost-actions"); act.append(bDetect, bCopy);
         wrap.appendChild(act);

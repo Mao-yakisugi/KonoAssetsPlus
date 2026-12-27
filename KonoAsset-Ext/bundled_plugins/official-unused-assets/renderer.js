@@ -262,7 +262,11 @@
         const bMd = el("button", "oua-btn", t.copyMd); bMd.type = "button";
         bMd.addEventListener("click", async () => {
           const md = ["# " + t.title, "", ...rows.map((r) => "- **[" + r.score + "]** " + r.name + " — " + r.reasons.join(", "))].join("\n");
-          try { await navigator.clipboard.writeText(md); api.toast(t.copied, "ok"); } catch { api.toast("Copy failed", "error"); }
+          try {
+            if (api.ui?.copyText) await api.ui.copyText(md);
+            else await navigator.clipboard.writeText(md);
+            api.toast(t.copied, "ok");
+          } catch { api.toast("Copy failed", "error"); }
         });
         const bClr = el("button", "oua-btn", t.clearIgnore + " (" + ignored.length + ")"); bClr.type = "button";
         bClr.addEventListener("click", async () => { ignored = []; await saveIgnore(t); draw(); });

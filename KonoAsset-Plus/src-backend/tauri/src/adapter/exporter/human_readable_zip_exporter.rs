@@ -54,6 +54,7 @@ where
     let mut processed_assets: usize = 0;
 
     new_zip_dir(&mut writer, "Avatars/").await?;
+    let mut used_avatar_names = HashSet::new();
 
     for avatar in avatars {
         let name = avatar.asset.description.name;
@@ -66,7 +67,8 @@ where
             }
         }
 
-        let item_path = format!("Avatars/{}/", sanitize_filename::sanitize(&name));
+        let unique_dir = unique_sanitized_dir_name(&name, &mut used_avatar_names);
+        let item_path = format!("Avatars/{unique_dir}/");
 
         new_zip_dir(&mut writer, &item_path).await?;
 
@@ -208,6 +210,7 @@ where
     let item_path = format!("{}{}/", zip_prefix, category);
 
     new_zip_dir(writer, &item_path).await?;
+    let mut used_names = HashSet::new();
 
     for item in assets {
         let name = item.asset.get_description().name.clone();
@@ -215,7 +218,8 @@ where
 
         callback(name.clone());
 
-        let item_path = format!("{}{}/", item_path, sanitize_filename::sanitize(&name));
+        let unique_dir = unique_sanitized_dir_name(&name, &mut used_names);
+        let item_path = format!("{item_path}{unique_dir}/");
 
         new_zip_dir(writer, &item_path).await?;
 
@@ -238,16 +242,44 @@ where
     Ok(())
 }
 
+fn unique_sanitized_dir_name(raw_name: &str, used: &mut HashSet<String>) -> String {
+    let base = sanitize_filename::sanitize(raw_name);
+    let base = if base.is_empty() {
+        "Unnamed".to_string()
+    } else {
+        base
+    };
+    if used.insert(base.to_lowercase()) {
+        return base;
+    }
+    let mut i = 1usize;
+    loop {
+        let candidate = format!("{base} ({i})");
+        if used.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+        i += 1;
+    }
+}
+
 async fn write_asset_data_root(
     writer: &mut async_zip::tokio::write::ZipFileWriter<&mut File>,
     zip_relative_path: String,
     asset_root: &Path,
     canonical_library_root: &Path,
 ) -> Result<(), String> {
-    let root_meta = tokio::fs::symlink_metadata(asset_root)
-        .await
-        .map_err(|e| e.to_string())?;
-    if is_symlink_or_reparse_point(&root_meta) {
+    let root_meta = match tokio::fs::symlink_metadata(asset_root).await {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            log::warn!(
+                "Skipping missing asset data directory during export: {}",
+                asset_root.display()
+            );
+            return Ok(());
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if is_symlink_or_reparse_point(asset_root, &root_meta) {
         log::warn!(
             "Skipping symlink or reparse point asset directory during export: {}",
             asset_root.display()

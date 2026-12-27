@@ -680,20 +680,29 @@
         fetchBtn.disabled = true;
         fetchBtn.textContent = "BOOTHから取得中...";
         try {
-          const res = await api.assets.fetchBoothTags(targetIds);
+          const CHUNK_SIZE = 5;
+          let fetchedTotal = 0;
+          let errorTotal = 0;
           const now = new Date().toLocaleString();
-          for (const item of res.items || []) {
-            ctx.boothCache[String(item.boothItemId)] = {
-              title: item.title || "",
-              creator: item.creator || "",
-              tags: Array.isArray(item.tags) ? item.tags : [],
-              shopItemUrl: item.shopItemUrl || "",
-              fetchedAt: now,
-            };
+          for (let offset = 0; offset < targetIds.length; offset += CHUNK_SIZE) {
+            const chunk = targetIds.slice(offset, offset + CHUNK_SIZE);
+            fetchBtn.textContent = `BOOTHから取得中... (${Math.min(offset + chunk.length, targetIds.length)}/${targetIds.length})`;
+            const res = await api.assets.fetchBoothTags(chunk);
+            for (const item of res.items || []) {
+              ctx.boothCache[String(item.boothItemId)] = {
+                title: item.title || "",
+                creator: item.creator || "",
+                tags: Array.isArray(item.tags) ? item.tags : [],
+                shopItemUrl: item.shopItemUrl || "",
+                fetchedAt: now,
+              };
+            }
+            fetchedTotal += Number(res.fetchedCount || 0);
+            errorTotal += Number(res.errorCount || 0);
           }
           await ctx.saveBoothCache();
-          const errMsg = res.errorCount ? `（失敗 ${res.errorCount} 件）` : "";
-          api.toast(`BOOTHタグを ${res.fetchedCount || 0} 件取得しました${errMsg}`, "ok");
+          const errMsg = errorTotal ? `（失敗 ${errorTotal} 件）` : "";
+          api.toast(`BOOTHタグを ${fetchedTotal} 件取得しました${errMsg}`, "ok");
           ctx.renderAll();
         } catch (err) {
           api.toast(`BOOTHタグ取得に失敗: ${err}`, "error");
@@ -842,11 +851,22 @@
         applyBtn.textContent = "反映中...";
         let updatedTotal = 0;
         try {
+          // 同一の追加/削除タグセットを持つアセットをまとめてバッチ更新する
+          const groups = new Map();
           for (const step of ctx.latestPreview) {
+            const addTags = Array.isArray(step.addTags) ? step.addTags : [];
+            const removeTags = Array.isArray(step.removeTags) ? step.removeTags : [];
+            const key = JSON.stringify([addTags, removeTags]);
+            if (!groups.has(key)) {
+              groups.set(key, { assetIds: [], addTags, removeTags });
+            }
+            groups.get(key).assetIds.push(step.assetId);
+          }
+          for (const group of groups.values()) {
             const res = await api.assets.bulkUpdate({
-              assetIds: [step.assetId],
-              addTags: step.addTags,
-              removeTags: step.removeTags,
+              assetIds: group.assetIds,
+              addTags: group.addTags,
+              removeTags: group.removeTags,
               dryRun: false,
               allowIfRunning: ctx.allowIfRunning,
             });

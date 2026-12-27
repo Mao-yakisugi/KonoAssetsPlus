@@ -243,7 +243,11 @@
             "## " + t.removed + " (" + lastDiff.removed.length + ")",
             ...lastDiff.removed,
           ].join("\n");
-          try { await navigator.clipboard.writeText(md); api.toast(t.copied, "ok"); } catch { api.toast("Copy failed", "error"); }
+          try {
+            if (api.ui?.copyText) await api.ui.copyText(md);
+            else await navigator.clipboard.writeText(md);
+            api.toast(t.copied, "ok");
+          } catch { api.toast("Copy failed", "error"); }
         });
         topAct.append(bSave, bMd);
         wrap.appendChild(topAct);

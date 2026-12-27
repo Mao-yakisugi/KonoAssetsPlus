@@ -11,8 +11,7 @@ use super::{is_test_port, plugin, root};
 use crate::resolve;
 
 #[cfg(windows)]
-#[path = "../../../../shared/bridge_security/safe_path.rs"]
-mod safe_path;
+use crate::safe_path;
 
 #[path = "../../../../shared/bridge_security/origin.rs"]
 mod origin;

@@ -192,8 +192,10 @@
             } else if (action === "send_outfit") {
               const outfitId = typeof event.data.outfitId === "string" ? event.data.outfitId : "";
               res = await requireBridgeIpc("sendOutfitToUnity").sendOutfitToUnity(outfitId, payload);
+            } else if (action === "save_config") {
+              res = await requireBridgeIpc("updateBridgeConfig").updateBridgeConfig(payload);
             } else {
-              throw new Error(`Unsupported Unity action: ${action}`);
+              throw new Error(`Unsupported host action: ${action}`);
             }
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {

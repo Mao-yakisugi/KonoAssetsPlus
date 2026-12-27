@@ -30,18 +30,13 @@ fn copy_tree(source: &Path, target: &Path, locale: &str) -> Result<(), String> {
             continue;
         }
         let dest = target.join(entry.file_name());
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(format!(
-                    "{}: {}",
-                    symlink_abort_message(locale),
-                    path.display()
-                ));
-            }
+        let pre_meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if file::is_disallowed_reparse_point(&path, &pre_meta) {
+            return Err(format!(
+                "{}: {}",
+                symlink_abort_message(locale),
+                path.display()
+            ));
         }
         if kind.is_dir() {
             copy_tree(&path, &dest, locale)?;
@@ -51,20 +46,38 @@ fn copy_tree(source: &Path, target: &Path, locale: &str) -> Result<(), String> {
                 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
                 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
                 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-                let file = fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(&path)
-                    .map_err(|e| e.to_string())?;
-                let meta = file.metadata().map_err(|e| e.to_string())?;
-                if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return Err(format!(
-                        "{}: {}",
-                        symlink_abort_message(locale),
-                        path.display()
-                    ));
+                let is_cloud_file = (pre_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                if is_cloud_file {
+                    // OneDrive Cloud Files (Files On-Demand) はハイドレーション読込のため通常オープンし、
+                    // オープン後も非禁止リパースポイントかつ通常ファイルであることを再検証する。
+                    let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+                    let post_meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+                    let handle_meta = file.metadata().map_err(|e| e.to_string())?;
+                    if !handle_meta.is_file() || file::is_disallowed_reparse_point(&path, &post_meta)
+                    {
+                        return Err(format!(
+                            "{}: {}",
+                            symlink_abort_message(locale),
+                            path.display()
+                        ));
+                    }
+                    file
+                } else {
+                    let file = fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                        .open(&path)
+                        .map_err(|e| e.to_string())?;
+                    let meta = file.metadata().map_err(|e| e.to_string())?;
+                    if !meta.is_file() || file::is_disallowed_reparse_point(&path, &meta) {
+                        return Err(format!(
+                            "{}: {}",
+                            symlink_abort_message(locale),
+                            path.display()
+                        ));
+                    }
+                    file
                 }
-                file
             };
             #[cfg(not(windows))]
             let mut input = fs::File::open(&path).map_err(|e| e.to_string())?;
@@ -250,7 +263,9 @@ fn original(local: &Path, default: &Path) -> Result<PathBuf, String> {
 
 fn same_library(path: &Path, original: &Path) -> bool {
     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    canonical(path).starts_with(canonical(original))
+    let lhs = canonical(path);
+    let rhs = canonical(original);
+    file::path_starts_with_normalized(&lhs, &rhs)
 }
 
 fn stamp(path: &Path) -> Option<String> {

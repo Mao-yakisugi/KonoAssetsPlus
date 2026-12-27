@@ -109,6 +109,7 @@
             });
             const idata = await ir.json();
             if (!ir.ok || !idata.ok) throw new Error(idata.error || `HTTP ${ir.status}`);
+            unloadPlugin(item.id);
             showKpToast(extensionText("bundledInstallDone", { name: localName }), "ok");
             await refreshPluginsTab(false);
           } catch (err) {
@@ -237,6 +238,7 @@
           d = await res.json();
         }
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        if (d.id) unloadPlugin(d.id);
         const isLowTrust = d.provenance?.level === "low_trust";
         showKpToast(
           kpPluginT(isLowTrust ? "plugin.installDoneLowTrust" : "plugin.installDone", { name: d.name || d.id }),
@@ -268,6 +270,7 @@
           d = await res.json();
         }
         if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        if (d.id) unloadPlugin(d.id);
         const isLowTrust = d.provenance?.level === "low_trust";
         showKpToast(
           kpPluginT(isLowTrust ? "plugin.installDoneLowTrust" : "plugin.installDone", { name: d.name || d.id }),
@@ -291,6 +294,7 @@
           const r = await requireBridgeIpc("installPluginPackage").installPluginPackage("bundled", { overwrite: true });
           const d = await r.json();
           if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+          for (const id of Array.from(frames.keys())) unloadPlugin(id);
           showKpToast(`公式プラグインまとめセットを導入/更新しました（${d.installedCount || 0} 件）`, "ok");
           await refreshPluginsTab(false);
         } catch (err) {

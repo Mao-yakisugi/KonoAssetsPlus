@@ -299,6 +299,36 @@ pub fn confirm_unity_outfit_send(outfit_id: &str, project_path: &str) -> bool {
     confirm_native_action("KonoAsset-Plus — Unity 衣装送信の確認", &body)
 }
 
+/// Tauri ネイティブ確認ダイアログを表示し、承認時のみブリッジ特権設定（監視フォルダ・共有設定・拡張 ID 等）の保存を許可する。
+pub fn confirm_bridge_config_save(summary: &str) -> bool {
+    let safe_summary = summary
+        .lines()
+        .take(12)
+        .map(|line| sanitize_dialog_text(line, 256))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = format!(
+        "ローカルブリッジの設定を変更しますか？\n\n{safe_summary}\n\nユーザー自身が操作した場合のみ「はい」を選択してください。"
+    );
+    confirm_native_action("KonoAsset-Plus — ブリッジ設定変更の確認", &body)
+}
+
+/// Chrome 拡張とのペアリング用に API トークンを表示・コピーする前のネイティブ確認。
+pub fn confirm_reveal_bridge_api_token() -> bool {
+    let body = "ブラウザ拡張機能と接続するためのローカルブリッジ API トークンを表示・コピーしますか？\n\nこのトークンは拡張機能のポップアップ設定欄にのみ貼り付け、第三者へ共有しないでください。\n\nユーザー自身が操作した場合のみ「はい」を選択してください。";
+    confirm_native_action("KonoAsset-Plus — ブラウザ拡張トークン表示の確認", body)
+}
+
+/// 公式プラグイン等の確認付きアセット一括タグ更新（本体稼働中）のネイティブ確認。
+pub fn confirm_plugin_bulk_update(asset_count: usize, summary: &str) -> bool {
+    let safe_summary = sanitize_dialog_text(summary, 512);
+    let body = format!(
+        "KonoAsset+Plus 稼働中にアセット情報の一括更新を実行しますか？\n\n対象アセット数: {asset_count} 件\n内容: {safe_summary}\n\n更新前にバックアップが自動作成され、完了後にアプリ表示へ反映されます。\nユーザー自身が操作した場合のみ「はい」を選択してください。"
+    );
+    confirm_native_action("KonoAsset-Plus — アセット一括更新の確認", &body)
+}
+
 #[test]
 fn dialog_text_removes_controls_and_limits_length() {
     assert_eq!(

@@ -56,15 +56,12 @@ pub async fn delete_asset(
 
 fn ensure_removable(path: &Path, files: &mut Vec<(PathBuf, u64)>) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.is_symlink() {
+    if file::is_disallowed_reparse_point(path, &meta) {
         return Err(format!("リンクを含むため中止しました {}", path.display()));
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err("リンクを含むため中止しました".into());
-        }
+        use std::os::windows::fs::OpenOptionsExt;
         if meta.is_file() {
             // DELETE access tests sharing violations without marking the file for deletion.
             std::fs::OpenOptions::new()

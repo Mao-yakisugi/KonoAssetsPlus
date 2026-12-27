@@ -289,10 +289,17 @@ document.getElementById("btn-scan").addEventListener("click", async () => {
   const msg = document.getElementById("msg");
   msg.textContent = t("popup.scanning");
   try {
-    await bridgeFetch(`${API_BASE}/api/hashes/scan`, { method: "POST" });
+    const hashRes = await bridgeFetch(`${API_BASE}/api/hashes/scan`, { method: "POST" });
+    if (!hashRes.ok) {
+      const hashErr = await hashRes.json().catch(() => ({}));
+      throw new Error(hashErr.error || `Hash scan failed (${hashRes.status})`);
+    }
     const res = await bridgeFetch(`${API_BASE}/api/watcher/scan`, { method: "POST" });
-    const data = await res.json();
-    msg.textContent = t("popup.scanDone", { pending: data.pendingCount, duplicate: data.duplicateCount });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Watcher scan failed (${res.status})`);
+    }
+    msg.textContent = t("popup.scanDone", { pending: data.pendingCount ?? 0, duplicate: data.duplicateCount ?? 0 });
     refreshHealth();
   } catch (e) {
     msg.textContent = t("popup.commError", { error: e.message });
@@ -355,6 +362,41 @@ if (i18n) {
     if (cb) renderDlModeLabel(cb.checked ? "move" : "copy");
   });
 }
+
+(() => {
+  const extIdInput = document.getElementById("kap-ext-id-display");
+  const extIdCopyBtn = document.getElementById("kap-ext-id-copy");
+  const tokenInput = document.getElementById("kap-bridge-token");
+  const tokenSaveBtn = document.getElementById("kap-bridge-token-save");
+  const msg = document.getElementById("msg");
+  if (extIdInput && typeof chrome !== "undefined" && chrome?.runtime?.id) {
+    extIdInput.value = chrome.runtime.id;
+  }
+  extIdCopyBtn?.addEventListener("click", async () => {
+    const id = extIdInput?.value?.trim();
+    if (!id) return;
+    try {
+      await navigator.clipboard.writeText(id);
+      if (msg) msg.textContent = "拡張機能 ID をコピーしました（KonoAsset+Plus の設定へ登録してください）";
+    } catch {
+      if (msg) msg.textContent = "拡張機能 ID のコピーに失敗しました";
+    }
+  });
+  if (tokenInput) {
+    getApiToken().then((saved) => {
+      if (saved) tokenInput.value = saved;
+    });
+  }
+  tokenSaveBtn?.addEventListener("click", async () => {
+    const token = String(tokenInput?.value || "").trim();
+    if (chrome?.storage?.local) {
+      await new Promise((resolve) => chrome.storage.local.set({ api_token: token }, resolve));
+    }
+    displayedLibraryId = undefined;
+    if (msg) msg.textContent = token ? "接続トークンを保存しました。接続を確認しています..." : "接続トークンを消去しました";
+    await refreshHealth();
+  });
+})();
 
 (() => {
   const input = document.getElementById("kap-bridge-port");

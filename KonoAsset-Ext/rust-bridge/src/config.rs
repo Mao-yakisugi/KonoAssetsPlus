@@ -314,6 +314,31 @@ pub fn patch(cfg: &Value, patch: &Value) -> Result<(Value, bool)> {
             "watch_dirs" | "watch_extensions" => value
                 .as_array()
                 .is_some_and(|items| items.iter().all(Value::is_string)),
+            "allowed_extension_ids" => {
+                let Some(items) = value.as_array() else {
+                    anyhow::bail!("設定項目 allowed_extension_ids の形式が不正です");
+                };
+                ensure!(
+                    items.len() <= 16,
+                    "allowed_extension_ids は最大 16 件までです"
+                );
+                let mut normalized = Vec::new();
+                for item in items {
+                    let raw = item
+                        .as_str()
+                        .map(str::trim)
+                        .context("allowed_extension_ids は文字列配列である必要があります")?;
+                    ensure!(
+                        validation::is_valid_extension_id_entry(raw),
+                        "拡張機能 ID の形式が不正です: {raw}"
+                    );
+                    if !normalized.iter().any(|existing: &String| existing == raw) {
+                        normalized.push(raw.to_owned());
+                    }
+                }
+                next[key] = json!(normalized);
+                continue;
+            }
             "unity_projects" => value
                 .as_array()
                 .is_some_and(|items| items.iter().all(|item| item["path"].is_string())),

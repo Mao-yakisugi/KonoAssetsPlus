@@ -19,7 +19,8 @@ pub(crate) struct BoothJsonSchema {
     pub shop: BoothShop,
     pub images: Vec<BoothPximg>,
     pub category: BoothCategory,
-    pub published_at: String,
+    #[serde(default)]
+    pub published_at: Option<String>,
 }
 
 #[derive(Deserialize)]
