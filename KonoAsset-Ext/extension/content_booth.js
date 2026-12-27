@@ -468,18 +468,21 @@
       border: 1px solid ${pal.border}; box-shadow: ${pal.shadow};
       width: 325px;
     `;
-    panel.innerHTML = `
-      <div style="font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;">
-        <span id="ka-lib-title"></span>
-        <button id="ka-close" style="background:none;border:none;color:${pal.muted};cursor:pointer;font-size:14px;">×</button>
-      </div>
-      <div id="ka-lib-desc" style="color:${pal.muted};margin-bottom:8px;"></div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button id="ka-send-list" style="flex:1;padding:7px 8px;border:none;border-radius:6px;background:${pal.accent};color:#fff;font-weight:600;cursor:pointer;"></button>
-        <button id="ka-send-reg" style="flex:1;padding:7px 8px;border:none;border-radius:6px;background:${pal.primary};color:#fff;font-weight:600;cursor:pointer;"></button>
-      </div>
-      <div id="ka-panel-msg" style="margin-top:6px;color:${pal.muted};"></div>
-    `;
+    const addPanelNode = (parent, tag, id, styles) => {
+      const node = document.createElement(tag);
+      if (id) node.id = id;
+      if (styles) node.style.cssText = styles;
+      parent.appendChild(node);
+      return node;
+    };
+    const headerRow = addPanelNode(panel, "div", "", "font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;");
+    addPanelNode(headerRow, "span", "ka-lib-title", "");
+    addPanelNode(headerRow, "button", "ka-close", `background:none;border:none;color:${pal.muted};cursor:pointer;font-size:14px;`).textContent = "×";
+    addPanelNode(panel, "div", "ka-lib-desc", `color:${pal.muted};margin-bottom:8px;`);
+    const actionsRow = addPanelNode(panel, "div", "", "display:flex;gap:6px;flex-wrap:wrap;");
+    addPanelNode(actionsRow, "button", "ka-send-list", `flex:1;padding:7px 8px;border:none;border-radius:6px;background:${pal.accent};color:#fff;font-weight:600;cursor:pointer;`);
+    addPanelNode(actionsRow, "button", "ka-send-reg", `flex:1;padding:7px 8px;border:none;border-radius:6px;background:${pal.primary};color:#fff;font-weight:600;cursor:pointer;`);
+    addPanelNode(panel, "div", "ka-panel-msg", `margin-top:6px;color:${pal.muted};`);
     const kindLabel = isGiftPage ? t("content.booth.kindGifts") : t("content.booth.kindPurchased");
     panel.querySelector("#ka-lib-title").textContent = t("content.booth.libTitle", { kind: kindLabel });
     panel.querySelector("#ka-lib-desc").textContent = t("content.booth.detected", { count: items.length });

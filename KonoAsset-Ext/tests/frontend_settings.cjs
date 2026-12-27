@@ -635,13 +635,17 @@ test("FIND-06: background.js は対象ドメインとそのサブドメインの
   assert.match(bgSource, /fetchBridgeWithResync\(msg\.path, \{\s*method: read \? "GET" : "POST",\s*redirect: "error",/);
 });
 
-test("popup.js の renderStatusCard は翻訳文字列とカウント値を HTML エスケープする", () => {
+test("popup.js の renderStatusCard は翻訳文字列をテキストとして扱い、件数を数値化する", () => {
   const popupSource = fs.readFileSync(path.join(__dirname, "../extension/popup.js"), "utf8");
-  const fnMatch = popupSource.match(/function escPopupHtml\(s\)[\s\S]*?function renderStatusCard\(data\)[\s\S]*?\n\}/);
+  const fnMatch = popupSource.match(/function renderStatusCard\(data\)[\s\S]*?\n\}/);
   assert.ok(fnMatch, "renderStatusCard が見つかりません");
-  const card = { innerHTML: "" };
+  const card = { replaceChildren(...nodes) { this.children = nodes; } };
+  const createElement = tag => {
+    assert.ok(["span", "div"].includes(tag));
+    return { tag, append(...nodes) { this.children = nodes; } };
+  };
   const ctx = {
-    document: { getElementById: id => (id === "status-card" ? card : null) },
+    document: { createElement, getElementById: id => (id === "status-card" ? card : null) },
     t: (key, vars) => (vars ? `<img src=x onerror=alert(1)>${JSON.stringify(vars)}` : `<b>${key}</b>`),
   };
   vm.runInNewContext(`${fnMatch[0]}; this.renderStatusCard = renderStatusCard;`, ctx);
@@ -649,9 +653,17 @@ test("popup.js の renderStatusCard は翻訳文字列とカウント値を HTML
     konoassetRunning: false,
     counts: { assets: "<script>alert(1)</script>", unclassified: 2, boothCrawlTotal: 3, licensedAssets: 4 },
   });
-  assert.equal(card.innerHTML.includes("<script>"), false);
-  assert.equal(card.innerHTML.includes("<img "), false);
-  assert.equal(card.innerHTML.includes("&lt;img src=x onerror=alert(1)&gt;"), true);
+  assert.equal(card.children.length, 5);
+  assert.equal(card.children[2].children[1].textContent, '<img src=x onerror=alert(1)>{"total":0,"unclassified":2}');
+  ctx.renderStatusCard(null);
+  assert.equal(card.children[0].textContent, "<b>popup.disconnected</b>");
+});
+
+test("拡張機能の表示には HTML 文字列の挿入を使用しない", () => {
+  for (const name of ["popup", "dashboard-health", "dashboard-storage", "content_booth", "content_vtyle"]) {
+    const text = fs.readFileSync(path.join(__dirname, "../extension", name + ".js"), "utf8");
+    assert.doesNotMatch(text, /\b(?:innerHTML|insertAdjacentHTML)\b/, name);
+  }
 });
 
 test("H-01: リポジトリ内の実コードに本家ディープリンク konoasset:// が混入していないこと", () => {

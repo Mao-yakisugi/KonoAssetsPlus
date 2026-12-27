@@ -63,33 +63,33 @@ async function bridgeFetch(url, options = {}) {
   return res;
 }
 
-function escPopupHtml(s) {
-  return String(s ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 function renderStatusCard(data) {
   const card = document.getElementById("status-card");
   if (!card) return;
+  const element = (tag, text, className = "") => {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = text;
+    return node;
+  };
   if (!data) {
-    card.innerHTML = `<div class="status-ng">${escPopupHtml(t("popup.disconnected"))}</div><div>${escPopupHtml(t("popup.startHint"))}</div>`;
+    card.replaceChildren(element("div", t("popup.disconnected"), "status-ng"), element("div", t("popup.startHint")));
     return;
   }
-  const runBadge = data.konoassetRunning !== false
-    ? `<span class="status-ng">${escPopupHtml(t("popup.runningLocked"))}</span>`
-    : `<span class="status-ok">${escPopupHtml(t("popup.stoppedWritable"))}</span>`;
+  const row = (label, value, className) => {
+    const group = element("div", "", "row");
+    group.append(element("span", t(label)), element("span", value, className));
+    return group;
+  };
+  const running = data.konoassetRunning !== false;
   const counts = data.counts || {};
-  card.innerHTML = `
-    <div class="row"><span>${escPopupHtml(t("popup.bridge"))}</span><span class="status-ok">${escPopupHtml(t("popup.connected"))}</span></div>
-    <div class="row"><span>${escPopupHtml(t("popup.konoasset"))}</span>${runBadge}</div>
-    <div class="row"><span>${escPopupHtml(t("popup.assets"))}</span><span>${escPopupHtml(t("popup.assetsCount", { total: Number(counts.assets) || 0, unclassified: Number(counts.unclassified) || 0 }))}</span></div>
-    <div class="row"><span>${escPopupHtml(t("popup.boothList"))}</span><span>${escPopupHtml(t("popup.itemsCount", { count: Number(counts.boothCrawlTotal) || 0 }))}</span></div>
-    <div class="row"><span>${escPopupHtml(t("popup.licensed"))}</span><span>${escPopupHtml(t("popup.itemsCount", { count: Number(counts.licensedAssets) || 0 }))}</span></div>
-  `;
+  card.replaceChildren(
+    row("popup.bridge", t("popup.connected"), "status-ok"),
+    row("popup.konoasset", t(running ? "popup.runningLocked" : "popup.stoppedWritable"), running ? "status-ng" : "status-ok"),
+    row("popup.assets", t("popup.assetsCount", { total: Number(counts.assets) || 0, unclassified: Number(counts.unclassified) || 0 })),
+    row("popup.boothList", t("popup.itemsCount", { count: Number(counts.boothCrawlTotal) || 0 })),
+    row("popup.licensed", t("popup.itemsCount", { count: Number(counts.licensedAssets) || 0 })),
+  );
 }
 
 function renderDlModeLabel(mode) {

@@ -1,4 +1,6 @@
 """一時フォルダー内だけで純 Rust バイナリ KonoAsset-Bridge.exe を検証する。"""
+import base64
+import hashlib
 import json
 import os
 import re
@@ -356,8 +358,11 @@ def isolation(root, path):
             response.truncate(4 * 1024 * 1024 + 1)
         code, _, tags = request(port, "/api/booth/tags/fetch", AUTH, {"boothItemId": 54321})
         assert code == 200 and tags["errorCount"] == 1 and "上限" in tags["errors"][0]["error"]
+        html = (EXT / "extension/dashboard.html").read_text(encoding="utf-8")
+        css = html.split("<style>", 1)[1].split("</style>", 1)[0].encode()
+        digest = base64.b64encode(hashlib.sha256(css).digest()).decode()
         assert request(port, "/", {})[1]["content-security-policy"] == (
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            f"default-src 'self'; script-src 'self'; style-src 'self' 'sha256-{digest}'; style-src-attr 'unsafe-inline'; "
             "img-src 'self' data: blob: https://booth.pximg.net https://avatars.githubusercontent.com https://raw.githubusercontent.com; "
             "font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
         )

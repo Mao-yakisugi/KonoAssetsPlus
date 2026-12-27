@@ -121,6 +121,7 @@
       }},
     });
     const baseStyle = document.createElement("style");
+    baseStyle.nonce = nonce;
     const themeVars = event.data.hostTheme || {};
     applyHostThemeVars(themeVars);
     baseStyle.textContent =
@@ -133,6 +134,7 @@
       ".kp-btn:hover{opacity:0.9;}";
     document.head.append(baseStyle);
     const style = document.createElement("style");
+    style.nonce = nonce;
     style.textContent = css;
     document.head.append(style);
     port.postMessage({op:"ready", handshakeToken: expectedToken});

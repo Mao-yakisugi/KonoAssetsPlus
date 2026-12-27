@@ -63,6 +63,20 @@ fn read(extension: &Path, name: &str) -> io::Result<Bytes> {
     fs::read(expected).map(Bytes::from)
 }
 
+// ブラウザの HTML 解析に合わせて改行を正規化し、既存のスタイルブロック一つだけを許可する。
+fn style_source(html: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let Some((css, _)) = html
+        .split_once("<style>")
+        .and_then(|(_, rest)| rest.split_once("</style>"))
+    else {
+        return "'self'".to_owned();
+    };
+    let css = css.replace("\r\n", "\n").replace('\r', "\n");
+    let digest = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(css.as_bytes()));
+    format!("'self' 'sha256-{digest}'")
+}
+
 pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::Result<Response> {
     if path == "/extension-setup-guide.html" {
         let Some(file) = crate::desktop::guide(extension) else {
@@ -71,14 +85,20 @@ pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::R
                 "Extension setup guide not found",
             ));
         };
-        return Ok(([
-            (header::CONTENT_TYPE, HTML),
-            (header::REFERRER_POLICY, "no-referrer"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-            ),
-        ], fs::read(file)?).into_response());
+        let html = fs::read_to_string(file)?;
+        let styles = style_source(&html);
+        let policy = format!(
+            "default-src 'self'; script-src 'none'; style-src {styles}; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        );
+        return Ok((
+            [
+                (header::CONTENT_TYPE, HTML),
+                (header::REFERRER_POLICY, "no-referrer"),
+                (header::CONTENT_SECURITY_POLICY, policy.as_str()),
+            ],
+            html,
+        )
+            .into_response());
     }
     let name = match path {
         "/" | "/dashboard.html" => "dashboard.html",
@@ -122,9 +142,12 @@ pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::R
     }
     // C-3: 実 API トークンを未認証 HTML レスポンスに埋め込まない。
     let html = std::str::from_utf8(&bytes)?.to_owned();
-    let base_csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://booth.pximg.net https://avatars.githubusercontent.com https://raw.githubusercontent.com; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
+    let styles = style_source(&html);
+    let base_csp = format!(
+        "default-src 'self'; script-src 'self'; style-src {styles}; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://booth.pximg.net https://avatars.githubusercontent.com https://raw.githubusercontent.com; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    );
     let csp = if frame_policy.is_empty() {
-        base_csp.to_owned()
+        base_csp
     } else {
         format!("{base_csp}; {frame_policy}")
     };
@@ -181,7 +204,7 @@ fn plugin_frame(script: &str, frame_policy: &str) -> anyhow::Result<Response> {
         r#"<!doctype html><meta charset="utf-8"><body><script nonce="{nonce}" data-parent-origins="{parents}">{script}</script>"#
     );
     let policy = format!(
-        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; sandbox allow-scripts; {frame_policy}"
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; sandbox allow-scripts; {frame_policy}"
     );
     Ok((
         [
@@ -352,7 +375,9 @@ mod tests {
             .unwrap();
         assert!(csp.contains("default-src 'self'"));
         assert!(csp.contains("script-src 'self'"));
-        assert!(csp.contains("style-src 'self' 'unsafe-inline'"));
+        assert!(csp.contains("style-src 'self' 'sha256-"));
+        assert!(csp.contains("style-src-attr 'unsafe-inline'"));
+        assert!(!csp.contains("style-src 'self' 'unsafe-inline'"));
         assert!(csp.contains("img-src 'self' data: blob: https:"));
         assert!(csp.contains("font-src 'self' data:"));
         assert!(csp.contains("object-src 'none'"));
@@ -387,6 +412,7 @@ mod tests {
             .unwrap()
             .to_owned();
         assert_eq!(nonce.len(), 32);
+        assert!(policy.contains(&format!("style-src 'nonce-{nonce}'")));
         assert!(
             !get(&root, "/plugin-frame", "").unwrap().headers()[header::CONTENT_SECURITY_POLICY]
                 .to_str()
@@ -585,7 +611,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             csp,
-            "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            "default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         );
         assert!(!csp.contains("default-src 'self' 'unsafe-inline'"));
     }

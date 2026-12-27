@@ -97,15 +97,19 @@
       "position:fixed;right:18px;bottom:18px;z-index:2147483647;background:#111827;color:#f8fafc;" +
       "border:1px solid #38bdf8;border-radius:12px;padding:12px 14px;font:600 12px/1.45 system-ui,sans-serif;" +
       "box-shadow:0 10px 28px rgba(0,0,0,.45);max-width:300px;";
-    panel.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <span id="ka-vtyle-header" style="color:#38bdf8;"></span>
-        <button id="ka-vtyle-close" style="background:none;border:none;color:#94a3b8;cursor:pointer;">×</button>
-      </div>
-      <div id="ka-vtyle-title" style="font-weight:500;margin-bottom:8px;color:#e2e8f0;word-break:break-word;"></div>
-      <button id="ka-vtyle-reg" style="width:100%;padding:6px 10px;border:none;border-radius:6px;background:#0284c7;color:#fff;font-weight:700;cursor:pointer;"></button>
-      <div id="ka-vtyle-msg" style="margin-top:6px;font-weight:400;color:#94a3b8;font-size:11px;"></div>
-    `;
+    const addPanelNode = (parent, tag, id, styles) => {
+      const node = document.createElement(tag);
+      if (id) node.id = id;
+      if (styles) node.style.cssText = styles;
+      parent.appendChild(node);
+      return node;
+    };
+    const headerRow = addPanelNode(panel, "div", "", "display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;");
+    addPanelNode(headerRow, "span", "ka-vtyle-header", "color:#38bdf8;");
+    addPanelNode(headerRow, "button", "ka-vtyle-close", "background:none;border:none;color:#94a3b8;cursor:pointer;").textContent = "×";
+    addPanelNode(panel, "div", "ka-vtyle-title", "font-weight:500;margin-bottom:8px;color:#e2e8f0;word-break:break-word;");
+    addPanelNode(panel, "button", "ka-vtyle-reg", "width:100%;padding:6px 10px;border:none;border-radius:6px;background:#0284c7;color:#fff;font-weight:700;cursor:pointer;");
+    addPanelNode(panel, "div", "ka-vtyle-msg", "margin-top:6px;font-weight:400;color:#94a3b8;font-size:11px;");
     panel.querySelector("#ka-vtyle-header").textContent = t("content.vtyle.title");
     panel.querySelector("#ka-vtyle-title").textContent = item.title;
     panel.querySelector("#ka-vtyle-reg").textContent = t("content.vtyle.regBtn");
