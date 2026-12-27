@@ -161,7 +161,10 @@ impl Audit {
         if plugin_data_dir.as_os_str().is_empty() {
             return Self::default();
         }
-        Self::with_file(plugin_data_dir.join("mcp_audit.jsonl"), AUDIT_DEFAULT_ROTATE_BYTES)
+        Self::with_file(
+            plugin_data_dir.join("mcp_audit.jsonl"),
+            AUDIT_DEFAULT_ROTATE_BYTES,
+        )
     }
 
     fn with_file(path: PathBuf, max_file_bytes: u64) -> Self {
@@ -556,7 +559,12 @@ mod tests {
         let after_clear = log.recent(10);
         assert_eq!(after_clear.len(), 1);
         assert_eq!(after_clear[0]["action"], "audit_cleared");
-        assert!(after_clear[0]["detail"].as_str().unwrap().contains("cleared=12"));
+        assert!(
+            after_clear[0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("cleared=12")
+        );
 
         // 再起動相当のロードで audit_cleared 証跡が復元される
         let reloaded = Audit::open(dir.path());
@@ -609,7 +617,14 @@ mod tests {
         let log = Audit::with_file(path.clone(), 1024);
 
         // 1. 初回生成時の DACL 検証
-        log.record("mcp", "tools/list", StatusCode::OK, "standard", "first", false);
+        log.record(
+            "mcp",
+            "tools/list",
+            StatusCode::OK,
+            "standard",
+            "first",
+            false,
+        );
         assert!(path.is_file());
         assert_restricted(&path, "initial mcp_audit.jsonl");
 

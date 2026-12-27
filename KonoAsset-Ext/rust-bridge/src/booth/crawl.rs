@@ -200,15 +200,29 @@ pub(crate) fn fetch_unlocked(app: &crate::App, body: &Value) -> Result<Value> {
         let saved = match meta {
             Ok(m) => {
                 let url = preferred_url(&orig_url, string(&m["shopItemUrl"]), Some(id));
-                let lic_json = assets::normalize_license_candidate(&Value::Null, string(&m["description"]))
-                    .and_then(|v| serde_json::to_string(&v).ok())
-                    .unwrap_or_default();
-                db.query_row("UPDATE booth_crawl_list SET url=?,title=?,creator=?,category_hint=?,price=?,
+                let lic_json =
+                    assets::normalize_license_candidate(&Value::Null, string(&m["description"]))
+                        .and_then(|v| serde_json::to_string(&v).ok())
+                        .unwrap_or_default();
+                db.query_row(
+                    "UPDATE booth_crawl_list SET url=?,title=?,creator=?,category_hint=?,price=?,
                     thumbnail_url=?,status='fetched',error_message='',is_adult=MAX(is_adult,?),
                     license_json=COALESCE(NULLIF(?, ''), license_json),fetched_at=?
                     WHERE booth_item_id=? RETURNING *",
-                    params![url,string(&m["title"]),string(&m["creator"]),string(&m["categoryHint"]),string(&m["price"]),
-                        string(&m["thumbnailUrl"]),m["isAdult"]==true,lic_json,crate::now(),id],row)?
+                    params![
+                        url,
+                        string(&m["title"]),
+                        string(&m["creator"]),
+                        string(&m["categoryHint"]),
+                        string(&m["price"]),
+                        string(&m["thumbnailUrl"]),
+                        m["isAdult"] == true,
+                        lic_json,
+                        crate::now(),
+                        id
+                    ],
+                    row,
+                )?
             }
             Err(e) => {
                 errors += 1;

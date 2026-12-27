@@ -151,9 +151,9 @@ pub(super) fn all(ctx: &Context, native: &Manager, scope: Option<&str>) -> Resul
             .iter()
             .find(|p| string(&p["id"]) == plugin_id)
             .is_some_and(|p| {
-                values(&p["mcp"]["tools"]).iter().any(|entry| {
-                    string(&entry["name"]) == local_name && entry["readOnly"] == true
-                })
+                values(&p["mcp"]["tools"])
+                    .iter()
+                    .any(|entry| string(&entry["name"]) == local_name && entry["readOnly"] == true)
             })
     };
     let native_tools = native.tools().into_iter().map(|mut tool| {
@@ -161,9 +161,11 @@ pub(super) fn all(ctx: &Context, native: &Manager, scope: Option<&str>) -> Resul
         tool["readOnly"] = json!(ro);
         tool
     });
-    for mut tool in
-        filter_visible_tools(ctx, scope, sandbox(&manifest).into_iter().chain(native_tools))
-    {
+    for mut tool in filter_visible_tools(
+        ctx,
+        scope,
+        sandbox(&manifest).into_iter().chain(native_tools),
+    ) {
         for key in ["description", "inputSchema"] {
             super::privacy::sanitize(&mut tool[key], &filter);
         }

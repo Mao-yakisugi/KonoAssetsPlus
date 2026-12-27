@@ -201,10 +201,7 @@ pub(crate) fn normalize_for_filter(text: &str) -> String {
             continue;
         }
         // Unicode hyphens / dashes / minus signs -> ASCII '-'
-        if matches!(
-            cp,
-            0x2010..=0x2015 | 0x2212 | 0xFE58 | 0xFE63
-        ) {
+        if matches!(cp, 0x2010..=0x2015 | 0x2212 | 0xFE58 | 0xFE63) {
             out.push('-');
             continue;
         }

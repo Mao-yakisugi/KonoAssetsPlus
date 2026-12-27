@@ -78,11 +78,7 @@ impl DashboardSessions {
         self.exchange_code_at(supplied, Instant::now())
     }
 
-    fn exchange_code_at(
-        &mut self,
-        supplied: &str,
-        now: Instant,
-    ) -> anyhow::Result<ExchangeResult> {
+    fn exchange_code_at(&mut self, supplied: &str, now: Instant) -> anyhow::Result<ExchangeResult> {
         self.prune(now);
         // F-05: 連続失敗時のクールダウン（ロック競合および総当たり試行を抑止）。
         if self.failed_exchanges.len() >= MAX_EXCHANGE_FAILURES_PER_WINDOW {

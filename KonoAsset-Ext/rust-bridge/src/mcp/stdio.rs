@@ -41,7 +41,10 @@ fn post(_: &Uri, _: &str, _: &[u8]) -> Result<Option<Value>> {
 
 pub fn run() -> Result<()> {
     let url = endpoint(&env::var("KAP_MCP_URL").unwrap_or_else(|_| {
-        format!("http://127.0.0.1:{}/mcp", crate::config::DEFAULT_BRIDGE_PORT)
+        format!(
+            "http://127.0.0.1:{}/mcp",
+            crate::config::DEFAULT_BRIDGE_PORT
+        )
     }))?;
     let token = env::var("KAP_MCP_TOKEN").unwrap_or_default();
     let mut input = io::stdin().lock();

@@ -253,7 +253,8 @@ mod tests {
 
     #[test]
     fn unicode_and_invisible_char_bypass_is_blocked() {
-        let custom = Filter::new(&json!({"sensitive_keywords": ["r-18", "nsfw", "18禁", "センシティブ"]}));
+        let custom =
+            Filter::new(&json!({"sensitive_keywords": ["r-18", "nsfw", "18禁", "センシティブ"]}));
         for bypass in [
             "Ｒ－１８",
             "Ｒ１８",

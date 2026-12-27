@@ -1004,22 +1004,30 @@ fn f01_health_challenge_proof_binds_token_nonce_and_port() {
     let p_empty = Policy::new(&json!({"api_token":""}), 18321, false);
 
     let nonce = "0123456789abcdef0123456789abcdef";
-    let proof1 = p1.health_challenge_proof(nonce).expect("proof for port 18321");
-    let proof2 = p2.health_challenge_proof(nonce).expect("proof for port 18325");
+    let proof1 = p1
+        .health_challenge_proof(nonce)
+        .expect("proof for port 18321");
+    let proof2 = p2
+        .health_challenge_proof(nonce)
+        .expect("proof for port 18325");
     let proof_wrong = p_wrong
         .health_challenge_proof(nonce)
         .expect("proof for other token");
 
     assert_eq!(proof1.len(), 64);
     assert!(proof1.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_ne!(proof1, proof2, "challengeProof must be bound to active port");
+    assert_ne!(
+        proof1, proof2,
+        "challengeProof must be bound to active port"
+    );
     assert_ne!(
         proof1, proof_wrong,
         "challengeProof must depend on api_token"
     );
     assert_ne!(
         proof1,
-        p1.health_challenge_proof("fedcba9876543210fedcba9876543210").unwrap(),
+        p1.health_challenge_proof("fedcba9876543210fedcba9876543210")
+            .unwrap(),
         "challengeProof must depend on nonce"
     );
     assert!(p_empty.health_challenge_proof(nonce).is_none());

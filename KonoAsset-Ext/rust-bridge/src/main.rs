@@ -56,7 +56,9 @@ const APPROVAL_SECRET_HANDSHAKE_PREFIX: &str = "KAP_APPROVAL_SECRET=";
 
 fn parse_parent_stdin_handshake_line(line: &str) -> Option<String> {
     let trimmed = line.trim_end_matches(['\r', '\n']);
-    let secret = trimmed.strip_prefix(APPROVAL_SECRET_HANDSHAKE_PREFIX)?.trim();
+    let secret = trimmed
+        .strip_prefix(APPROVAL_SECRET_HANDSHAKE_PREFIX)?
+        .trim();
     if secret.is_empty() || secret.contains(['\r', '\n']) {
         return None;
     }
@@ -223,7 +225,14 @@ mod tests {
 
     #[test]
     fn loopback_host_validation_rejects_non_loopback_without_opt_in() {
-        for ok in ["127.0.0.1", "::1", "[::1]", "localhost", "LOCALHOST", " 127.0.0.1 "] {
+        for ok in [
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+            "localhost",
+            "LOCALHOST",
+            " 127.0.0.1 ",
+        ] {
             assert!(is_loopback_host(ok), "expected loopback: {ok}");
             assert!(check_bind_host(ok, false).is_ok());
         }
@@ -244,7 +253,10 @@ mod tests {
             parse_parent_stdin_handshake_line("KAP_APPROVAL_SECRET=abc123\r\n"),
             Some("abc123".to_string())
         );
-        assert_eq!(parse_parent_stdin_handshake_line("KAP_APPROVAL_SECRET=\n"), None);
+        assert_eq!(
+            parse_parent_stdin_handshake_line("KAP_APPROVAL_SECRET=\n"),
+            None
+        );
         assert_eq!(parse_parent_stdin_handshake_line("OTHER=abc123\n"), None);
 
         let mut captured = Vec::new();

@@ -102,9 +102,7 @@ fn read_guide_with_local_override(
     extension: &Path,
     allow_local_override: bool,
 ) -> io::Result<(String, String)> {
-    if allow_local_override
-        && let Some(file) = crate::desktop::guide(extension)
-    {
+    if allow_local_override && let Some(file) = crate::desktop::guide(extension) {
         let html = fs::read_to_string(file)?;
         let styles = style_source(&html);
         return Ok((html, styles));

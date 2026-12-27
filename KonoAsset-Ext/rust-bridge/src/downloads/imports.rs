@@ -649,7 +649,11 @@ mod tests {
         let lib_id = lock_context(&env.app)?.library_id.clone().unwrap();
         let lib_dir = env.plugin.join("libraries").join(lib_id);
         assert!(!lib_dir.join("auto_linked_downloads.json").exists());
-        assert!(!lib_dir.join("inbox_downloads/booth_99999/item_99999.zip").exists());
+        assert!(
+            !lib_dir
+                .join("inbox_downloads/booth_99999/item_99999.zip")
+                .exists()
+        );
         Ok(())
     }
 

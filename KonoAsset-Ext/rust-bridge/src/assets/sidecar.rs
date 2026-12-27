@@ -176,9 +176,8 @@ pub(super) fn empty_extra() -> Value {
 }
 
 fn parse_price(raw: &Value) -> (Value, Value) {
-    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\d[\d,]*(?:\.\d+)?").expect("valid NUMBER regex literal")
-    });
+    static NUMBER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\d[\d,]*(?:\.\d+)?").expect("valid NUMBER regex literal"));
     let mut currency = Value::Null;
     let value = if raw.is_number() {
         raw.as_f64()
@@ -467,16 +466,17 @@ pub(crate) fn extract_license_from_text(src: &str) -> Option<Value> {
     static RE_VN3_URL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)vn3\.org|uvn3").expect("valid RE_VN3_URL regex"));
     static RE_TERMS_URL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)license|terms|kiyaku|tos|rule|agreement").expect("valid RE_TERMS_URL regex")
+        Regex::new(r"(?i)license|terms|kiyaku|tos|rule|agreement")
+            .expect("valid RE_TERMS_URL regex")
     });
-    static RE_VN3_TXT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\bVN3\b|VN3ライセンス").expect("valid RE_VN3_TXT regex")
-    });
+    static RE_VN3_TXT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\bVN3\b|VN3ライセンス").expect("valid RE_VN3_TXT regex"));
     static RE_MOD_COND: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)改変.{0,6}(?:条件付|条件|要相談|相談|要連絡|一部可|一部|応相談|制限)|一部改変|modification.{0,12}(?:conditional|ask|contact)").expect("valid RE_MOD_COND regex")
     });
     static RE_MOD_NORMAL_OK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)通常改変.{0,4}(?:OK|可|可能|許可|自由)").expect("valid RE_MOD_NORMAL_OK regex")
+        Regex::new(r"(?i)通常改変.{0,4}(?:OK|可|可能|許可|自由)")
+            .expect("valid RE_MOD_NORMAL_OK regex")
     });
     static RE_MOD_NG: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)改変.{0,4}(?:禁止|NG|不可|お断り)|no\s+modif|modifications?\s+(?:not\s+allowed|prohibited|forbidden)|do\s+not\s+modify").expect("valid RE_MOD_NG regex")
@@ -509,7 +509,10 @@ pub(crate) fn extract_license_from_text(src: &str) -> Option<Value> {
         Regex::new(r"(?i)クレジット(?:表記)?(?:は|も)?.{0,4}(?:不要|なし|無し|いりません)|no\s+credit|credit\s+(?:is\s+)?not\s+required").expect("valid RE_CRED_NONE regex")
     });
     static RE_CRED_OPT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)クレジット(?:表記)?(?:は|も)?.{0,4}(?:任意|お好みで)|credit\s*(?:is\s+)?optional").expect("valid RE_CRED_OPT regex")
+        Regex::new(
+            r"(?i)クレジット(?:表記)?(?:は|も)?.{0,4}(?:任意|お好みで)|credit\s*(?:is\s+)?optional",
+        )
+        .expect("valid RE_CRED_OPT regex")
     });
     static RE_CRED_REQ: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)クレジット(?:表記)?(?:は|も)?.{0,4}(?:必須|必要|明記|お願い)|credit\s*(?:is\s+)?required|must\s+credit|attribution\s+required").expect("valid RE_CRED_REQ regex")
@@ -656,8 +659,7 @@ mod tests {
         assert_eq!(r18["allow_modify"], "ok");
         assert_eq!(r18["allow_redistribute"], "ng");
 
-        let comm =
-            extract_license_from_text("商用利用不可（個人VTuberの収益化配信はOK）").unwrap();
+        let comm = extract_license_from_text("商用利用不可（個人VTuberの収益化配信はOK）").unwrap();
         assert_eq!(comm["allow_commercial"], "conditional");
 
         let en = extract_license_from_text(
@@ -669,6 +671,8 @@ mod tests {
         assert_eq!(en["allow_commercial"], "ng");
         assert_eq!(en["require_credit"], "required");
 
-        assert!(extract_license_from_text("かわいい春服セットです。よろしくお願いします！").is_none());
+        assert!(
+            extract_license_from_text("かわいい春服セットです。よろしくお願いします！").is_none()
+        );
     }
 }

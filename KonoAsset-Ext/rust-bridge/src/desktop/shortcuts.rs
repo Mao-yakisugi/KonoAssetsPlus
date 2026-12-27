@@ -86,7 +86,10 @@ fn parse(raw: &str) -> Result<Hotkey> {
 fn binding(config: &Value) -> (bool, Hotkey) {
     match parse(text(&config["unity_toggle_hotkey"])) {
         Ok(key) => (config["unity_toggle_hotkey_enabled"] == true, key),
-        Err(_) => (false, parse("F9").expect("valid fallback hotkey literal F9")),
+        Err(_) => (
+            false,
+            parse("F9").expect("valid fallback hotkey literal F9"),
+        ),
     }
 }
 

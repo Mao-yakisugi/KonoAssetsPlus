@@ -369,7 +369,8 @@ fn rest(app: &crate::App, parts: &Parts, body: &Value, scope: &str) -> Result<Re
         "/api/v1/outfits" => (lib.outfits(outfits), lib.any_r18_excluded()),
         "/api/v1/stats" => (lib.stats(), lib.any_r18_excluded()),
         _ => {
-            let (kind, id, data, blocked) = if let Some(rest) = path.strip_prefix("/api/v1/assets/") {
+            let (kind, id, data, blocked) = if let Some(rest) = path.strip_prefix("/api/v1/assets/")
+            {
                 let compat = rest.strip_suffix("/compatible");
                 let id = percent_decode(compat.unwrap_or(rest).trim_matches('/'));
                 let (data, blocked) = if compat.is_some() {
@@ -482,9 +483,11 @@ mod tests {
         cfg["mcp_local_full_token_enabled"] = json!(false);
         let make_ctx = |config| test_context(root.path(), config);
         let ctx = make_ctx(cfg.clone());
-        let write_tool = json!({"name":"plugin.demo.mutate","source":"native_mcp","readOnly":false});
+        let write_tool =
+            json!({"name":"plugin.demo.mutate","source":"native_mcp","readOnly":false});
         let undeclared_tool = json!({"name":"plugin.demo.unknown","source":"native_mcp"});
-        let readonly_tool = json!({"name":"plugin.demo.inspect","source":"native_mcp","readOnly":true});
+        let readonly_tool =
+            json!({"name":"plugin.demo.inspect","source":"native_mcp","readOnly":true});
 
         // H-4: 自己申告 readOnly: true は明示承認がない限り拒否される。
         assert!(!native_tool_allowed(&ctx, "standard", &write_tool));
@@ -497,14 +500,26 @@ mod tests {
         cfg_write_no_full["mcp_local_full_token_enabled"] = json!(false);
         let ctx_write_no_full = make_ctx(cfg_write_no_full);
         assert!(!writable(&ctx_write_no_full, "standard"));
-        assert!(!native_tool_allowed(&ctx_write_no_full, "standard", &write_tool));
-        assert!(!native_tool_allowed(&ctx_write_no_full, "standard", &readonly_tool));
+        assert!(!native_tool_allowed(
+            &ctx_write_no_full,
+            "standard",
+            &write_tool
+        ));
+        assert!(!native_tool_allowed(
+            &ctx_write_no_full,
+            "standard",
+            &readonly_tool
+        ));
 
         // 明示的に承認された readOnly ツールのみ standard スコープで許可。
         let mut cfg_approved = cfg.clone();
         cfg_approved["mcp_trusted_native_readonly_tools"] = json!(["plugin.demo.inspect"]);
         let ctx_approved = make_ctx(cfg_approved);
-        assert!(native_tool_allowed(&ctx_approved, "standard", &readonly_tool));
+        assert!(native_tool_allowed(
+            &ctx_approved,
+            "standard",
+            &readonly_tool
+        ));
         assert!(!native_tool_allowed(&ctx_approved, "standard", &write_tool));
 
         // local_full 有効時かつ mcp_allow_write=true のときのみ local_full で書き込み許可。
