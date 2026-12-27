@@ -18,7 +18,7 @@ async function saveShot(page, name) {
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   try {
     // ------------------------------------------------------------------
-    // Part 1: Settings UI (MCP + REST API v1 + R-18 2-stage modal + Local Token)
+    // Part 1: Settings UI (MCP + REST API v1 + fixed safe mode and no privileged grants)
     // ------------------------------------------------------------------
     const prefCtx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
     await prefCtx.grantPermissions(["local-network-access"], { origin });
@@ -79,47 +79,13 @@ async function saveShot(page, name) {
     const r18Init = await prefPage.textContent("#kp-mcp-r18-badge");
     assert.ok(r18Init.includes("遮断中"), `Expected R-18 blocked badge, got: ${r18Init}`);
 
-    await prefPage.locator("#kp-mcp-r18-toggle").evaluate((el) => el.click());
-    await prefPage.waitForSelector("#kp-mcp-r18-modal", { timeout: 5000 });
-    await prefPage.click("#kp-r18-confirm");
-    await prefPage.waitForFunction(
-      () => (document.getElementById("kp-mcp-r18-badge")?.textContent || "").includes("今回だけ許可"),
-      null,
-      { timeout: 5000 }
-    );
-
-    await prefPage.locator("#kp-mcp-enabled").evaluate((el) => el.click());
-    await prefPage.waitForFunction(
-      () => !document.getElementById("kp-mcp-enabled")?.checked && !document.getElementById("kp-mcp-enabled")?.disabled,
-      null,
-      { timeout: 5000 }
-    );
-    await prefPage.locator("#kp-mcp-enabled").evaluate((el) => el.click());
-    await prefPage.waitForFunction(
-      () => document.getElementById("kp-mcp-enabled")?.checked && !document.getElementById("kp-mcp-enabled")?.disabled && (document.getElementById("kp-mcp-r18-badge")?.textContent || "").includes("遮断中"),
-      null,
-      { timeout: 5000 }
-    );
-
-    await prefPage.locator("#kp-mcp-r18-toggle").evaluate((el) => el.click());
-    await prefPage.waitForSelector("#kp-r18-persist-check", { timeout: 5000 });
-    await prefPage.check("#kp-r18-persist-check");
-    await prefPage.click("#kp-r18-confirm");
-    await prefPage.waitForFunction(
-      () => (document.getElementById("kp-mcp-r18-badge")?.textContent || "").includes("永続許可"),
-      null,
-      { timeout: 5000 }
-    );
-
-    await prefPage.locator("#kp-mcp-local-token-toggle").evaluate((el) => el.click());
-    await prefPage.waitForFunction(
-      () => document.getElementById("kp-mcp-local-token-box")?.style.display === "flex",
-      null,
-      { timeout: 5000 }
-    );
+    assert.equal(await prefPage.locator("#kp-mcp-r18-toggle, #kp-mcp-r18-modal").count(), 0);
+    assert.match(await prefPage.textContent("#kp-mcp-r18-hint"), /安全モードでは制限を解除できません/);
+    assert.equal(await prefPage.locator("#kp-mcp-local-token-toggle").isChecked(), false);
+    assert.equal(await prefPage.locator("#kp-mcp-local-token-box").isVisible(), false);
 
     // REST API live connectivity test + audit log + OpenAPI & Kill-switch controls present
-    assert.ok(await prefPage.locator("#kp-rest-api-enabled").isChecked(), "Expected REST API enabled with MCP");
+    assert.ok(await prefPage.locator("#kp-rest-api-enabled").isChecked(), "Expected independently configured REST API");
     await prefPage.click("#kp-mcp-test-api");
     await prefPage.waitForFunction(
       () => (document.getElementById("kp-mcp-test-result")?.textContent || "").includes("接続OK"),
@@ -171,10 +137,10 @@ async function saveShot(page, name) {
         publishedAt: null,
       },
       {
-        id: "wear-e2e-r18",
+        id: "wear-e2e-2",
         assetType: "AvatarWearable",
-        name: "Secret Adult Set",
-        creator: "ShopAdult",
+        name: "Sun Hat",
+        creator: "ShopB",
         imageFilename: null,
         hasMemo: false,
         boothItemId: 33301,
@@ -194,7 +160,14 @@ async function saveShot(page, name) {
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
         transformCallback: () => 1,
         convertFileSrc: (p) => p,
-        invoke: async (cmd) => {
+        invoke: async (cmd, args) => {
+          if (cmd === "get_local_bridge_status") {
+            return { running:true, exeFound:true, port:Number(new URL(bridgeUrl).port), binaryPath:null, error:null };
+          }
+          if (cmd === "local_bridge_fetch") {
+            const r = await window.kapTestRequest(bridgeUrl + args.path, args.method, args.body, args.headers, false);
+            return {status:r.status, contentType:r.type, bodyBase64:r.body};
+          }
           if (cmd === "require_initial_setup") return false;
           if (cmd === "get_load_status") return { success: true, message: null, preferenceLoaded: true };
           if (cmd === "get_sorted_asset_summaries") return assets;
@@ -262,11 +235,10 @@ async function saveShot(page, name) {
     await topPage.waitForSelector('[data-kap-r18-separate-section="true"]', { timeout: 5000 });
     await saveShot(topPage, "konoasset_boxes_v2_2_box_popover.png");
 
-    // Hide R-18 in All view
     await topPage.click('[data-kap-hide-r18-toggle="true"]');
     await topPage.waitForFunction(() => document.querySelectorAll("[data-asset-id]").length === 2, null, { timeout: 5000 });
-    await topPage.click('[data-kap-hide-r18-toggle="true"]');
-    await topPage.waitForFunction(() => document.querySelectorAll("[data-asset-id]").length === 3, null, { timeout: 5000 });
+    assert.equal(await topPage.locator('[data-asset-id="wear-e2e-2"]').count(), 0);
+    assert.equal(await topPage.locator('[data-kap-r18-separate-section="true"] [data-box-tab="box-10"]').count(), 1);
 
     // Create a new dynamic box ("夏コーデ") -> quota becomes 10/300
     await topPage.click('[data-kap-create-box-btn="true"]');
@@ -285,7 +257,7 @@ async function saveShot(page, name) {
     const quotaAfter = await topPage.textContent('[data-kap-box-quota="true"]');
     assert.ok(quotaAfter.includes("10/300"), `Expected 10/300 quota, got: ${quotaAfter}`);
     await topPage.click('[data-box-tab="all"]');
-    await topPage.waitForFunction(() => document.querySelectorAll("[data-asset-id]").length === 3, null, { timeout: 5000 });
+    await topPage.waitForFunction(() => document.querySelectorAll("[data-asset-id]").length === 2, null, { timeout: 5000 });
 
     // Bulk add av-e2e-1 + wear-e2e-1 into 夏コーデ (box-11)
     await topPage.click('[data-kap-box-popover-trigger="true"]');
@@ -374,10 +346,8 @@ async function saveShot(page, name) {
     const unmatchedText = await topPage.textContent('[data-kap-shared-unmatched-panel="true"]');
     assert.ok(unmatchedText.includes("Unowned Wings"), `Expected unmatched item, got: ${unmatchedText}`);
 
-    // 6) R-18 separate box check
-    await topPage.click('[data-kap-box-popover-trigger="true"]');
-    await topPage.click('[data-box-tab="box-10"]');
-    await topPage.waitForSelector('[data-asset-id="wear-e2e-r18"]', { timeout: 5000 });
+    // 共有ボックスへ無関係なアセットや専用ボックスの内容が混入しないこと。
+    assert.equal(await topPage.locator('[data-asset-id="wear-e2e-2"]').count(), 0);
 
     await topCtx.close();
     console.log("ALL_BOXES_V2_UI_AND_SHARE_ASSERTIONS_PASSED");

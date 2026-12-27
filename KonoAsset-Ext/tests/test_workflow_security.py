@@ -43,4 +43,8 @@ class WorkflowSecurityTest(TestCase):
         workflow = Path(__file__).resolve().parents[2] / ".github/workflows/test-backend.yml"
         source = workflow.read_text(encoding="utf-8").split("  desktop-windows:", 1)[1]
         job = source.split("  rust-crates:", 1)[0]
-        self.assertLess(job.index("sync_bridge.ps1"), job.index("node --test tests/verify_bridge_security.cjs"))
+        tests = job.index('node --test --test-concurrency=1 "tests/*.cjs"')
+        self.assertLess(job.index("sync_bridge.ps1"), job.index("pnpm run verify:bridge-sync"))
+        self.assertLess(job.index("pnpm run verify:bridge-sync"), tests)
+        self.assertLess(job.index("pnpm build"), tests)
+        self.assertTrue((workflow.parents[2] / "KonoAsset-Ext/tests/verify_bridge_security.cjs").is_file())

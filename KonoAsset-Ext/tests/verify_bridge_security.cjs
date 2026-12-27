@@ -92,6 +92,14 @@ test("配布用ブリッジで認証、フォルダー取り込み、サムネ�
     const { contentHash } = listed.plugins.find(p => p.id === manifest.id);
     const expected = { enabled: true, expectedRuntime: "sandbox", expectedHash: contentHash };
     assert.equal((await post(toggle, { ...expected, expectedRuntime: "native" })).status, 409);
+    // 一覧取得後に実行方式が変わった場合、起動も設定更新も行わない。
+    const changed = { ...manifest, runtime: "native", permissions: ["backend:process"],
+      backend: { runner: "python", entry: "fixture.py", transport: "none" } };
+    fs.writeFileSync(path.join(dir, "fixture.py"), "# inactive test fixture");
+    fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(changed));
+    assert.equal((await post(toggle, { enabled: true, expectedRuntime: "sandbox" })).status, 409);
+    fs.unlinkSync(path.join(dir, "fixture.py"));
+    fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest));
     assert.equal((await post(toggle, expected)).status, 200);
     fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ ...manifest, version: "2" }));
     assert.equal((await post(toggle, { ...expected, enabled: false })).status, 409);

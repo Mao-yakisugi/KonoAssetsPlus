@@ -116,9 +116,15 @@ jobs:
       - name: Install dependencies for the packaged bridge checks
         working-directory: KonoAsset-Plus
         run: pnpm install --frozen-lockfile
-      - name: Test the freshly built bridge with Edge
+      - name: Build the frontend for the Windows UI checks
+        working-directory: KonoAsset-Plus
+        run: pnpm build
+      - name: Verify the packaged bridge matches the release build
+        working-directory: KonoAsset-Plus
+        run: pnpm run verify:bridge-sync
+      - name: Test the extension and freshly built bridge in browsers
         working-directory: KonoAsset-Ext
-        run: node --test tests/verify_bridge_security.cjs
+        run: node --test --test-concurrency=1 "tests/*.cjs"
       - name: Test Windows desktop backend (konoasset --lib)
         working-directory: KonoAsset-Plus/src-backend
         env:
