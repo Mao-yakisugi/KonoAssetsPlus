@@ -17,10 +17,44 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
     close.onclick = () => dialog.close();
     dialog.append(close, frame);
   }
+  const RESERVED_TEST_PORT = 18322;
+  function verifyPluginBridgeOrigin(rawOrigin) {
+    if (typeof window !== "undefined" && typeof window.__KAP_VERIFY_BRIDGE_ORIGIN__ === "function") {
+      return window.__KAP_VERIFY_BRIDGE_ORIGIN__(rawOrigin);
+    }
+    if (typeof rawOrigin !== "string" || !rawOrigin) {
+      throw new Error("Invalid bridge origin");
+    }
+    const parsed = new URL(rawOrigin);
+    const port = Number(parsed.port);
+    if (
+      parsed.protocol !== "http:" ||
+      parsed.hostname !== "127.0.0.1" ||
+      !Number.isInteger(port) ||
+      port < 1024 ||
+      port > 65535 ||
+      port === RESERVED_TEST_PORT
+    ) {
+      throw new Error("Invalid bridge origin");
+    }
+    const expectedPort = typeof window !== "undefined" ? Number(window.__KAP_BRIDGE_PORT__) : NaN;
+    if (
+      Number.isInteger(expectedPort) &&
+      expectedPort >= 1024 &&
+      expectedPort <= 65535 &&
+      expectedPort !== RESERVED_TEST_PORT &&
+      port !== expectedPort
+    ) {
+      throw new Error("Bridge origin port mismatch");
+    }
+    return `http://127.0.0.1:${port}`;
+  }
+  const verifiedBridgeOrigin = verifyPluginBridgeOrigin(bridge);
   const {port1:port, port2} = new MessageChannel();
   let disposed = false;
   let hasPanel = false;
   let frameReady = false;
+  let handshakeVerified = false;
   function computeHostTheme() {
     const rootStyle = getComputedStyle(document.documentElement);
     const isColor = (v) => /^(#|rgb|hsl|oklch|oklab)/i.test(v);
@@ -46,7 +80,7 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
     };
   }
   function pushHostTheme() {
-    if (disposed || !frameReady) return;
+    if (disposed || !frameReady || !handshakeVerified) return;
     try { port.postMessage({ op: "theme", hostTheme: computeHostTheme() }); } catch {}
   }
   let themeObserver = null;
@@ -89,12 +123,23 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
     }],
   ]);
   const withLang = plugin.permissions.includes("i18n");
-  const off = withLang && api.i18n.onLangChange(lang=>port.postMessage({op:"language",lang}));
+  const off = withLang && api.i18n.onLangChange(lang => {
+    if (!disposed && handshakeVerified) port.postMessage({ op: "language", lang });
+  });
   function remove() {
     if (themeObserver) { themeObserver.disconnect(); themeObserver = null; }
     port.close();
     if (dialog) dialog.remove();
     else frame.remove();
+  }
+  function disposeFrame() {
+    if (disposed) return;
+    disposed = true;
+    handshakeVerified = false;
+    if (off) off();
+    if (dialog && dialog.open) dialog.close();
+    try { port.postMessage({ op: "dispose" }); } catch {}
+    setTimeout(remove, 100);
   }
   return {
     frame,
@@ -102,55 +147,106 @@ window.kapPluginFrame = function (plugin, api, bridge, getLang, onPanel, hostCon
     show: showFrame,
     hide: hideFrame,
     start(renderer, css) {
-      return new Promise((resolve,reject) => {
-        const timer = setTimeout(()=>reject(new Error("Plugin timeout")),5000);
-        port.onmessage = async ({data}) => {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const resolveOnce = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const rejectOnce = (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+        const timer = setTimeout(() => {
+          disposeFrame();
+          rejectOnce(new Error("Plugin timeout"));
+        }, 5000);
+        let handshakeToken;
+        try {
+          if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+            handshakeToken = crypto.randomUUID();
+          } else if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+            const bytes = new Uint8Array(16);
+            crypto.getRandomValues(bytes);
+            handshakeToken = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+          } else {
+            throw new Error("CSPRNG is unavailable; aborting plugin launch");
+          }
+        } catch (err) {
+          clearTimeout(timer);
+          disposeFrame();
+          rejectOnce(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+        port.onmessage = async ({ data }) => {
           if (disposed) {
             if (data?.op === "disposed") remove();
             return;
           }
-          const {op,args,seq} = data || {};
-          if (op === "ready" || op === "error") {
+          const { op, args, seq } = data || {};
+          if (op === "ready") {
             clearTimeout(timer);
-            if (op === "error") reject(new Error(data.message));
-            else resolve();
+            if (typeof data?.handshakeToken !== "string" || data.handshakeToken !== handshakeToken) {
+              disposeFrame();
+              rejectOnce(new Error("Plugin handshake token mismatch"));
+              return;
+            }
+            handshakeVerified = true;
+            resolveOnce();
+            return;
+          }
+          if (op === "error") {
+            clearTimeout(timer);
+            if (!handshakeVerified) disposeFrame();
+            rejectOnce(new Error(data?.message || "Plugin error"));
+            return;
+          }
+          if (!handshakeVerified) {
+            if (seq !== undefined) {
+              try { port.postMessage({ seq, error: "Error: Handshake not verified" }); } catch {}
+            }
             return;
           }
           try {
             if (!operations.has(op)) throw new Error("Unknown operation");
-            const value = await operations.get(op)(...args);
-            port.postMessage({seq,value});
+            const callArgs = Array.isArray(args) ? args : [];
+            const value = await operations.get(op)(...callArgs);
+            port.postMessage({ seq, value });
           } catch (err) {
-            port.postMessage({seq,error:String(err)});
+            port.postMessage({ seq, error: String(err) });
           }
         };
-        const handshakeToken =
-          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-            ? crypto.randomUUID()
-            : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
         frame.onload = () => {
           frame.onload = null;
           if (!disposed) {
-            frameReady = true;
             const hostTheme = computeHostTheme();
-            frame.contentWindow.postMessage({
-              id:plugin.id, version:plugin.version, permissions:plugin.permissions,
-              renderer, css, lang:withLang ? getLang() : undefined, hostTheme,
-              handshakeToken,
-            },"*",[port2]);
+            const init = {
+              id: plugin.id, version: plugin.version, permissions: plugin.permissions,
+              renderer, css, lang: withLang ? getLang() : undefined, hostTheme,
+            };
+            try {
+              if (frame.src !== frameUrl || new URL(frame.src).origin !== verifiedBridgeOrigin) {
+                throw new Error("Plugin frame URL mismatch");
+              }
+              frame.contentWindow.postMessage(init, "*", [port2]);
+              frameReady = true;
+            } catch (err) {
+              clearTimeout(timer);
+              disposeFrame();
+              rejectOnce(err);
+            }
           }
         };
-        frame.src = `${bridge}/plugin-frame#${encodeURIComponent(handshakeToken)}`;
+        const frameUrl = typeof window !== "undefined" && typeof window.__KAP_BUILD_BRIDGE_URL__ === "function"
+          ? window.__KAP_BUILD_BRIDGE_URL__(`/plugin-frame#${encodeURIComponent(handshakeToken)}`, verifiedBridgeOrigin)
+          : `${verifiedBridgeOrigin}/plugin-frame#${encodeURIComponent(handshakeToken)}`;
+        frame.src = frameUrl;
         if (embedded) hostContainer.append(frame);
         else document.body.append(dialog);
       });
     },
-    dispose() {
-      disposed = true;
-      if (off) off();
-      if (dialog && dialog.open) dialog.close();
-      port.postMessage({op:"dispose"});
-      setTimeout(remove,100);
-    },
+    dispose: disposeFrame,
   };
 };

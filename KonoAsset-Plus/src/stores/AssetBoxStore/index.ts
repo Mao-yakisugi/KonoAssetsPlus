@@ -111,14 +111,6 @@ type BoxSnapshotResponse = {
   assetMetaMap?: Record<string, AssetMetaLite>
 }
 
-const getBridgeBase = (): string => {
-  if (typeof window !== 'undefined') {
-    const custom = (window as unknown as { __KAP_BRIDGE_URL__?: string })
-      .__KAP_BRIDGE_URL__
-    if (custom) return custom.replace(/\/+$/, '')
-  }
-  return 'http://127.0.0.1:18321'
-}
 
 export const isExtDisabled = (): boolean => {
   if (typeof window === 'undefined') return true
@@ -128,37 +120,7 @@ export const isExtDisabled = (): boolean => {
   return new URLSearchParams(window.location.search).has('noext')
 }
 
-let cachedTokenPromise: Promise<string> | null = null
 let snapshotRequest: Promise<void> | null = null
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('kap:bridge-url-changed', () => {
-    cachedTokenPromise = null
-    const host = window as Window & { __KAP_BRIDGE_TOKEN__?: string }
-    delete host.__KAP_BRIDGE_TOKEN__
-  })
-}
-
-async function fetchBridgeToken(): Promise<string> {
-  if (typeof window !== 'undefined') {
-    const preset = (window as unknown as { __KAP_BRIDGE_TOKEN__?: string })
-      .__KAP_BRIDGE_TOKEN__
-    if (preset) return preset
-  }
-  if (!cachedTokenPromise) {
-    cachedTokenPromise = commands
-      .getLocalBridgeToken()
-      .then((token) => {
-        if (!token) throw new Error('Missing bridge token')
-        return token
-      })
-      .catch((err) => {
-        cachedTokenPromise = null
-        throw err
-      })
-  }
-  return cachedTokenPromise
-}
 
 function normalizeHeaders(input?: HeadersInit): Record<string, string> {
   if (!input) return {}
@@ -179,47 +141,45 @@ function normalizeHeaders(input?: HeadersInit): Record<string, string> {
   return { ...input }
 }
 
+function decodeUtf8Base64(b64: string): string {
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i)
+  }
+  return new TextDecoder('utf-8').decode(bytes)
+}
+
 async function bridgeJson<T>(
   path: string,
   options: RequestInit = {},
-  retried = false,
 ): Promise<T> {
   const libraryId = useAssetBoxStore.getState().libraryId
-  const tokenPromise = cachedTokenPromise
-  const token = await fetchBridgeToken()
-  const usedPromise = cachedTokenPromise ?? tokenPromise
   const extraHeaders = normalizeHeaders(options.headers)
+  const method = (options.method ?? 'GET').toUpperCase()
   const headers: Record<string, string> = {
-    ...(options.method === 'POST' && libraryId
+    ...(method === 'POST' && libraryId
       ? { 'X-KonoAsset-Library-Id': libraryId }
       : {}),
     ...extraHeaders,
-    'X-KonoAsset-Token': token,
   }
-  const res = await fetch(`${getBridgeBase()}${path}`, {
-    ...options,
-    headers,
-    cache: 'no-store',
-    redirect: 'error',
-  })
-  if (res.status === 401 || res.status === 403) {
-    if (usedPromise === null || cachedTokenPromise === usedPromise) {
-      cachedTokenPromise = null
-    }
-    if (typeof window !== 'undefined') {
-      const host = window as Window & { __KAP_BRIDGE_TOKEN__?: string }
-      if (host.__KAP_BRIDGE_TOKEN__ === token) delete host.__KAP_BRIDGE_TOKEN__
-    }
-    if (res.status === 401 && !retried) {
-      return bridgeJson<T>(path, options, true)
-    }
+  const body =
+    typeof options.body === 'string'
+      ? options.body
+      : options.body == null
+        ? null
+        : String(options.body)
+  const res = await commands.localBridgeFetch(path, method, headers, body)
+  if (res.status === 'error') {
+    throw new Error(res.error)
   }
-  const data = (await res.json()) as T & {
+  const text = decodeUtf8Base64(res.data.bodyBase64)
+  const data = (text ? JSON.parse(text) : {}) as T & {
     error?: string
     requiresR18Confirm?: boolean
   }
-  if (!res.ok) {
-    const err = new Error(data.error || `HTTP ${res.status}`) as Error & {
+  if (res.data.status < 200 || res.data.status >= 300) {
+    const err = new Error(data.error || `HTTP ${res.data.status}`) as Error & {
       requiresR18Confirm?: boolean
     }
     if (data.requiresR18Confirm) {
@@ -390,7 +350,6 @@ export const useAssetBoxStore = create<AssetBoxState>((set, get) => ({
         })
       } catch {
         if (snapshotRequest !== request) return
-        cachedTokenPromise = null
         set({ available: false, loading: false })
       } finally {
         if (snapshotRequest === request) snapshotRequest = null

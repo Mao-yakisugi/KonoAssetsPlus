@@ -71,12 +71,38 @@ export const commands = {
 	requestStartupDeepLinkExecution: () => typedError<null, string>(__TAURI_INVOKE("request_startup_deep_link_execution")),
 	getAppState: () => typedError<AppState_Serialize, string>(__TAURI_INVOKE("get_app_state")),
 	saveAppState: (state: AppState_Deserialize) => typedError<null, string>(__TAURI_INVOKE("save_app_state", { state })),
-	getLocalBridgeStatus: () => __TAURI_INVOKE<LocalBridgeStatus>("get_local_bridge_status"),
-	startLocalBridge: () => __TAURI_INVOKE<LocalBridgeStatus>("start_local_bridge"),
+	getLocalBridgeStatus: () => __TAURI_INVOKE<LocalBridgeStatus_Serialize>("get_local_bridge_status"),
+	startLocalBridge: () => __TAURI_INVOKE<LocalBridgeStatus_Serialize>("start_local_bridge"),
 	checkLocalBridgePort: (port: number) => typedError<BridgePortCheckResult, string>(__TAURI_INVOKE("check_local_bridge_port", { port })),
 	setLocalBridgePort: (port: number) => typedError<SetBridgePortResult, string>(__TAURI_INVOKE("set_local_bridge_port", { port })),
-	getLocalBridgeToken: () => __TAURI_INVOKE<string | null>("get_local_bridge_token"),
-	approveLocalFullToken: () => typedError<string | null, string>(__TAURI_INVOKE("approve_local_full_token")),
+	localBridgeFetch: (path: string, method: string | null, headers: { [key in string]: string } | null, body: string | null) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("local_bridge_fetch", { path, method, headers, body })),
+	getMcpStatus: () => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("get_mcp_status")),
+	previewMigrationBundle: (body: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("preview_migration_bundle", { body })),
+	stopPlugin: (pluginId: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("stop_plugin", { pluginId })),
+	revealMcpToken: (kind: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("reveal_mcp_token", { kind })),
+	triggerMcpKillSwitch: (rotateTokens: boolean | null) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("trigger_mcp_kill_switch", { rotateTokens })),
+	authorizeBridgeIframe: (nonce: string) => typedError<string | null, string>(__TAURI_INVOKE("authorize_bridge_iframe", { nonce })),
+	setNativePluginPolicy: (allowNativePlugins: boolean) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("set_native_plugin_policy", { allowNativePlugins })),
+	approvePlugin: (pluginId: string, expectedHash: string, expectedPermissions: string[], enable: boolean) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("approve_plugin", { pluginId, expectedHash, expectedPermissions, enable })),
+	togglePlugin: (pluginId: string, enabled: boolean) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("toggle_plugin", { pluginId, enabled })),
+	installPluginPackage: (mode: string, payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("install_plugin_package", { mode, payloadJson })),
+	updateMcpConfig: (patchJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("update_mcp_config", { patchJson })),
+	manageMcpLocalToken: (payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("manage_mcp_local_token", { payloadJson })),
+	rotateMcpToken: () => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("rotate_mcp_token")),
+	setMcpR18Mode: (mode: string, acknowledgedWarning: boolean) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("set_mcp_r18_mode", { mode, acknowledgedWarning })),
+	clearMcpAuditLog: () => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("clear_mcp_audit_log")),
+	importMigrationBundle: (bundleJson: string, mode: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("import_migration_bundle", { bundleJson, mode })),
+	exportMigrationBundle: (clientPrefsJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("export_migration_bundle", { clientPrefsJson })),
+	uninstallPlugin: (pluginId: string, deleteStorage: boolean) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("uninstall_plugin", { pluginId, deleteStorage })),
+	purgePluginStorage: (pluginId: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("purge_plugin_storage", { pluginId })),
+	testMcpRestStatus: () => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("test_mcp_rest_status")),
+	openPluginsFolder: () => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("open_plugins_folder")),
+	openPluginFolder: (pluginId: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("open_plugin_folder", { pluginId })),
+	openExtensionFolder: () => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("open_extension_folder")),
+	openExtensionGuide: (lang: string | null) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("open_extension_guide", { lang })),
+	saveUnityProjects: (projectsJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("save_unity_projects", { projectsJson })),
+	sendToUnity: (payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("send_to_unity", { payloadJson })),
+	sendOutfitToUnity: (outfitId: string, payloadJson: string) => typedError<LocalBridgeFetchResponse, string>(__TAURI_INVOKE("send_outfit_to_unity", { outfitId, payloadJson })),
 };
 
 /** Events */
@@ -183,6 +209,17 @@ export type BoothAssetInfo = {
 	estimatedAssetType: AssetType | null,
 };
 
+export type BridgePortCheckResult = {
+	port: number,
+	state: BridgePortState,
+	isAvailable: boolean,
+	conflictWarning: string | null,
+	suggestedPort: number | null,
+	bridgeVersion: string | null,
+};
+
+export type BridgePortState = "free" | "occupiedByBridge" | "occupiedByOther" | "invalidRange" | "reservedTestPort";
+
 export type CustomLanguageFileLoadResult = CustomLanguageFileLoadResult_Serialize | CustomLanguageFileLoadResult_Deserialize;
 
 export type CustomLanguageFileLoadResult_Deserialize = {
@@ -254,33 +291,30 @@ export type LoadResult = {
 	message: string | null,
 };
 
-export type BridgePortCheckResult = {
-	port: number,
-	state: BridgePortState,
-	isAvailable: boolean,
-	conflictWarning: string | null,
-	suggestedPort: number | null,
-	bridgeVersion: string | null,
+export type LocalBridgeFetchResponse = {
+	status: number,
+	contentType: string | null,
+	bodyBase64: string,
 };
 
-export type BridgePortState = "free" | "occupiedByBridge" | "occupiedByOther" | "invalidRange" | "reservedTestPort";
+export type LocalBridgeStatus = LocalBridgeStatus_Serialize | LocalBridgeStatus_Deserialize;
 
-export type LocalBridgeStatus = {
+export type LocalBridgeStatus_Deserialize = {
 	running: boolean,
 	exeFound: boolean,
 	port: number,
 	binaryPath: string | null,
 	error: string | null,
+	warning: string | null,
 };
 
-export type SetBridgePortResult = {
-	ok: boolean,
+export type LocalBridgeStatus_Serialize = {
+	running: boolean,
+	exeFound: boolean,
 	port: number,
-	previousPort: number,
-	errorCode: string | null,
-	conflictWarning: string | null,
-	suggestedPort: number | null,
-	restarted: boolean,
+	binaryPath: string | null,
+	error: string | null,
+	warning?: string | null,
 };
 
 export type LocalizationData = LocalizationData_Serialize | LocalizationData_Deserialize;
@@ -405,6 +439,16 @@ export type ResetApplicationRequest = {
 	resetPreferences: boolean,
 	deleteMetadata: boolean,
 	deleteAssetData: boolean,
+};
+
+export type SetBridgePortResult = {
+	ok: boolean,
+	port: number,
+	previousPort: number,
+	errorCode: string | null,
+	conflictWarning: string | null,
+	suggestedPort: number | null,
+	restarted: boolean,
 };
 
 export type SimplifiedDirEntry = {

@@ -2,12 +2,44 @@ import path from 'path'
 import { defineConfig } from 'vitest/config'
 import viteReact from '@vitejs/plugin-react'
 import { TanStackRouterVite } from '@tanstack/router-plugin/vite'
+import { plusPlugin } from './scripts/bundle-plus.mjs'
 
 const host = process.env.TAURI_DEV_HOST
 
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
-  plugins: [TanStackRouterVite(), viteReact()],
+  plugins: [plusPlugin(), TanStackRouterVite(), viteReact()],
+
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // 複数のグループが使う React とグラフの計算処理を先に分離する。
+          groups: [
+            {
+              name: 'react',
+              test: /\/node_modules\/(?:react|react-dom|scheduler|use-sync-external-store)\//,
+            },
+            { name: 'router', test: /\/node_modules\/@tanstack\// },
+            { name: 'chart-scales', test: /\/node_modules\/d3-[^/]+\// },
+            { name: 'charts', test: /\/node_modules\/recharts\// },
+            {
+              name: 'ui',
+              test: /\/node_modules\/(?:@radix-ui|cmdk|lucide-react)\//,
+            },
+            {
+              name: 'forms',
+              test: /\/node_modules\/(?:react-hook-form|@hookform|zod)\//,
+            },
+            {
+              name: 'translations',
+              test: /\/src\/(?:locales\/|lib\/plus-i18n\.ts$)/,
+            },
+          ],
+        },
+      },
+    },
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

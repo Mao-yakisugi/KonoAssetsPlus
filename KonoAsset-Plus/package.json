@@ -6,6 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "bundle:plus": "node scripts/bundle-plus.mjs --write",
+    "verify:plus": "node --test scripts/verify-static-html.test.mjs && node scripts/bundle-plus.mjs",
+    "verify:dist-sync": "node scripts/verify-public-dist-sync.mjs",
+    "verify:updater-config": "node scripts/verify-updater-config.mjs",
+    "verify:bridge-sync": "node scripts/verify-bridge-sync.mjs",
+    "before-tauri-build": "node scripts/verify-bridge-sync.mjs --sync && pnpm build && pnpm run verify:dist-sync",
     "preview": "vite preview",
     "tauri": "tauri",
     "lint": "eslint src/",
@@ -105,8 +111,8 @@
   "devEngines": {
     "runtime": {
       "name": "node",
-      "version": "26.14.0",
-      "onFail": "download"
+      "version": ">=26.0.0 <27",
+      "onFail": "error"
     }
   }
 }

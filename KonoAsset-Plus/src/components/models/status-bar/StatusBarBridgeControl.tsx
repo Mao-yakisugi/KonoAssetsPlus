@@ -13,6 +13,7 @@ import {
 } from '@/lib/bindings'
 import { usePlusI18n } from '@/lib/plus-i18n'
 import { isExtDisabled, useAssetBoxStore } from '@/stores/AssetBoxStore'
+import { fetchBridgeCommand, toBridgeResponse, openVerifiedBridge } from './fetchBridgeCommand'
 import {
   AlertCircle,
   ExternalLink,
@@ -22,16 +23,51 @@ import {
 } from 'lucide-react'
 
 const DEFAULT_PORT = 18321
+const RESERVED_TEST_PORT = 18322
 const POLL_INTERVAL_MS = 10_000
+
+let verifiedManagedBridgePort: number | null = null
+
+function isValidManagedPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== RESERVED_TEST_PORT
+}
+
+function getVerifiedBridgeOrigin(): string | null {
+  return verifiedManagedBridgePort !== null ? `http://127.0.0.1:${verifiedManagedBridgePort}` : null
+}
 
 type KapBridgeWindow = Window & {
   __KAP_BRIDGE_PORT__?: number
   __KAP_BRIDGE_URL__?: string
   __KAP_BRIDGE_IPC__?: Readonly<{
+    getVerifiedOrigin: () => string | null
     checkPort: (port: number) => Promise<BridgePortCheckResult>
     setPort: (port: number) => Promise<SetBridgePortResult>
     authorizedFetch: (url: string, init?: RequestInit) => Promise<Response>
-    approveLocalFullToken: () => Promise<string | null>
+    revealMcpToken: (kind: 'read_only' | 'local_full') => Promise<Response>
+    triggerMcpKillSwitch: (rotateTokens?: boolean) => Promise<Response>
+    authorizeBridgeIframe: (iframe?: HTMLIFrameElement | null, nonce?: string) => Promise<string | null>
+    setNativePluginPolicy: (allowNativePlugins: boolean) => Promise<Response>
+    approvePlugin: (pluginId: string, expectedHash: string, expectedPermissions: string[], enable: boolean) => Promise<Response>
+    togglePlugin: (pluginId: string, enabled: boolean) => Promise<Response>
+    installPluginPackage: (mode: 'zip' | 'files' | 'bundled', payload: Record<string, unknown>) => Promise<Response>
+    updateMcpConfig: (patch: Record<string, unknown>) => Promise<Response>
+    manageMcpLocalToken: (payload: Record<string, unknown>) => Promise<Response>
+    rotateMcpToken: () => Promise<Response>
+    setMcpR18Mode: (mode: 'off', acknowledgedWarning: boolean) => Promise<Response>
+    clearMcpAuditLog: () => Promise<Response>
+    importMigrationBundle: (bundle: unknown, mode: 'merge' | 'replace') => Promise<Response>
+    exportMigrationBundle: (clientPrefs: unknown) => Promise<Response>
+    uninstallPlugin: (pluginId: string, deleteStorage: boolean) => Promise<Response>
+    purgePluginStorage: (pluginId: string) => Promise<Response>
+    testMcpRestStatus: () => Promise<Response>
+    openPluginsFolder: () => Promise<Response>
+    openPluginFolder: (pluginId: string) => Promise<Response>
+    openExtensionFolder: () => Promise<Response>
+    openExtensionGuide: (lang?: string | null) => Promise<Response>
+    saveUnityProjects: (payload: Record<string, unknown>) => Promise<Response>
+    sendToUnity: (payload: Record<string, unknown>) => Promise<Response>
+    sendOutfitToUnity: (outfitId: string, payload: Record<string, unknown>) => Promise<Response>
   }>
 }
 
@@ -45,10 +81,11 @@ function getKnownPort(): number {
   return DEFAULT_PORT
 }
 
-function syncBridgeGlobals(port: number) {
+function syncBridgeGlobals(port: number, verified: boolean) {
   if (typeof window === 'undefined') return
-  const validPort =
-    Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_PORT
+  const previousVerifiedPort = verifiedManagedBridgePort
+  const validPort = isValidManagedPort(port) ? port : DEFAULT_PORT
+  verifiedManagedBridgePort = verified && isValidManagedPort(port) ? port : null
   const nextUrl = `http://127.0.0.1:${validPort}`
   const win = window as KapBridgeWindow
   const changed =
@@ -66,10 +103,10 @@ function syncBridgeGlobals(port: number) {
   } catch {
     // non-writable global protected by konoasset-plus.js
   }
-  if (changed) {
+  if (changed || previousVerifiedPort !== verifiedManagedBridgePort) {
     window.dispatchEvent(
       new CustomEvent('kap:bridge-url-changed', {
-        detail: { port: validPort, url: nextUrl },
+        detail: { port: validPort, url: nextUrl, verified: verifiedManagedBridgePort !== null },
       }),
     )
   }
@@ -78,40 +115,27 @@ function syncBridgeGlobals(port: number) {
 async function probeBridgeStatus(): Promise<LocalBridgeStatus> {
   try {
     const st = await commands.getLocalBridgeStatus()
-    syncBridgeGlobals(st.port || DEFAULT_PORT)
+    syncBridgeGlobals(st.port, Boolean(st.running))
     return st
   } catch {
+    verifiedManagedBridgePort = null
     const fallbackPort = getKnownPort()
-    try {
-      const res = await fetch(`http://127.0.0.1:${fallbackPort}/api/health`, {
-        cache: 'no-store',
-      })
-      return {
-        running: res.ok,
-        exeFound: true,
-        port: fallbackPort,
-        binaryPath: null,
-        error: null,
-      }
-    } catch {
-      return {
-        running: false,
-        exeFound: true,
-        port: fallbackPort,
-        binaryPath: null,
-        error: null,
-      }
+    return {
+      running: false,
+      exeFound: true,
+      port: fallbackPort,
+      binaryPath: null,
+      error: null,
     }
   }
 }
 
 export const StatusBarBridgeControl: FC = () => {
   const { pt } = usePlusI18n()
-  const boxAvailable = useAssetBoxStore((s) => s.available)
   const loadBoxes = useAssetBoxStore((s) => s.loadBoxes)
 
   const [status, setStatus] = useState<LocalBridgeStatus>({
-    running: boxAvailable,
+    running: false,
     exeFound: true,
     port: getKnownPort(),
     binaryPath: null,
@@ -144,25 +168,22 @@ export const StatusBarBridgeControl: FC = () => {
         }
         return port
       }
-      // SEC-04: 生トークンを window.__KAP_BRIDGE_IPC__ へ露出せず、クロージャ内のみで認証済み fetch を完結させる。
-      let cachedTokenPromise: Promise<string> | null = null
-      const getBridgeTokenInternal = (forceRefresh = false): Promise<string> => {
-        if (forceRefresh) cachedTokenPromise = null
-        if (!cachedTokenPromise) {
-          cachedTokenPromise = commands
-            .getLocalBridgeToken()
-            .then((tok) => {
-              if (typeof tok === 'string' && tok.length > 0) return tok
-              throw new Error('Bridge token unavailable via Tauri IPC')
-            })
-            .catch((err) => {
-              cachedTokenPromise = null
-              throw err
-            })
+      const normalizeBridgePath = (url: string): string => {
+        if (url.startsWith('/')) return url
+        let parsed: URL
+        try {
+          parsed = new URL(url)
+        } catch {
+          throw new Error('Invalid bridge destination')
         }
-        return cachedTokenPromise
+        const expectedOrigin = `http://127.0.0.1:${getKnownPort()}`
+        if (parsed.origin !== expectedOrigin) {
+          throw new Error('Invalid bridge destination')
+        }
+        return `${parsed.pathname}${parsed.search}`
       }
       const ipc = Object.freeze({
+        getVerifiedOrigin: () => getVerifiedBridgeOrigin(),
         checkPort: async (port: number) => {
           const res = await commands.checkLocalBridgePort(validatePortArg(port))
           if (res.status === 'error') throw new Error(res.error)
@@ -171,68 +192,155 @@ export const StatusBarBridgeControl: FC = () => {
         setPort: async (port: number) => {
           const res = await commands.setLocalBridgePort(validatePortArg(port))
           if (res.status === 'error') throw new Error(res.error)
-          if (res.data.ok) {
-            cachedTokenPromise = null
-            syncBridgeGlobals(res.data.port)
-          }
+          verifiedManagedBridgePort = null
+          await checkStatus()
           return res.data
         },
         authorizedFetch: async (url: string, init: RequestInit = {}): Promise<Response> => {
-          let parsed: URL
-          try {
-            parsed = new URL(url)
-          } catch {
-            throw new Error('Invalid bridge destination')
-          }
-          const expectedOrigin = `http://127.0.0.1:${getKnownPort()}`
-          if (parsed.origin !== expectedOrigin) {
-            throw new Error('Invalid bridge destination')
-          }
-          const runWithToken = (tok: string) => {
-            const headers = new Headers(init.headers)
-            headers.set('X-KonoAsset-Token', tok)
-            return fetch(parsed.href, {
-              ...init,
-              headers,
-              credentials: 'omit',
-              redirect: 'error',
+          const path = normalizeBridgePath(url)
+          const method = (init.method ?? 'GET').toUpperCase()
+          const headersObj: Record<string, string> = {}
+          if (init.headers) {
+            new Headers(init.headers).forEach((value, key) => {
+              headersObj[key] = value
             })
           }
-          const currentPromise = getBridgeTokenInternal(false)
-          const token = await currentPromise
-          const res = await runWithToken(token)
-          if (res.status === 401) {
-            if (cachedTokenPromise === currentPromise) {
-              cachedTokenPromise = null
-            }
-            const refreshed = await getBridgeTokenInternal(true)
-            return runWithToken(refreshed)
-          }
-          return res
+          const body =
+            typeof init.body === 'string'
+              ? init.body
+              : init.body == null
+                ? null
+                : String(init.body)
+          const res = await fetchBridgeCommand(path, method, headersObj, body)
+          return toBridgeResponse(res)
         },
-        authorizeBridgeIframe: async (iframe: HTMLIFrameElement | null): Promise<boolean> => {
+        revealMcpToken: async (kind: 'read_only' | 'local_full'): Promise<Response> => {
+          const res = await commands.revealMcpToken(kind)
+          return toBridgeResponse(res)
+        },
+        triggerMcpKillSwitch: async (rotateTokens = true): Promise<Response> => {
+          const res = await commands.triggerMcpKillSwitch(rotateTokens)
+          return toBridgeResponse(res)
+        },
+        authorizeBridgeIframe: async (iframe?: HTMLIFrameElement | null, nonce?: string): Promise<string | null> => {
           if (!iframe || iframe.tagName !== 'IFRAME' || iframe.id !== 'kp-iframe' || !iframe.contentWindow) {
-            return false
+            return null
           }
-          const expectedOrigin = `http://127.0.0.1:${getKnownPort()}`
+          const verifiedOrigin = getVerifiedBridgeOrigin()
+          if (!verifiedOrigin || !iframe.src) {
+            return null
+          }
           try {
-            if (!iframe.src || new URL(iframe.src).origin !== expectedOrigin) {
-              return false
+            if (new URL(iframe.src).origin !== verifiedOrigin) {
+              return null
             }
           } catch {
-            return false
+            return null
           }
-          const token = await getBridgeTokenInternal(false)
-          if (iframe.contentWindow) {
-            iframe.contentWindow.postMessage({ type: 'kap-bridge-token', token }, expectedOrigin)
-            return true
+          if (typeof nonce !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) {
+            return null
           }
-          return false
-        },
-        approveLocalFullToken: async () => {
-          const res = await commands.approveLocalFullToken()
+          const res = await commands.authorizeBridgeIframe(nonce)
           if (res.status === 'error') throw new Error(res.error)
           return res.data
+        },
+        setNativePluginPolicy: async (allowNativePlugins: boolean): Promise<Response> => {
+          const res = await commands.setNativePluginPolicy(Boolean(allowNativePlugins))
+          return toBridgeResponse(res)
+        },
+        approvePlugin: async (
+          pluginId: string,
+          expectedHash: string,
+          expectedPermissions: string[],
+          enable: boolean,
+        ): Promise<Response> => {
+          const res = await commands.approvePlugin(pluginId, expectedHash, expectedPermissions, Boolean(enable))
+          return toBridgeResponse(res)
+        },
+        togglePlugin: async (pluginId: string, enabled: boolean): Promise<Response> => {
+          const res = await commands.togglePlugin(pluginId, Boolean(enabled))
+          return toBridgeResponse(res)
+        },
+        installPluginPackage: async (
+          mode: 'zip' | 'files' | 'bundled',
+          payload: Record<string, unknown>,
+        ): Promise<Response> => {
+          const res = await commands.installPluginPackage(mode, JSON.stringify(payload))
+          return toBridgeResponse(res)
+        },
+        updateMcpConfig: async (patch: Record<string, unknown>): Promise<Response> => {
+          const res = await commands.updateMcpConfig(JSON.stringify(patch))
+          return toBridgeResponse(res)
+        },
+        manageMcpLocalToken: async (payload: Record<string, unknown>): Promise<Response> => {
+          const res = await commands.manageMcpLocalToken(JSON.stringify(payload))
+          return toBridgeResponse(res)
+        },
+        rotateMcpToken: async (): Promise<Response> => {
+          const res = await commands.rotateMcpToken()
+          return toBridgeResponse(res)
+        },
+        setMcpR18Mode: async (
+          mode: 'off',
+          acknowledgedWarning: boolean,
+        ): Promise<Response> => {
+          const res = await commands.setMcpR18Mode(mode, Boolean(acknowledgedWarning))
+          return toBridgeResponse(res)
+        },
+        clearMcpAuditLog: async (): Promise<Response> => {
+          const res = await commands.clearMcpAuditLog()
+          return toBridgeResponse(res)
+        },
+        importMigrationBundle: async (
+          bundle: unknown,
+          mode: 'merge' | 'replace',
+        ): Promise<Response> => {
+          const res = await commands.importMigrationBundle(JSON.stringify(bundle), mode)
+          return toBridgeResponse(res)
+        },
+        exportMigrationBundle: async (clientPrefs: unknown): Promise<Response> => {
+          const res = await commands.exportMigrationBundle(JSON.stringify(clientPrefs ?? {}))
+          return toBridgeResponse(res)
+        },
+        uninstallPlugin: async (pluginId: string, deleteStorage: boolean): Promise<Response> => {
+          const res = await commands.uninstallPlugin(pluginId, Boolean(deleteStorage))
+          return toBridgeResponse(res)
+        },
+        purgePluginStorage: async (pluginId: string): Promise<Response> => {
+          const res = await commands.purgePluginStorage(pluginId)
+          return toBridgeResponse(res)
+        },
+        testMcpRestStatus: async (): Promise<Response> => {
+          const res = await commands.testMcpRestStatus()
+          return toBridgeResponse(res)
+        },
+        openPluginsFolder: async (): Promise<Response> => {
+          const res = await commands.openPluginsFolder()
+          return toBridgeResponse(res)
+        },
+        openPluginFolder: async (pluginId: string): Promise<Response> => {
+          const res = await commands.openPluginFolder(pluginId)
+          return toBridgeResponse(res)
+        },
+        openExtensionFolder: async (): Promise<Response> => {
+          const res = await commands.openExtensionFolder()
+          return toBridgeResponse(res)
+        },
+        openExtensionGuide: async (lang?: string | null): Promise<Response> => {
+          const res = await commands.openExtensionGuide(lang ?? null)
+          return toBridgeResponse(res)
+        },
+        saveUnityProjects: async (payload: Record<string, unknown>): Promise<Response> => {
+          const res = await commands.saveUnityProjects(JSON.stringify(payload ?? {}))
+          return toBridgeResponse(res)
+        },
+        sendToUnity: async (payload: Record<string, unknown>): Promise<Response> => {
+          const res = await commands.sendToUnity(JSON.stringify(payload ?? {}))
+          return toBridgeResponse(res)
+        },
+        sendOutfitToUnity: async (outfitId: string, payload: Record<string, unknown>): Promise<Response> => {
+          const res = await commands.sendOutfitToUnity(outfitId, JSON.stringify(payload ?? {}))
+          return toBridgeResponse(res)
         },
       })
       Object.defineProperty(win, '__KAP_BRIDGE_IPC__', {
@@ -242,26 +350,12 @@ export const StatusBarBridgeControl: FC = () => {
         enumerable: false,
       })
     }
-    const onUrlChanged = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ port?: number }>).detail
-      if (detail?.port && Number.isInteger(detail.port)) {
-        setStatus((prev) =>
-          prev.port === detail.port ? prev : { ...prev, port: detail.port! },
-        )
-      }
-      void checkStatus()
-    }
+    const onUrlChanged = () => void checkStatus()
     window.addEventListener('kap:bridge-url-changed', onUrlChanged)
     return () => {
       window.removeEventListener('kap:bridge-url-changed', onUrlChanged)
     }
   }, [checkStatus])
-
-  useEffect(() => {
-    if (boxAvailable) {
-      setStatus((prev) => (prev.running ? prev : { ...prev, running: true }))
-    }
-  }, [boxAvailable])
 
   useEffect(() => {
     if (isExtDisabled()) return
@@ -281,7 +375,7 @@ export const StatusBarBridgeControl: FC = () => {
     setStarting(true)
     try {
       const next = await commands.startLocalBridge()
-      syncBridgeGlobals(next.port || DEFAULT_PORT)
+      syncBridgeGlobals(next.port, Boolean(next.running))
       setStatus(next)
       if (next.running) {
         await loadBoxes()
@@ -299,12 +393,11 @@ export const StatusBarBridgeControl: FC = () => {
     }
   }
 
-  const handleOpenWeb = () => {
-    window.open(
-      `http://127.0.0.1:${port}`,
-      '_blank',
-      'noopener,noreferrer',
-    )
+  const handleOpenWeb = async () => {
+    const next = await checkStatus()
+    if (!openVerifiedBridge(next, getVerifiedBridgeOrigin())) {
+      setStatus({ ...next, running: false, error: next.error || pt('bridge.stoppedTitle') })
+    }
   }
 
   if (status.running) {

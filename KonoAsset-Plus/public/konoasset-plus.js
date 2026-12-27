@@ -1,15 +1,19 @@
 /* KonoAsset+Plus unified UI module (v1.0.0) */
+/* 編集元は plus/ です。変更後に pnpm run bundle:plus で再生成してください。 */
 (() => {
   if (window.__KAP_NO_EXT__ || window.__KONOASSET_PLUS_LOADED__ || new URLSearchParams(location.search).has("noext")) return;
   window.__KONOASSET_PLUS_LOADED__ = true;
 
-  const STORAGE_KEY = "konoassets_plus_settings_v1";
-  const LEGACY_THEME_KEY = "konoasset_plus_theme_v3";
-  const LEGACY_ACCENT_KEY = "konoassets_plus_accent_theme";
+  // plus/bridge/endpoint.js
   const DEFAULT_BRIDGE_PORT = 18321;
   const RESERVED_TEST_PORT = 18322;
+  const MIN_BRIDGE_PORT = 1024;
+  const MAX_BRIDGE_PORT = 65535;
+  function isBridgePortInRange(p) {
+    return Number.isInteger(p) && p >= MIN_BRIDGE_PORT && p <= MAX_BRIDGE_PORT;
+  }
   function isValidBridgePort(p) {
-    return Number.isInteger(p) && p >= 1024 && p <= 65535 && p !== RESERVED_TEST_PORT;
+    return isBridgePortInRange(p) && p !== RESERVED_TEST_PORT;
   }
   function readInitialBridgePort() {
     const p = Number(window.__KAP_BRIDGE_PORT__);
@@ -31,7 +35,7 @@
       enumerable: false,
     });
     Object.defineProperty(window, "__KAP_BRIDGE_URL__", {
-      get: () => `http://127.0.0.1:${_bridgePort}`,
+      get: getBridgeUrl,
       configurable: false,
       enumerable: false,
     });
@@ -39,11 +43,108 @@
   function getBridgePort() {
     return _bridgePort;
   }
+  function getVerifiedBridgeOrigin(candidateOrigin) {
+    if (!isValidBridgePort(_bridgePort)) {
+      throw new Error("Invalid bridge port");
+    }
+    const expectedOrigin = `http://127.0.0.1:${_bridgePort}`;
+    if (candidateOrigin === undefined || candidateOrigin === null) {
+      return expectedOrigin;
+    }
+    if (typeof candidateOrigin !== "string" || !candidateOrigin) {
+      throw new Error("Invalid bridge origin");
+    }
+    let parsed;
+    try {
+      parsed = new URL(candidateOrigin);
+    } catch {
+      throw new Error("Invalid bridge origin");
+    }
+    const port = Number(parsed.port);
+    if (
+      parsed.protocol !== "http:" ||
+      parsed.hostname !== "127.0.0.1" ||
+      !isValidBridgePort(port) ||
+      parsed.origin !== expectedOrigin
+    ) {
+      throw new Error("Invalid bridge origin");
+    }
+    return expectedOrigin;
+  }
+  function buildVerifiedBridgeUrl(pathWithQueryAndHash, candidateOrigin) {
+    const origin = getVerifiedBridgeOrigin(candidateOrigin);
+    if (
+      typeof pathWithQueryAndHash !== "string" ||
+      !pathWithQueryAndHash.startsWith("/") ||
+      pathWithQueryAndHash.startsWith("//") ||
+      /[\r\n\0]/.test(pathWithQueryAndHash)
+    ) {
+      throw new Error("Invalid bridge path");
+    }
+    const built = new URL(pathWithQueryAndHash, origin);
+    if (built.origin !== origin) {
+      throw new Error("Invalid bridge origin");
+    }
+    return built.href;
+  }
+  function getVerifiedManagedIframeOrigin() {
+    const ipc = window.__KAP_BRIDGE_IPC__;
+    if (ipc && typeof ipc.getVerifiedOrigin === "function") {
+      const managed = ipc.getVerifiedOrigin();
+      if (typeof managed !== "string" || !managed) return null;
+      try {
+        return getVerifiedBridgeOrigin(managed);
+      } catch {
+        return null;
+      }
+    }
+    try {
+      return getVerifiedBridgeOrigin();
+    } catch {
+      return null;
+    }
+  }
+  function setVerifiedBridgeIframeSrc(iframe, pathWithQueryAndHash) {
+    if (!iframe) return false;
+    const targetOrigin = getVerifiedManagedIframeOrigin();
+    if (!targetOrigin) return false;
+    try {
+      iframe.src = buildVerifiedBridgeUrl(pathWithQueryAndHash, targetOrigin);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function postMessageToBridgeIframe(iframe, payload) {
+    if (!iframe || !iframe.contentWindow || !iframe.src) return false;
+    const targetOrigin = getVerifiedManagedIframeOrigin();
+    if (!targetOrigin) return false;
+    try {
+      if (new URL(iframe.src).origin !== targetOrigin) return false;
+    } catch {
+      return false;
+    }
+    iframe.contentWindow.postMessage(payload, targetOrigin);
+    return true;
+  }
+  try {
+    Object.defineProperty(window, "__KAP_VERIFY_BRIDGE_ORIGIN__", {
+      value: getVerifiedBridgeOrigin,
+      writable: false,
+      configurable: false,
+      enumerable: false,
+    });
+    Object.defineProperty(window, "__KAP_BUILD_BRIDGE_URL__", {
+      value: buildVerifiedBridgeUrl,
+      writable: false,
+      configurable: false,
+      enumerable: false,
+    });
+  } catch {}
   function getBridgeUrl() {
-    return `http://127.0.0.1:${_bridgePort}`;
+    return getVerifiedBridgeOrigin();
   }
   let BRIDGE_URL = getBridgeUrl();
-  let session;
   function syncBridgeEndpointFromGlobals(portOverride) {
     if (isValidBridgePort(portOverride)) {
       _bridgePort = portOverride;
@@ -51,9 +152,11 @@
     const nextUrl = getBridgeUrl();
     if (nextUrl !== BRIDGE_URL) {
       BRIDGE_URL = nextUrl;
-      session = null;
       const f = document.getElementById("kp-iframe");
-      if (f && f.dataset.loaded) f.src = `${BRIDGE_URL}/?lang=${getActiveUiLang()}`;
+      if (f && f.dataset.loaded && !setVerifiedBridgeIframeSrc(f, `/?lang=${encodeURIComponent(getActiveUiLang())}`)) {
+        f.removeAttribute("src");
+        delete f.dataset.loaded;
+      }
       const mcpEl = document.getElementById("kp-mcp-endpoint");
       if (mcpEl && /^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(mcpEl.textContent || "")) mcpEl.textContent = `${BRIDGE_URL}/mcp`;
       const restEl = document.getElementById("kp-mcp-rest-base");
@@ -70,68 +173,43 @@
     });
   }
 
-  function fetchBridgeApiToken(forceRefresh = false) {
-    syncBridgeEndpointFromGlobals();
-    if (forceRefresh) session = null;
-    if (!session) {
-      session = Promise.resolve()
-        .then(async () => {
-          const ipc = window.__KAP_BRIDGE_IPC__;
-          if (ipc && typeof ipc.getToken === "function") {
-            const tok = await ipc.getToken();
-            if (typeof tok === "string" && tok.length > 0) return tok;
-          }
-          if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {
-            const tok = await window.__TAURI_INTERNALS__.invoke("get_local_bridge_token");
-            if (typeof tok === "string" && tok.length > 0) return tok;
-          }
-          throw new Error("Bridge token unavailable via Tauri IPC");
-        })
-        .catch(err => { session = null; throw err; });
-    }
-    return session;
-  }
   async function _bridgeFetch(url, options = {}) {
     syncBridgeEndpointFromGlobals();
-    if (new URL(url).origin !== BRIDGE_URL) throw new Error("Invalid bridge destination");
+    if (new URL(url).origin !== getVerifiedBridgeOrigin()) throw new Error("Invalid bridge destination");
     const ipc = window.__KAP_BRIDGE_IPC__;
-    if (ipc && typeof ipc.authorizedFetch === "function") {
-      const { _tokenRetried, ...fetchInit } = options;
-      return ipc.authorizedFetch(url, fetchInit);
+    if (!ipc || typeof ipc.authorizedFetch !== "function") {
+      throw new Error("Bridge IPC unavailable");
     }
-    const currentSession = fetchBridgeApiToken(false);
-    const token = await currentSession;
-    const headers = { ...options.headers, "X-KonoAsset-Token": token };
-    const response = await fetch(url, { ...options, headers, redirect:"error" });
-    if (response.status === 401) {
-      if (session === currentSession) {
-        session = null;
-      }
-      if (!options._tokenRetried) {
-        const refreshed = await fetchBridgeApiToken(session === null);
-        const retryHeaders = { ...options.headers, "X-KonoAsset-Token": refreshed };
-        return fetch(url, { ...options, headers: retryHeaders, redirect:"error" });
-      }
-    }
-    return response;
+    return ipc.authorizedFetch(url, options);
   }
-  const EXTENSION_LANGS = ["ja", "en", "ko", "zh-CN", "zh-TW"];
-  const MAX_CUSTOM_CSS_CHARS = 65536;
-  const MAX_BG_URL_CHARS = 2048;
-  const MAX_BG_DATA_IMAGE_CHARS = 256 * 1024;
+  function requireBridgeIpc(method) {
+    const ipc = window.__KAP_BRIDGE_IPC__;
+    if (!ipc || typeof ipc[method] !== "function") {
+      throw new Error(`Dedicated bridge IPC (${method}) unavailable`);
+    }
+    return ipc;
+  }
 
-  const DEFAULT_SETTINGS = {
-    themeEnabled: true,
-    preset: "default",
-    accentMode: "skyblue",
-    uiLang: "auto",
-    bgImageUrl: "",
-    bgOpacity: 0.25,
-    bgBlur: 6,
-    customCss: "",
-    onboardingDone: false,
-  };
+  // plus/i18n/languages.js
+  const EXTENSION_LANGS = Object.freeze(["ja", "en", "ko", "zh-CN", "zh-TW"]);
+  function normalizeLang(raw) {
+    const low = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+    if (low === "ja" || low.startsWith("ja-")) return "ja";
+    if (low === "en" || low.startsWith("en-")) return "en";
+    if (low === "ko" || low.startsWith("ko-")) return "ko";
+    if (low === "zh-tw" || low === "zh-hk" || low === "zh-mo" || low.startsWith("zh-hant")) return "zh-TW";
+    if (low === "zh" || low === "zh-cn" || low === "zh-sg" || low.startsWith("zh-hans")) return "zh-CN";
+    return "ja";
+  }
 
+  let appLanguage = document.documentElement.lang || navigator.language || "ja";
+  function resolveUiLang(s) {
+    const pref = (s && s.uiLang) || "auto";
+    if (pref !== "auto") return normalizeLang(pref);
+    return normalizeLang(appLanguage);
+  }
+
+  // plus/theme/presets.js
   const PRESETS = {
     default: { labelKey: "default", css: "" },
     original_pink: { labelKey: "original_pink", css: "" },
@@ -321,183 +399,24 @@
     }
   `;
 
-  const TUTORIAL_FALLBACK_LOCALES = {
-    "ja": {
-      "tut.stepLabel": "ステップ {current} / {total}",
-      "tut.prev": "戻る",
-      "tut.next": "次へ",
-      "tut.done": "完了",
-      "tut.skip": "スキップ",
-      "tut.s1.title": "ようこそ＆言語設定",
-      "tut.s1.body": "KonoAsset+Plus は本家 KonoAsset の metadata/*.json (v3) を壊さない非破壊方式で拡張機能を提供します。まずは上のドロップダウンから表示言語を選んでください（ダッシュボードにも即時同期されます）。",
-      "tut.s2.title": "拡張設定＆ローカルブリッジ確認",
-      "tut.s2.body": "「ローカルブリッジ連携」の状態バッジを確認してください。アプリ起動時に自動起動します。未起動のときだけ KonoAsset-Ext\\Start_Bridge.bat を実行してから「状態を再確認」を押してください。",
-      "tut.s3.title": "テーマ・カスタムCSS",
-      "tut.s3.body": "初期設定は水色アクセントです。プリセットから「本家ピンク（Original Pink）」やダーク系・桜テーマ・カスタムCSS・背景画像をいつでも切り替えられます。",
-      "tut.s4.title": "拡張機能ダッシュボードの開き方・見方",
-      "tut.s4.body": "「拡張機能ダッシュボード」タブを開くとアプリ内でそのまま操作できます（通常ブラウザから http://127.0.0.1:18321 でも開けます）。上部グループタブから「アセット整理」「コーデ・Unity」「保守・監視」「設定」を切り替えられます。",
-      "tut.s5.title": "Web 連携（Chrome / Edge ブラウザ拡張の導入）",
-      "tut.s5.body": "BOOTH と自動連携する手順：① 下の「chrome://extensions をコピー」で拡張ページを開き「デベロッパー モード」を ON ②「拡張フォルダのパスをコピー」を押す ③「パッケージ化されていない拡張機能を読み込む」で貼り付けて extension フォルダを選択。導入後は自動で接続を検知します。",
-      "tut.s6.title": "BOOTH取り込み設定（所有済みのみ）",
-      "tut.s6.body": "ライブラリ・購入履歴・ギフトの無料配布は自動で取り込めます。閲覧しただけの未購入ページは既定では登録されないため、履歴が散らかりません。必要な場合だけトグルをオンにしてください。",
-      "tut.s7.title": "アセット整理・自動分別",
-      "tut.s7.body": "ダッシュボードの「アセット整理」グループで、カテゴリ自動分別・共通素体タグ付け・関連順ソートが使えます。検索語や基準アバターを選ぶと関連度の高いアイテムから並びます。",
-      "tut.s8.title": "コーデ・Unity受け渡し・MCP連携",
-      "tut.s8.body": "「コーデ・Unity」で改変セットのクレジット出力と一括送信、「保守・監視」で更新チェック・重複検出・バックアップ復元が行えます。AI 連携（MCP）は左メニュー「プラグイン」最下部の MCP 設定を ON にするだけで利用できます！"
-    },
-    "en": {
-      "tut.stepLabel": "Step {current} / {total}",
-      "tut.prev": "Back",
-      "tut.next": "Next",
-      "tut.done": "Done",
-      "tut.skip": "Skip",
-      "tut.s1.title": "Welcome & Language",
-      "tut.s1.body": "KonoAsset+Plus extends KonoAsset non-destructively without breaking metadata/*.json (v3). Pick your display language above—it syncs immediately with the dashboard.",
-      "tut.s2.title": "Settings & Local Bridge",
-      "tut.s2.body": "Check the Local Bridge status badge. It auto-starts with the app. Only if stopped, run KonoAsset-Ext\\Start_Bridge.bat and click Refresh Status.",
-      "tut.s3.title": "Themes & Custom CSS",
-      "tut.s3.body": "The default accent is sky blue. Switch anytime between Original Pink, dark presets, Sakura themes, background images, and custom CSS.",
-      "tut.s4.title": "How to Use the Extensions Dashboard",
-      "tut.s4.body": "Open the Extensions Dashboard tab right inside the app (or visit http://127.0.0.1:18321 in your browser). Use the top tabs to switch between Assets, Outfits & Unity, Maintenance, and Settings.",
-      "tut.s5.title": "Web Sync (Chrome / Edge Extension Setup)",
-      "tut.s5.body": "To connect BOOTH: 1) Copy chrome://extensions below, open it, and turn ON Developer mode. 2) Click Copy extension folder path. 3) Click Load unpacked, paste the path, and select the extension folder. Connection is detected automatically once loaded.",
-      "tut.s6.title": "BOOTH Capture (Owned Only)",
-      "tut.s6.body": "Items from your library, orders, and gifts are captured automatically. Unpurchased pages you only view are skipped by default so your list stays clean.",
-      "tut.s7.title": "Organize & Auto-Categorize",
-      "tut.s7.body": "Inside the Assets group, use Auto-Categorize, shared-body tagging, and Relevance sorting to bring matching items to the top.",
-      "tut.s8.title": "Outfits, Unity Handoff & MCP",
-      "tut.s8.body": "Use Outfits & Unity for credits and batch sending, and Maintenance for update checks, duplicate detection, and backups. For AI (MCP), open Plugins in the left menu and enable MCP Server at the bottom!"
-    },
-    "ko": {
-      "tut.stepLabel": "단계 {current} / {total}",
-      "tut.prev": "이전",
-      "tut.next": "다음",
-      "tut.done": "완료",
-      "tut.skip": "건너뛰기",
-      "tut.s1.title": "환영합니다 & 언어 설정",
-      "tut.s1.body": "KonoAsset+Plus는 본가 KonoAsset의 metadata/*.json(v3)을 손상시키지 않는 비파괴 방식으로 동작합니다. 위 드롭다운에서 표시 언어를 선택하면 대시보드에도 즉시 동기화됩니다.",
-      "tut.s2.title": "확장 설정 & 로컬 브리지 확인",
-      "tut.s2.body": "「로컬 브리지 연결」 상태 배지를 확인하세요. 앱 실행 시 자동 시작됩니다. 중지된 경우에만 KonoAsset-Ext\\Start_Bridge.bat을 실행하고 「상태 다시 확인」을 눌러주세요.",
-      "tut.s3.title": "테마 · 커스텀 CSS",
-      "tut.s3.body": "기본 강조 색상은 하늘색입니다. 프리셋에서 「본가 핑크(Original Pink)」, 다크, 사쿠라 테마, 배경 이미지, 커스텀 CSS를 언제든 바꿀 수 있습니다.",
-      "tut.s4.title": "확장 기능 대시보드 열기 · 사용법",
-      "tut.s4.body": "「확장 기능 대시보드」 탭에서 앱 안에서 바로 조작할 수 있습니다(브라우저에서 http://127.0.0.1:18321 로도 열 수 있습니다). 상단 탭에서 에셋 정리·코디·유지보수·설정을 전환하세요.",
-      "tut.s5.title": "웹 연동 (Chrome / Edge 확장 설치 방법)",
-      "tut.s5.body": "BOOTH 자동 연동 방법: ① 아래에서 chrome://extensions를 복사해 열고 「개발자 모드」 켜기 ② 「확장 폴더 경로 복사」 클릭 ③ 「압축해제된 확장 프로그램을 로드합니다」에서 경로를 붙여넣어 extension 폴더 선택. 로드 후 연결이 자동 감지됩니다.",
-      "tut.s6.title": "BOOTH 수집 설정(보유 항목만)",
-      "tut.s6.body": "라이브러리·주문 내역·선물(무료 배포)은 자동으로 가져옵니다. 단순히 열어본 미구매 페이지는 기본적으로 등록되지 않아 목록이 깔끔하게 유지됩니다.",
-      "tut.s7.title": "에셋 정리 · 자동 분류",
-      "tut.s7.body": "대시보드의 「에셋 정리」 그룹에서 카테고리 자동 분류, 공통 소체 태그, 관련순 정렬을 사용할 수 있습니다.",
-      "tut.s8.title": "코디 · Unity 전달 · MCP 연동",
-      "tut.s8.body": "「코디·Unity」에서 크레딧 출력과 일괄 전송을, 「유지보수·감시」에서 업데이트 확인·중복 감지·백업 복원을 이용할 수 있습니다. AI(MCP) 연동은 왼쪽 「플러그인」 하단의 MCP 설정을 켜기만 하면 됩니다!"
-    },
-    "zh-CN": {
-      "tut.stepLabel": "步骤 {current} / {total}",
-      "tut.prev": "上一步",
-      "tut.next": "下一步",
-      "tut.done": "完成",
-      "tut.skip": "跳过",
-      "tut.s1.title": "欢迎与语言设置",
-      "tut.s1.body": "KonoAsset+Plus 采用非破坏性方式扩展 KonoAsset，不会损坏 metadata/*.json (v3)。请先在上方选择显示语言，将立即同步到面板。",
-      "tut.s2.title": "扩展设置与本地桥接确认",
-      "tut.s2.body": "请查看「本地桥接」状态徽章，应用启动时会自动启动。仅当显示未启动时运行 KonoAsset-Ext\\Start_Bridge.bat 再点击「重新检查状态」。",
-      "tut.s3.title": "主题与自定义 CSS",
-      "tut.s3.body": "默认强调色为天蓝色。可随时切换为「原版粉色」、深色预设、樱花主题、背景图或自定义 CSS。",
-      "tut.s4.title": "扩展控制面板的使用方法",
-      "tut.s4.body": "切换到「扩展控制面板」标签即可在应用内直接操作（也可在浏览器打开 http://127.0.0.1:18321）。通过顶部标签切换资产整理、穿搭·Unity、维护监控与设置。",
-      "tut.s5.title": "网页联动（Chrome / Edge 浏览器扩展安装）",
-      "tut.s5.body": "BOOTH 自动联动步骤：① 点击下方复制 chrome://extensions 打开并开启「开发者模式」② 点击「复制扩展文件夹路径」③ 点击「加载已解压的扩展程序」，粘贴路径并选择 extension 文件夹。加载完成后会自动检测连接状态。",
-      "tut.s6.title": "BOOTH 抓取设置（仅已拥有）",
-      "tut.s6.body": "已购库、订单记录与赠品会自动抓取。仅浏览的未购买页面默认不会入库，避免清单杂乱；如有需要再开启该开关。",
-      "tut.s7.title": "资产整理与自动分类",
-      "tut.s7.body": "在面板的「资产整理」分组中，可使用自动分类、共用素体标签以及按相关度排序功能。",
-      "tut.s8.title": "穿搭管理、Unity 传递与 MCP 联动",
-      "tut.s8.body": "在「穿搭·Unity」中导出署名并批量发送，在「维护·监控」中检查更新、查重与恢复备份。AI（MCP）功能无需另装插件，在左侧「插件」页面底部开启 MCP 服务器即可使用！"
-    },
-    "zh-TW": {
-      "tut.stepLabel": "步驟 {current} / {total}",
-      "tut.prev": "上一步",
-      "tut.next": "下一步",
-      "tut.done": "完成",
-      "tut.skip": "略過",
-      "tut.s1.title": "歡迎與語言設定",
-      "tut.s1.body": "KonoAsset+Plus 採用非破壞性方式擴充 KonoAsset，不會損壞 metadata/*.json (v3)。請先在上方選擇顯示語言，將立即同步至儀表板。",
-      "tut.s2.title": "擴充設定與本地橋接確認",
-      "tut.s2.body": "請查看「本地橋接」狀態徽章，應用啟動時會自動啟動。僅在顯示未啟動時執行 KonoAsset-Ext\\Start_Bridge.bat 並點擊「重新檢查狀態」。",
-      "tut.s3.title": "主題與自訂 CSS",
-      "tut.s3.body": "預設強調色為天藍色。可隨時切換為「原版粉色」、深色預設、櫻花主題、背景圖或自訂 CSS。",
-      "tut.s4.title": "擴充功能儀表板的開啟與用法",
-      "tut.s4.body": "切換到「擴充功能儀表板」分頁即可在應用內直接操作（也能在瀏覽器開啟 http://127.0.0.1:18321）。透過頂部分頁切換資產整理、穿搭·Unity、維護監控與設定。",
-      "tut.s5.title": "網頁連動（Chrome / Edge 瀏覽器擴充安裝）",
-      "tut.s5.body": "BOOTH 自動連動步驟：① 點擊下方複製 chrome://extensions 開啟並開啟「開發人員模式」② 點擊「複製擴充資料夾路徑」③ 點擊「載入未封裝項目」，貼上路徑並選擇 extension 資料夾。載入完成後會自動偵測連線狀態。",
-      "tut.s6.title": "BOOTH 抓取設定（僅已擁有）",
-      "tut.s6.body": "已購庫、訂單記錄與贈品會自動抓取。僅瀏覽的未購買頁面預設不會入庫，避免清單雜亂；有需要再開啟開關。",
-      "tut.s7.title": "資產整理與自動分類",
-      "tut.s7.body": "在儀表板的「資產整理」群組中，可使用自動分類、共用素體標籤及依相關度排序功能。",
-      "tut.s8.title": "穿搭管理、Unity 傳遞與 MCP 連動",
-      "tut.s8.body": "在「穿搭·Unity」中匯出署名並批次傳送，在「維護·監控」中檢查更新、查重與還原備份。AI（MCP）功能已內建，在左側「外掛」頁面底部開啟 MCP 伺服器即可使用！"
-    }
+  // plus/settings/storage.js
+  const STORAGE_KEY = "konoassets_plus_settings_v1";
+  const LEGACY_THEME_KEY = "konoasset_plus_theme_v3";
+  const LEGACY_ACCENT_KEY = "konoassets_plus_accent_theme";
+  const MAX_CUSTOM_CSS_CHARS = 65536;
+  const MAX_BG_DATA_IMAGE_CHARS = 256 * 1024;
+
+  const DEFAULT_SETTINGS = {
+    themeEnabled: true,
+    preset: "default",
+    accentMode: "skyblue",
+    uiLang: "auto",
+    bgImageUrl: "",
+    bgOpacity: 0.25,
+    bgBlur: 6,
+    customCss: "",
+    onboardingDone: false,
   };
-
-  const TUTORIAL_STEPS = [
-    { key: "s1", modalTab: null, highlight: null, dash: null },
-    { key: "s2", modalTab: "settings", highlight: "#kp-st-bridge", expandTo: ".kp-setting-row", dash: null },
-    { key: "s3", modalTab: "theme", highlight: "#kp-pane-theme", dash: null },
-    { key: "s4", modalTab: "dashboard", highlight: "#kp-pane-dashboard", dash: null },
-    { key: "s5", modalTab: "settings", highlight: "#kp-browser-ext-card", dash: null },
-    { key: "s6", modalTab: "settings", highlight: "#kp-tg-unpurchased", expandTo: ".kp-setting-row", dash: null },
-    { key: "s7", modalTab: "dashboard", highlight: "#kp-pane-dashboard", dash: { group: "assets", tab: "organize", highlight: "#sort-mode" } },
-    { key: "s8", modalTab: "dashboard", highlight: "#kp-pane-dashboard", dash: { group: "outfit_unity", tab: "outfits", highlight: ".group-tab[data-group='outfit_unity']" } },
-  ];
-
-  let modalEl = null;
-  let pluginsModal = null;
-  let pluginDetailModal = null;
-  let pluginFramesLayer = null;
-  let _activePlusView = null;
-  let _latestPlugins = [];
-  let _latestExtensionSetup = null;
-  let _sidebarResizeObserver = null;
-  let _lastSyncedTheme = "";
-  let _lastSyncedAccent = "";
-  let _lastSyncedLang = "";
-  let _langSyncRetryKey = "";
-  let _langSyncUnsynced = false;
-  let _langSyncNotified = false;
-  let _bridgeStatusBaseText = "";
-  let _pendingMigrationBundle = null;
-  let _pendingMigrationPreview = null;
-  let _bridgeOnline = false;
-  let bridgeEpoch = 0;
-  let bridgeRequest = 0;
-  let bridgeChecking = false;
-  let bridgeTarget;
-  function trackBridgeTarget(config) {
-    const target = JSON.stringify([config.libraryId, config.targetMatch]);
-    if (_bridgeOnline && bridgeTarget !== undefined && bridgeTarget !== target) {
-      window.dispatchEvent(new CustomEvent("kap:bridge-target-changed"));
-    }
-    bridgeTarget = target;
-  }
-  let configWrite = Promise.resolve();
-  let _iconAvailable = null;
-
-  function normalizeLang(raw) {
-    const low = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
-    if (low === "ja" || low.startsWith("ja-")) return "ja";
-    if (low === "en" || low.startsWith("en-")) return "en";
-    if (low === "ko" || low.startsWith("ko-")) return "ko";
-    if (low === "zh-tw" || low === "zh-hk" || low === "zh-mo" || low.startsWith("zh-hant")) return "zh-TW";
-    if (low === "zh" || low === "zh-cn" || low === "zh-sg" || low.startsWith("zh-hans")) return "zh-CN";
-    return "ja";
-  }
-
-  let appLanguage = document.documentElement.lang || navigator.language || "ja";
-  function resolveUiLang(s) {
-    const pref = (s && s.uiLang) || "auto";
-    if (pref !== "auto") return normalizeLang(pref);
-    return normalizeLang(appLanguage);
-  }
 
   function sanitizeBgUrl(raw) {
     if (typeof raw !== "string") return null;
@@ -530,7 +449,7 @@
     if (raw.includes("\\")) return null;
     const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, "");
     if (stripped.includes("/*")) return null;
-    if (/<\/style|expression\s*\(|javascript\s*:|@import\b|url\s*\(/i.test(stripped)) {
+    if (/<\/style|expression\s*\(|javascript\s*:|@import\b|url\s*\(|-webkit-image-set\s*\(|image-set\s*\(|@font-face\b|@namespace\b/i.test(stripped)) {
       return null;
     }
     return raw;
@@ -572,14 +491,19 @@
     return out;
   }
 
+  const DANGEROUS_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+  function safeJsonParse(raw) {
+    return JSON.parse(raw, (key, value) => (DANGEROUS_JSON_KEYS.has(key) ? undefined : value));
+  }
+
   function loadSettings() {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return sanitizeUiSettings(JSON.parse(saved));
+        return sanitizeUiSettings(safeJsonParse(saved));
       }
       // One-time migration from legacy keys
-      const legacyTheme = JSON.parse(localStorage.getItem(LEGACY_THEME_KEY) || "null");
+      const legacyTheme = safeJsonParse(localStorage.getItem(LEGACY_THEME_KEY) || "null");
       const legacyAccent = localStorage.getItem(LEGACY_ACCENT_KEY);
       const merged = sanitizeUiSettings(legacyTheme);
       if (legacyAccent === "pink" || legacyAccent === "skyblue") {
@@ -602,258 +526,137 @@
     }
   }
 
-  function getEffectiveThemeName(s) {
-    if (s && s.themeEnabled && s.preset && s.preset !== "default" && s.preset !== "original_pink") {
-      return s.preset;
+  // plus/i18n/tutorial.js
+  const TUTORIAL_FALLBACK_LOCALES = {
+    "ja": {
+      "tut.stepLabel": "ステップ {current} / {total}",
+      "tut.prev": "戻る",
+      "tut.next": "次へ",
+      "tut.done": "完了",
+      "tut.skip": "スキップ",
+      "tut.s1.title": "ようこそ＆言語設定",
+      "tut.s1.body": "KonoAsset+Plus は本家 KonoAsset の metadata/*.json (v3) を壊さない非破壊方式で拡張機能を提供します。まずは上のドロップダウンから表示言語を選んでください（ダッシュボードにも即時同期されます）。",
+      "tut.s2.title": "拡張設定＆ローカルブリッジ確認",
+      "tut.s2.body": "「ローカルブリッジ連携」の状態バッジを確認してください。アプリ起動時に自動起動します。未起動のときだけ KonoAsset-Ext\\Start_Bridge.bat を実行してから「状態を再確認」を押してください。",
+      "tut.s3.title": "テーマ・カスタムCSS",
+      "tut.s3.body": "初期設定は水色アクセントです。プリセットから「本家ピンク（Original Pink）」やダーク系・桜テーマ・カスタムCSS・背景画像をいつでも切り替えられます。",
+      "tut.s4.title": "拡張機能ダッシュボードの開き方・見方",
+      "tut.s4.body": "「拡張機能ダッシュボード」タブを開くとアプリ内でそのまま操作できます（通常ブラウザから http://127.0.0.1:{port} でも開けます）。上部グループタブから「アセット整理」「コーデ・Unity」「保守・監視」「設定」を切り替えられます。",
+      "tut.s5.title": "Web 連携（Chrome / Edge ブラウザ拡張の導入）",
+      "tut.s5.body": "BOOTH と自動連携する手順：① 下の「chrome://extensions をコピー」で拡張ページを開き「デベロッパー モード」を ON ②「拡張フォルダのパスをコピー」を押す ③「パッケージ化されていない拡張機能を読み込む」で貼り付けて extension フォルダを選択。導入後は自動で接続を検知します。",
+      "tut.s6.title": "BOOTH取り込み設定（所有済みのみ）",
+      "tut.s6.body": "ライブラリ・購入履歴・ギフトの無料配布は自動で取り込めます。閲覧しただけの未購入ページは既定では登録されないため、履歴が散らかりません。必要な場合だけトグルをオンにしてください。",
+      "tut.s7.title": "アセット整理・自動分別",
+      "tut.s7.body": "ダッシュボードの「アセット整理」グループで、カテゴリ自動分別・共通素体タグ付け・関連順ソートが使えます。検索語や基準アバターを選ぶと関連度の高いアイテムから並びます。",
+      "tut.s8.title": "コーデ・Unity受け渡し・MCP連携",
+      "tut.s8.body": "「コーデ・Unity」で改変セットのクレジット出力と一括送信、「保守・監視」で更新チェック・重複検出・バックアップ復元が行えます。AI 連携（MCP）は左メニュー「プラグイン」最下部の MCP 設定を ON にするだけで利用できます！"
+    },
+    "en": {
+      "tut.stepLabel": "Step {current} / {total}",
+      "tut.prev": "Back",
+      "tut.next": "Next",
+      "tut.done": "Done",
+      "tut.skip": "Skip",
+      "tut.s1.title": "Welcome & Language",
+      "tut.s1.body": "KonoAsset+Plus extends KonoAsset non-destructively without breaking metadata/*.json (v3). Pick your display language above—it syncs immediately with the dashboard.",
+      "tut.s2.title": "Settings & Local Bridge",
+      "tut.s2.body": "Check the Local Bridge status badge. It auto-starts with the app. Only if stopped, run KonoAsset-Ext\\Start_Bridge.bat and click Refresh Status.",
+      "tut.s3.title": "Themes & Custom CSS",
+      "tut.s3.body": "The default accent is sky blue. Switch anytime between Original Pink, dark presets, Sakura themes, background images, and custom CSS.",
+      "tut.s4.title": "How to Use the Extensions Dashboard",
+      "tut.s4.body": "Open the Extensions Dashboard tab right inside the app (or visit http://127.0.0.1:{port} in your browser). Use the top tabs to switch between Assets, Outfits & Unity, Maintenance, and Settings.",
+      "tut.s5.title": "Web Sync (Chrome / Edge Extension Setup)",
+      "tut.s5.body": "To connect BOOTH: 1) Copy chrome://extensions below, open it, and turn ON Developer mode. 2) Click Copy extension folder path. 3) Click Load unpacked, paste the path, and select the extension folder. Connection is detected automatically once loaded.",
+      "tut.s6.title": "BOOTH Capture (Owned Only)",
+      "tut.s6.body": "Items from your library, orders, and gifts are captured automatically. Unpurchased pages you only view are skipped by default so your list stays clean.",
+      "tut.s7.title": "Organize & Auto-Categorize",
+      "tut.s7.body": "Inside the Assets group, use Auto-Categorize, shared-body tagging, and Relevance sorting to bring matching items to the top.",
+      "tut.s8.title": "Outfits, Unity Handoff & MCP",
+      "tut.s8.body": "Use Outfits & Unity for credits and batch sending, and Maintenance for update checks, duplicate detection, and backups. For AI (MCP), open Plugins in the left menu and enable MCP Server at the bottom!"
+    },
+    "ko": {
+      "tut.stepLabel": "단계 {current} / {total}",
+      "tut.prev": "이전",
+      "tut.next": "다음",
+      "tut.done": "완료",
+      "tut.skip": "건너뛰기",
+      "tut.s1.title": "환영합니다 & 언어 설정",
+      "tut.s1.body": "KonoAsset+Plus는 본가 KonoAsset의 metadata/*.json(v3)을 손상시키지 않는 비파괴 방식으로 동작합니다. 위 드롭다운에서 표시 언어를 선택하면 대시보드에도 즉시 동기화됩니다.",
+      "tut.s2.title": "확장 설정 & 로컬 브리지 확인",
+      "tut.s2.body": "「로컬 브리지 연결」 상태 배지를 확인하세요. 앱 실행 시 자동 시작됩니다. 중지된 경우에만 KonoAsset-Ext\\Start_Bridge.bat을 실행하고 「상태 다시 확인」을 눌러주세요.",
+      "tut.s3.title": "테마 · 커스텀 CSS",
+      "tut.s3.body": "기본 강조 색상은 하늘색입니다. 프리셋에서 「본가 핑크(Original Pink)」, 다크, 사쿠라 테마, 배경 이미지, 커스텀 CSS를 언제든 바꿀 수 있습니다.",
+      "tut.s4.title": "확장 기능 대시보드 열기 · 사용법",
+      "tut.s4.body": "「확장 기능 대시보드」 탭에서 앱 안에서 바로 조작할 수 있습니다(브라우저에서 http://127.0.0.1:{port} 로도 열 수 있습니다). 상단 탭에서 에셋 정리·코디·유지보수·설정을 전환하세요.",
+      "tut.s5.title": "웹 연동 (Chrome / Edge 확장 설치 방법)",
+      "tut.s5.body": "BOOTH 자동 연동 방법: ① 아래에서 chrome://extensions를 복사해 열고 「개발자 모드」 켜기 ② 「확장 폴더 경로 복사」 클릭 ③ 「압축해제된 확장 프로그램을 로드합니다」에서 경로를 붙여넣어 extension 폴더 선택. 로드 후 연결이 자동 감지됩니다.",
+      "tut.s6.title": "BOOTH 수집 설정(보유 항목만)",
+      "tut.s6.body": "라이브러리·주문 내역·선물(무료 배포)은 자동으로 가져옵니다. 단순히 열어본 미구매 페이지는 기본적으로 등록되지 않아 목록이 깔끔하게 유지됩니다.",
+      "tut.s7.title": "에셋 정리 · 자동 분류",
+      "tut.s7.body": "대시보드의 「에셋 정리」 그룹에서 카테고리 자동 분류, 공통 소체 태그, 관련순 정렬을 사용할 수 있습니다.",
+      "tut.s8.title": "코디 · Unity 전달 · MCP 연동",
+      "tut.s8.body": "「코디·Unity」에서 크레딧 출력과 일괄 전송을, 「유지보수·감시」에서 업데이트 확인·중복 감지·백업 복원을 이용할 수 있습니다. AI(MCP) 연동은 왼쪽 「플러그인」 하단의 MCP 설정을 켜기만 하면 됩니다!"
+    },
+    "zh-CN": {
+      "tut.stepLabel": "步骤 {current} / {total}",
+      "tut.prev": "上一步",
+      "tut.next": "下一步",
+      "tut.done": "完成",
+      "tut.skip": "跳过",
+      "tut.s1.title": "欢迎与语言设置",
+      "tut.s1.body": "KonoAsset+Plus 采用非破坏性方式扩展 KonoAsset，不会损坏 metadata/*.json (v3)。请先在上方选择显示语言，将立即同步到面板。",
+      "tut.s2.title": "扩展设置与本地桥接确认",
+      "tut.s2.body": "请查看「本地桥接」状态徽章，应用启动时会自动启动。仅当显示未启动时运行 KonoAsset-Ext\\Start_Bridge.bat 再点击「重新检查状态」。",
+      "tut.s3.title": "主题与自定义 CSS",
+      "tut.s3.body": "默认强调色为天蓝色。可随时切换为「原版粉色」、深色预设、樱花主题、背景图或自定义 CSS。",
+      "tut.s4.title": "扩展控制面板的使用方法",
+      "tut.s4.body": "切换到「扩展控制面板」标签即可在应用内直接操作（也可在浏览器打开 http://127.0.0.1:{port}）。通过顶部标签切换资产整理、穿搭·Unity、维护监控与设置。",
+      "tut.s5.title": "网页联动（Chrome / Edge 浏览器扩展安装）",
+      "tut.s5.body": "BOOTH 自动联动步骤：① 点击下方复制 chrome://extensions 打开并开启「开发者模式」② 点击「复制扩展文件夹路径」③ 点击「加载已解压的扩展程序」，粘贴路径并选择 extension 文件夹。加载完成后会自动检测连接状态。",
+      "tut.s6.title": "BOOTH 抓取设置（仅已拥有）",
+      "tut.s6.body": "已购库、订单记录与赠品会自动抓取。仅浏览的未购买页面默认不会入库，避免清单杂乱；如有需要再开启该开关。",
+      "tut.s7.title": "资产整理与自动分类",
+      "tut.s7.body": "在面板的「资产整理」分组中，可使用自动分类、共用素体标签以及按相关度排序功能。",
+      "tut.s8.title": "穿搭管理、Unity 传递与 MCP 联动",
+      "tut.s8.body": "在「穿搭·Unity」中导出署名并批量发送，在「维护·监控」中检查更新、查重与恢复备份。AI（MCP）功能无需另装插件，在左侧「插件」页面底部开启 MCP 服务器即可使用！"
+    },
+    "zh-TW": {
+      "tut.stepLabel": "步驟 {current} / {total}",
+      "tut.prev": "上一步",
+      "tut.next": "下一步",
+      "tut.done": "完成",
+      "tut.skip": "略過",
+      "tut.s1.title": "歡迎與語言設定",
+      "tut.s1.body": "KonoAsset+Plus 採用非破壞性方式擴充 KonoAsset，不會損壞 metadata/*.json (v3)。請先在上方選擇顯示語言，將立即同步至儀表板。",
+      "tut.s2.title": "擴充設定與本地橋接確認",
+      "tut.s2.body": "請查看「本地橋接」狀態徽章，應用啟動時會自動啟動。僅在顯示未啟動時執行 KonoAsset-Ext\\Start_Bridge.bat 並點擊「重新檢查狀態」。",
+      "tut.s3.title": "主題與自訂 CSS",
+      "tut.s3.body": "預設強調色為天藍色。可隨時切換為「原版粉色」、深色預設、櫻花主題、背景圖或自訂 CSS。",
+      "tut.s4.title": "擴充功能儀表板的開啟與用法",
+      "tut.s4.body": "切換到「擴充功能儀表板」分頁即可在應用內直接操作（也能在瀏覽器開啟 http://127.0.0.1:{port}）。透過頂部分頁切換資產整理、穿搭·Unity、維護監控與設定。",
+      "tut.s5.title": "網頁連動（Chrome / Edge 瀏覽器擴充安裝）",
+      "tut.s5.body": "BOOTH 自動連動步驟：① 點擊下方複製 chrome://extensions 開啟並開啟「開發人員模式」② 點擊「複製擴充資料夾路徑」③ 點擊「載入未封裝項目」，貼上路徑並選擇 extension 資料夾。載入完成後會自動偵測連線狀態。",
+      "tut.s6.title": "BOOTH 抓取設定（僅已擁有）",
+      "tut.s6.body": "已購庫、訂單記錄與贈品會自動抓取。僅瀏覽的未購買頁面預設不會入庫，避免清單雜亂；有需要再開啟開關。",
+      "tut.s7.title": "資產整理與自動分類",
+      "tut.s7.body": "在儀表板的「資產整理」群組中，可使用自動分類、共用素體標籤及依相關度排序功能。",
+      "tut.s8.title": "穿搭管理、Unity 傳遞與 MCP 連動",
+      "tut.s8.body": "在「穿搭·Unity」中匯出署名並批次傳送，在「維護·監控」中檢查更新、查重與還原備份。AI（MCP）功能已內建，在左側「外掛」頁面底部開啟 MCP 伺服器即可使用！"
     }
-    const isDark =
-      document.documentElement.classList.contains("dark") ||
-      document.body.classList.contains("dark");
-    return isDark ? "dark" : "light";
-  }
-
-  function ensureStyleEl(id) {
-    const head = document.head || document.documentElement;
-    if (!head) return null;
-    let el = document.getElementById(id);
-    if (!el) {
-      el = document.createElement("style");
-      el.id = id;
-      head.appendChild(el);
-    }
-    return el;
-  }
-
-  function renderMigrationPreview(lang = getActiveUiLang()) {
-    const txt = document.getElementById("kp-migration-preview-text");
-    if (!txt || !_pendingMigrationPreview) return;
-    const d = _pendingMigrationPreview;
-    const c = d.counts || {};
-    const fmtCount = (n) => extensionText("migrationPreviewCount", lang, { count: n || 0 });
-    const appendLabeledCount = (parent, labelKey, count, suffix = "") => {
-      parent.append(document.createTextNode(`${extensionText(labelKey, lang)}: `));
-      const b = document.createElement("b");
-      b.textContent = fmtCount(count);
-      parent.append(b);
-      if (suffix) parent.append(document.createTextNode(suffix));
-    };
-    txt.textContent = "";
-    const title = document.createElement("strong");
-    title.textContent = extensionText("migrationPreviewTitle", lang);
-    txt.append(
-      title,
-      document.createTextNode(` (${extensionText("migrationPreviewExportedAt", lang)}: ${String(d.exportedAt || "").slice(0, 19)})`),
-      document.createElement("br")
-    );
-    appendLabeledCount(txt, "migrationPreviewBoxes", c.boxes, " / ");
-    appendLabeledCount(
-      txt,
-      "migrationPreviewMatched",
-      c.assetBoxLinksMatched,
-      ` (${extensionText("migrationPreviewUnmatched", lang)}: ${fmtCount(c.assetBoxLinksUnmatched)}) / `
-    );
-    appendLabeledCount(txt, "migrationPreviewShared", c.sharedBoxItems, " / ");
-    appendLabeledCount(txt, "migrationPreviewOutfits", c.outfits, " / ");
-    appendLabeledCount(txt, "migrationPreviewPlugins", c.plugins);
-    if (d.securityNoteCode || d.securityNote) {
-      const noteMap = {
-        ja: "認証トークン・MCP/API有効化状態・ネイティブプラグイン許可は安全のため自動復元されません。",
-        en: "Auth tokens, MCP/API enabled states, and native plugin permissions are not auto-restored for security.",
-        ko: "인증 토큰, MCP/API 활성화 상태 및 네이티브 플러그인 허용 설정은 보안을 위해 자동 복원되지 않습니다.",
-        "zh-CN": "出于安全考虑，认证令牌、MCP/API 启用状态及原生插件权限不会自动恢复。",
-        "zh-TW": "基於安全考量，驗證權杖、MCP/API 啟用狀態及原生外掛權限不會自動還原。",
-      };
-      const noteText = d.securityNoteCode === "migration_security_note_excluded"
-        ? (noteMap[lang] || noteMap.en)
-        : d.securityNote;
-      txt.append(document.createElement("br"));
-      const note = document.createElement("span");
-      note.style.opacity = "0.8";
-      note.textContent = `※ ${noteText}`;
-      txt.append(note);
-    }
-  }
-
-  function renderBridgeStatusMessage(lang = getActiveUiLang()) {
-    const msg = document.getElementById("kp-status-msg");
-    if (!msg || !_bridgeOnline) return;
-    if (_langSyncUnsynced) {
-      const note = extensionText("languageUnsynced", lang);
-      msg.textContent = _bridgeStatusBaseText ? `${_bridgeStatusBaseText} / ${note}` : note;
-      msg.dataset.kpLangUnsynced = "1";
-    } else {
-      if (_bridgeStatusBaseText) msg.textContent = _bridgeStatusBaseText;
-      delete msg.dataset.kpLangUnsynced;
-    }
-  }
-
-  function syncThemeToBridge(s) {
-    const theme = getEffectiveThemeName(s);
-    const accent = s.themeEnabled && s.accentMode === "skyblue" ? "skyblue" : "pink";
-    const lang = resolveUiLang(s);
-    const iframe = document.getElementById("kp-iframe");
-    if (iframe?.dataset.loaded && iframe.contentWindow) {
-      try {
-        iframe.contentWindow.postMessage({ type: "konoasset-plus-theme", theme }, BRIDGE_URL);
-        iframe.contentWindow.postMessage({ type: "konoassets-plus-accent", accent }, BRIDGE_URL);
-        iframe.contentWindow.postMessage({ type: "konoassets-plus-lang", lang }, BRIDGE_URL);
-      } catch {}
-      const ipc = window.__KAP_BRIDGE_IPC__;
-      if (ipc && typeof ipc.authorizeBridgeIframe === "function") {
-        ipc.authorizeBridgeIframe(iframe).catch(() => {});
-      } else {
-        fetchBridgeApiToken(false)
-          .then((token) => {
-            if (typeof token === "string" && token.length > 0 && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({ type: "kap-bridge-token", token }, BRIDGE_URL);
-            }
-          })
-          .catch(() => {});
-      }
-    }
-    _lastSyncedAccent = accent;
-    if (!_bridgeOnline) return;
-    const patch = {};
-    if (theme !== _lastSyncedTheme) {
-      _lastSyncedTheme = theme;
-      patch.ui_theme = theme;
-    }
-    const languageKey = JSON.stringify([s.uiLang, lang]);
-    if (languageKey !== _lastSyncedLang) {
-      _lastSyncedLang = languageKey;
-      patch.ui_lang_auto = s.uiLang === "auto";
-      patch.ui_lang = lang;
-    }
-    if (Object.keys(patch).length > 0) {
-      configWrite = configWrite.then(() => _bridgeFetch(`${BRIDGE_URL}/api/config`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      })).then(response => {
-        if (!response.ok) throw new Error(String(response.status));
-        if (patch.ui_lang && languageKey === _lastSyncedLang) {
-          _langSyncRetryKey = "";
-          _langSyncUnsynced = false;
-          _langSyncNotified = false;
-          renderBridgeStatusMessage(lang);
-        }
-      }).catch(async () => {
-        if (patch.ui_theme === _lastSyncedTheme) _lastSyncedTheme = "";
-        if (!patch.ui_lang || languageKey !== _lastSyncedLang) return;
-        _lastSyncedLang = "";
-        if (!_bridgeOnline) return;
-        const retryPatch = { ui_lang_auto: patch.ui_lang_auto, ui_lang: patch.ui_lang };
-        if (_langSyncRetryKey !== languageKey) {
-          _langSyncRetryKey = languageKey;
-          try {
-            const retryRes = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(retryPatch),
-            });
-            if (!retryRes.ok) throw new Error(String(retryRes.status));
-            const latest = loadSettings();
-            if (JSON.stringify([latest.uiLang, resolveUiLang(latest)]) === languageKey) {
-              _lastSyncedLang = languageKey;
-              _langSyncRetryKey = "";
-              _langSyncUnsynced = false;
-              _langSyncNotified = false;
-              renderBridgeStatusMessage(resolveUiLang(latest));
-            }
-            return;
-          } catch {}
-        }
-        if (!_bridgeOnline) return;
-        const latest = loadSettings();
-        if (JSON.stringify([latest.uiLang, resolveUiLang(latest)]) !== languageKey) return;
-        _langSyncUnsynced = true;
-        if (!_langSyncNotified) {
-          _langSyncNotified = true;
-          renderBridgeStatusMessage(resolveUiLang(latest));
-        }
-      });
-    }
-  }
-
-  function applyTheme(s) {
-    const themeEl = ensureStyleEl("konoasset-plus-theme");
-    const accentEl = ensureStyleEl("kap-skyblue-default-style");
-    const customPresetActive =
-      s.themeEnabled && s.preset && s.preset !== "default" && s.preset !== "original_pink";
-
-    if (themeEl) {
-      if (!s.themeEnabled) {
-        themeEl.textContent = "";
-      } else {
-        const presetCss = (PRESETS[s.preset] && PRESETS[s.preset].css) || "";
-        const safeBg = sanitizeCssImageUrl(s.bgImageUrl);
-        const opacity = Math.min(0.95, Math.max(0, Number(s.bgOpacity ?? 0.25)));
-        const blur = Math.min(32, Math.max(0, Number(s.bgBlur ?? 6)));
-        const bgCss = safeBg
-          ? `body::before { content:""; position:fixed; inset:0; z-index:0; background-image:url("${safeBg}"); background-size:cover; background-position:center; opacity:${opacity}; filter:blur(${blur}px); pointer-events:none; }`
-          : "";
-        const safeCustomCss = sanitizeCss(s.customCss || "") ?? "";
-        themeEl.textContent = `${presetCss}\n${bgCss}\n${safeCustomCss}`;
-      }
-    }
-
-    if (accentEl) {
-      const skyActive = Boolean(s.themeEnabled) && !customPresetActive && s.accentMode === "skyblue";
-      const nextAccentCss = skyActive ? SKY_CSS : "";
-      if (accentEl.textContent !== nextAccentCss) {
-        accentEl.textContent = nextAccentCss;
-      }
-    }
-
-    syncThemeToBridge(s);
-  }
-
-  window.setKonoassetsPlusAccent = (mode) => {
-    const s = loadSettings();
-    const isPink = mode === "pink";
-    s.accentMode = isPink ? "pink" : "skyblue";
-    s.preset = isPink ? "original_pink" : "default";
-    s.themeEnabled = !isPink || Boolean(s.bgImageUrl) || Boolean((s.customCss || "").trim());
-    if (saveSettings(s)) applyTheme(s);
   };
 
-  function probeCustomIcon() {
-    if (_iconAvailable !== null) return;
-    _iconAvailable = false;
-    fetch("/konoassets-plus-icon.png", { method: "HEAD" })
-      .then((res) => {
-        if (res.ok) {
-          _iconAvailable = true;
-          applyBrandElements();
-        }
-      })
-      .catch(() => {});
-  }
+  const TUTORIAL_STEPS = [
+    { key: "s1", modalTab: null, highlight: null, dash: null },
+    { key: "s2", modalTab: "settings", highlight: "#kp-st-bridge", expandTo: ".kp-setting-row", dash: null },
+    { key: "s3", modalTab: "theme", highlight: "#kp-pane-theme", dash: null },
+    { key: "s4", modalTab: "dashboard", highlight: "#kp-pane-dashboard", dash: null },
+    { key: "s5", modalTab: "settings", highlight: "#kp-browser-ext-card", dash: null },
+    { key: "s6", modalTab: "settings", highlight: "#kp-tg-unpurchased", expandTo: ".kp-setting-row", dash: null },
+    { key: "s7", modalTab: "dashboard", highlight: "#kp-pane-dashboard", dash: { group: "assets", tab: "organize", highlight: "#sort-mode" } },
+    { key: "s8", modalTab: "dashboard", highlight: "#kp-pane-dashboard", dash: { group: "outfit_unity", tab: "outfits", highlight: ".group-tab[data-group='outfit_unity']" } },
+  ];
 
-  function applyBrandElements() {
-    if (_iconAvailable === true) {
-      document.querySelectorAll('img[alt="KonoAsset" i], img[src$="/konoasset-logo.png"]').forEach((img) => {
-        if (img.dataset.kapIconSwapped) return;
-        const alt = (img.getAttribute("alt") || "").toLowerCase();
-        const src = (img.getAttribute("src") || "").toLowerCase();
-        if (
-          (alt.includes("konoasset") || src.includes("logo") || src.includes("icon")) &&
-          img.width > 0 &&
-          img.width <= 64
-        ) {
-          img.src = "/konoassets-plus-icon.png";
-          img.dataset.kapIconSwapped = "1";
-        }
-      });
-    }
-  }
-
-  function findSidebarAnchor() {
-    const anchor = document.querySelector('[data-preference-tab="logs"]');
-    if (!anchor) return null;
-    return {anchor, statBtn: document.querySelector('[data-preference-tab="statistics"]'), fallback:false};
-  }
-
+  // plus/i18n/plugins.js
   const PLUGIN_FALLBACK_LOCALES = {
     "ja": {
       "plugin.navLabel": "プラグイン",
@@ -861,7 +664,7 @@
       "plugin.rescan": "再スキャン",
       "plugin.openFolder": "フォルダを開く",
       "plugin.enabledCount": "有効: {count} 件",
-      "plugin.bridgeOffline": "ローカルブリッジ（127.0.0.1:18321）に未接続です。Start_Bridge.bat を起動してから「再スキャン」を押してください。",
+      "plugin.bridgeOffline": "ローカルブリッジ（127.0.0.1:{port}）に未接続です。Start_Bridge.bat を起動してから「再スキャン」を押してください。",
       "plugin.empty": "プラグインが見つかりません。「フォルダを開く」から plugins/ フォルダに配置して「再スキャン」を押してください。",
       "plugin.folderLabel": "プラグイン配置先:",
       "plugin.authorPrefix": "作者:",
@@ -954,7 +757,7 @@
       "plugin.rescan": "Rescan",
       "plugin.openFolder": "Open Folder",
       "plugin.enabledCount": "Enabled: {count}",
-      "plugin.bridgeOffline": "Local bridge (127.0.0.1:18321) is offline. Start Start_Bridge.bat and click Rescan.",
+      "plugin.bridgeOffline": "Local bridge (127.0.0.1:{port}) is offline. Start Start_Bridge.bat and click Rescan.",
       "plugin.empty": "No plugins found. Click Open Folder to place plugins in plugins/, then click Rescan.",
       "plugin.folderLabel": "Plugins directory:",
       "plugin.authorPrefix": "Author:",
@@ -1040,7 +843,7 @@
       "plugin.rescan": "다시 스캔",
       "plugin.openFolder": "폴더 열기",
       "plugin.enabledCount": "활성: {count}개",
-      "plugin.bridgeOffline": "로컬 브리지(127.0.0.1:18321)에 연결되지 않았습니다. Start_Bridge.bat 실행 후 다시 스캔하세요.",
+      "plugin.bridgeOffline": "로컬 브리지(127.0.0.1:{port})에 연결되지 않았습니다. Start_Bridge.bat 실행 후 다시 스캔하세요.",
       "plugin.empty": "플러그인이 없습니다. 폴더 열기로 plugins/에 추가한 뒤 다시 스캔을 누르세요.",
       "plugin.folderLabel": "플러그인 경로:",
       "plugin.authorPrefix": "제작:",
@@ -1102,7 +905,7 @@
       "plugin.rescan": "重新扫描",
       "plugin.openFolder": "打开文件夹",
       "plugin.enabledCount": "已启用: {count}",
-      "plugin.bridgeOffline": "本地桥接（127.0.0.1:18321）未连接。请先运行 Start_Bridge.bat 后点击重新扫描。",
+      "plugin.bridgeOffline": "本地桥接（127.0.0.1:{port}）未连接。请先运行 Start_Bridge.bat 后点击重新扫描。",
       "plugin.empty": "未检测到插件。请点击打开文件夹将插件放入 plugins/ 目录，然后点击重新扫描。",
       "plugin.folderLabel": "插件目录:",
       "plugin.authorPrefix": "作者:",
@@ -1164,7 +967,7 @@
       "plugin.rescan": "重新掃描",
       "plugin.openFolder": "開啟資料夾",
       "plugin.enabledCount": "已啟用: {count}",
-      "plugin.bridgeOffline": "本機橋接（127.0.0.1:18321）未連線。請先執行 Start_Bridge.bat 後點擊重新掃描。",
+      "plugin.bridgeOffline": "本機橋接（127.0.0.1:{port}）未連線。請先執行 Start_Bridge.bat 後點擊重新掃描。",
       "plugin.empty": "找不到外掛。請點擊開啟資料夾將外掛放入 plugins/ 目錄，然後點擊重新掃描。",
       "plugin.folderLabel": "外掛目錄:",
       "plugin.authorPrefix": "作者:",
@@ -1221,6 +1024,8 @@
       "plugin.statusDisabled": "已停用"
     }
   };
+
+  // plus/i18n/plugin-extras.js
   const PLUGIN_EXTRA_LOCALES = {
     ja: {
       "plugin.bundledPackDesc": "本家アップデート互換性を守るため、便利機能を独立した公式プラグインとして同梱しています。",
@@ -1939,6 +1744,7 @@
     }
   }
 
+  // plus/i18n/bundled.js
   const BUNDLED_PLUGIN_I18N = {
     "official-asset-notes": {
       ja: { name: "アセット辞書・メモ帳", description: "改変数値・シェーダー設定・用語辞書・アセット別メモをプラグイン専用領域へ安全に保存します（本体削除時もデータ保持を選択可能）。" },
@@ -2034,14 +1840,12 @@
     }
     return p.description || "";
   }
-  const _pluginLangListeners = new Set();
-  const _loadedPluginIds = new Set();
-  const _pluginRuntimeErrors = new Map();
-  const _pluginSettingsPanels = new Map();
 
+  // plus/i18n/labels.js
   // Columns follow EXTENSION_LANGS. Keep these available even when the bridge is offline.
   const EXTENSION_LABELS = {
     settingsError: ["設定を保存できませんでした","Could not save settings","설정을 저장하지 못했습니다","无法保存设置","無法儲存設定"],
+    bgUrlInvalid: ["背景画像は data:image/*;base64,... 形式のみ対応しています","Background image must be a data:image/*;base64,... URL","배경 이미지는 data:image/*;base64,... 형식만 지원합니다","背景图片仅支持 data:image/*;base64,... 格式","背景圖片僅支援 data:image/*;base64,... 格式"],
     shortcutConflict: ["ほかの操作に割り当て済みのキーです","Keys already assigned to other actions","다른 동작에 이미 할당된 키입니다","这些按键已分配给其他操作","這些按鍵已指派給其他操作"],
     shortcutInvalid: ["キーの形式が正しくありません","Invalid shortcut format","단축키 형식이 잘못되었습니다","快捷键格式不正确","快速鍵格式不正確"],
     shortcutSaveError: ["ショートカット設定を保存できませんでした","Could not save shortcuts","단축키 설정을 저장하지 못했습니다","无法保存快捷键设置","無法儲存快速鍵設定"],
@@ -2073,16 +1877,16 @@
     bridge: ["ローカルブリッジ連携","Local bridge","로컬 브리지 연결","本地桥接服务","本機橋接服務"],
     pending: ["確認中","Checking","확인 중","检查中","檢查中"],
     bridgeHelp: ["拡張機能バックエンド（127.0.0.1:{port}）との接続状態です。未起動の場合は Start_Bridge.bat を実行します。","Connection to the extension backend (127.0.0.1:{port}). Run Start_Bridge.bat if offline.","확장 기능 서버(127.0.0.1:{port})와의 연결 상태입니다. 연결되지 않으면 Start_Bridge.bat를 실행하세요.","显示与扩展服务（127.0.0.1:{port}）的连接状态。未启动时请运行 Start_Bridge.bat。","顯示與擴充服務（127.0.0.1:{port}）的連線狀態。若未啟動，請執行 Start_Bridge.bat。"],
-    bridgePortLabel: ["ポート番号 (1024–65535)","Port (1024–65535)","포트 번호 (1024–65535)","端口号 (1024–65535)","連接埠號 (1024–65535)"],
+    bridgePortLabel: ["ポート番号 ({minPort}–{maxPort})","Port ({minPort}–{maxPort})","포트 번호 ({minPort}–{maxPort})","端口号 ({minPort}–{maxPort})","連接埠號 ({minPort}–{maxPort})"],
     bridgePortApply: ["変更して再起動","Apply & Restart","변경 후 재시작","应用并重启","套用並重啟"],
-    bridgePortReset: ["既定(18321)","Default (18321)","기본값(18321)","默认(18321)","預設(18321)"],
+    bridgePortReset: ["既定({defaultPort})","Default ({defaultPort})","기본값({defaultPort})","默认({defaultPort})","預設({defaultPort})"],
     bridgePortSuggest: ["空きポート {port} を使用","Use free port {port}","빈 포트 {port} 사용","使用空闲端口 {port}","使用空閒連接埠 {port}"],
     bridgePortChecking: ["空き状況を確認中...","Checking port...","포트 확인 중...","正在检测端口...","正在偵測連接埠..."],
     bridgePortFree: ["ポート {port} は使用可能です。","Port {port} is available.","포트 {port}을(를) 사용할 수 있습니다.","端口 {port} 可用。","連接埠 {port} 可用。"],
     bridgePortInUseBridge: ["現在 KonoAsset Bridge がポート {port} で稼働中です。","KonoAsset Bridge is currently running on port {port}.","현재 KonoAsset Bridge가 포트 {port}에서 실행 중입니다.","KonoAsset Bridge 当前正在端口 {port} 运行。","KonoAsset Bridge 目前正在連接埠 {port} 執行。"],
     bridgePortConflict: ["警告: ポート {port} は他のアプリが使用中です。別のポートを選んでください。","Warning: Port {port} is already in use by another app. Choose a different port.","경고: 포트 {port}은(는) 다른 앱에서 사용 중입니다. 다른 포트를 선택하세요.","警告：端口 {port} 已被其他应用占用，请更换其他端口。","警告：連接埠 {port} 已被其他應用程式佔用，請更換其他連接埠。"],
-    bridgePortInvalidRange: ["ポート番号は 1024〜65535 の整数で指定してください。","Port must be an integer between 1024 and 65535.","포트 번호는 1024~65535 범위의 정수여야 합니다.","端口号必须为 1024–65535 的整数。","連接埠號必須為 1024–65535 的整數。"],
-    bridgePortReserved: ["ポート 18322 はテスト専用のため指定できません。別の番号を選んでください。","Port 18322 is reserved for testing. Choose another port.","포트 18322는 테스트 전용이므로 사용할 수 없습니다.","端口 18322 为测试保留端口，无法使用。","連接埠 18322 為測試保留連接埠，無法使用。"],
+    bridgePortInvalidRange: ["ポート番号は {minPort}〜{maxPort} の整数で指定してください。","Port must be an integer between {minPort} and {maxPort}.","포트 번호는 {minPort}~{maxPort} 범위의 정수여야 합니다.","端口号必须为 {minPort}–{maxPort} 的整数。","連接埠號必須為 {minPort}–{maxPort} 的整數。"],
+    bridgePortReserved: ["ポート {reservedPort} はテスト専用のため指定できません。別の番号を選んでください。","Port {reservedPort} is reserved for testing. Choose another port.","포트 {reservedPort}는 테스트 전용이므로 사용할 수 없습니다.","端口 {reservedPort} 为测试保留端口，无法使用。","連接埠 {reservedPort} 為測試保留連接埠，無法使用。"],
     bridgePortRestarting: ["ポート {port} に切り替えてブリッジを再起動中...","Switching to port {port} and restarting bridge...","포트 {port}(으)로 전환하여 브리지를 재시작하는 중...","正在切换至端口 {port} 并重启桥接...","正在切換至連接埠 {port} 並重啟橋接..."],
     bridgePortSaved: ["ポートを {port} に変更し、ブリッジを再起動しました。","Switched bridge to port {port} and restarted.","포트를 {port}(으)로 변경하고 브리지를 재시작했습니다.","已将端口更改为 {port} 并重启桥接。","已將連接埠變更為 {port} 並重啟橋接。"],
     bridgePortExternalNotice: ["ポート {port} を保存しました。外部起動中のブリッジを手動で再起動すると反映されます。","Saved port {port}. Restart your externally launched bridge to apply.","포트 {port}을(를) 저장했습니다. 외부에서 실행한 브리지를 재시작하면 적용됩니다.","已保存端口 {port}。请手动重启外部启动的桥接以生效。","已儲存連接埠 {port}。請手動重啟外部啟動的橋接以套用。"],
@@ -2094,7 +1898,9 @@
     extSettingsIoImport: ["設定をインポート...","Import Settings...","설정 가져오기...","导入设置...","匯入設定..."],
     extSettingsIoApply: ["選択した項目を適用","Apply Selected","선택 항목 적용","应用所选项目","套用選取項目"],
     extSettingsIoCancel: ["キャンセル","Cancel","취소","取消","取消"],
-    extSettingsIoOptUi: ["テーマ・CSS・言語・アプリ内ショートカット","Theme, CSS, Language & App Shortcuts","테마·CSS·언어·앱 내 단축키","主题、CSS、语言与应用内快捷键","主題、CSS、語言與應用內快捷鍵"],
+    extSettingsIoOptUi: ["テーマ・言語・アプリ内ショートカット","Theme, Language & App Shortcuts","테마·언어·앱 내 단축키","主题、语言与应用内快捷键","主題、語言與應用內快捷鍵"],
+    extSettingsIoOptCss: ["カスタム CSS も適用する（任意・既定 OFF）","Also apply Custom CSS (optional, off by default)","사용자 지정 CSS도 적용(선택·기본 꺼짐)","同时应用自定义 CSS（可选，默认关闭）","同時套用自訂 CSS（選用，預設關閉）"],
+    extSettingsIoWarnCss: ["注意: 外部ファイル由来のカスタム CSS は表示改変や意図しない挙動の原因となるため、内容を確認できる場合のみ有効にしてください。","Warning: Custom CSS from external files can alter UI appearance or behavior. Only enable this if you trust and have reviewed the CSS.","주의: 외부 파일의 사용자 지정 CSS는 화면 변조나 예기치 않은 동작을 유발할 수 있으므로 내용을 확인한 경우에만 활성화하세요.","注意：来自外部文件的自定义 CSS 可能会篡改界面或引发意外行为，请仅在确认内容安全后启用。","注意：來自外部檔案的自訂 CSS 可能篡改介面或導致非預期行為，請僅在確認內容安全後啟用。"],
     extSettingsIoOptBridge: ["ローカルブリッジ連携設定（BOOTH自動モード・Unityホットキー等）","Local Bridge Settings (BOOTH toggles, Unity hotkey, etc.)","로컬 브리지 연동 설정(BOOTH 자동 모드·Unity 핫키 등)","本地桥接设置（BOOTH 自动模式、Unity 快捷键等）","本機橋接設定（BOOTH 自動模式、Unity 熱鍵等）"],
     extSettingsIoOptPort: ["ローカルブリッジのポート番号も変更する ({port})","Also switch Local Bridge port ({port})","로컬 브리지 포트 번호도 변경 ({port})","同时更改本地桥接端口号 ({port})","同時變更本機橋接連接埠號 ({port})"],
     extSettingsIoExportOk: ["拡張機能設定をエクスポートしました。","Exported extension settings.","확장 기능 설정을 내보냈습니다.","已导出扩展设置。","已匯出擴充功能設定。"],
@@ -2226,6 +2032,7 @@
     browserExtActionFailed: ["操作に失敗しました: {error}","Action failed: {error}","작업에 실패했습니다: {error}","操作失败：{error}","操作失敗：{error}"],
   };
 
+  // plus/i18n/translate.js
   function extensionText(key, lang = getActiveUiLang(), vars = null) {
     let resolvedLang = lang;
     let resolvedVars = vars;
@@ -2239,6 +2046,12 @@
       for (const [k, v] of Object.entries(resolvedVars)) {
         text = text.replaceAll(`{${k}}`, String(v));
       }
+    }
+    if (key.startsWith("bridgePort")) {
+      text = text.replaceAll("{minPort}", String(MIN_BRIDGE_PORT))
+        .replaceAll("{maxPort}", String(MAX_BRIDGE_PORT))
+        .replaceAll("{defaultPort}", String(DEFAULT_BRIDGE_PORT))
+        .replaceAll("{reservedPort}", String(RESERVED_TEST_PORT));
     }
     if (text.includes("{port}")) {
       text = text.replaceAll("{port}", String(getBridgePort()));
@@ -2375,6 +2188,53 @@
     }
   }
 
+  // plus/ui/common.js
+  let modalEl = null;
+  let pluginsModal = null;
+  let pluginDetailModal = null;
+  let pluginFramesLayer = null;
+  let _activePlusView = null;
+  let _latestPlugins = [];
+  let _latestExtensionSetup = null;
+  let _sidebarResizeObserver = null;
+  let _iconAvailable = null;
+  function probeCustomIcon() {
+    if (_iconAvailable !== null) return;
+    _iconAvailable = false;
+    fetch("/konoassets-plus-icon.png", { method: "HEAD" })
+      .then((res) => {
+        if (res.ok) {
+          _iconAvailable = true;
+          applyBrandElements();
+        }
+      })
+      .catch(() => {});
+  }
+
+  function applyBrandElements() {
+    if (_iconAvailable === true) {
+      document.querySelectorAll('img[alt="KonoAsset" i], img[src$="/konoasset-logo.png"]').forEach((img) => {
+        if (img.dataset.kapIconSwapped) return;
+        const alt = (img.getAttribute("alt") || "").toLowerCase();
+        const src = (img.getAttribute("src") || "").toLowerCase();
+        if (
+          (alt.includes("konoasset") || src.includes("logo") || src.includes("icon")) &&
+          img.width > 0 &&
+          img.width <= 64
+        ) {
+          img.src = "/konoassets-plus-icon.png";
+          img.dataset.kapIconSwapped = "1";
+        }
+      });
+    }
+  }
+
+  function findSidebarAnchor() {
+    const anchor = document.querySelector('[data-preference-tab="logs"]');
+    if (!anchor) return null;
+    return {anchor, statBtn: document.querySelector('[data-preference-tab="statistics"]'), fallback:false};
+  }
+
   function showKpToast(message, tone = "info") {
     let wrap = document.getElementById("kap-kp-toast-wrap");
     if (!wrap) {
@@ -2413,13 +2273,840 @@
     }, 3600);
   }
 
-  function _requirePluginPerm(manifest, perm) {
-    const perms = Array.isArray(manifest.permissions) ? manifest.permissions : [];
-    if (!perms.includes(perm)) {
-      throw new Error(`Plugin "${manifest.id}" lacks required permission: ${perm}`);
+  function findPreferenceSidebar() {
+    const anchor = document.querySelector('[data-preference-tab="logs"]');
+    if (!anchor) return null;
+    return anchor.closest('[data-slot="sidebar"], [data-sidebar="sidebar"], aside') || null;
+  }
+
+  function syncEmbeddedLayout() {
+    const sidebar = findPreferenceSidebar();
+    const embedded = Boolean(sidebar);
+    if (sidebar) {
+      const rect = sidebar.getBoundingClientRect();
+      const widthPx = Math.max(200, Math.round(rect.right));
+      document.documentElement.style.setProperty("--kp-sidebar-width", `${widthPx}px`);
+    }
+    for (const overlay of [modalEl, pluginsModal, pluginDetailModal]) {
+      if (!overlay) continue;
+      overlay.classList.toggle("kp-embedded", embedded);
+    }
+    return embedded;
+  }
+
+  function hideAllPluginFrames() {
+    for (const f of frames.values()) {
+      f?.hide?.();
     }
   }
 
+  function updateNavActiveStyles() {
+    const isPlusActive = Boolean(_activePlusView);
+    document.body.classList.toggle("kp-plus-tab-active", isPlusActive);
+    const extBtn = document.getElementById("kp-settings-nav-btn");
+    const plugBtn = document.getElementById("kp-plugins-nav-btn");
+    if (extBtn) extBtn.classList.toggle("kp-nav-active", _activePlusView?.type === "extensions");
+    if (plugBtn) plugBtn.classList.toggle("kp-nav-active", _activePlusView?.type === "plugins");
+    document.querySelectorAll(".kp-sidebar-plugin-item").forEach((el) => {
+      const active = _activePlusView?.type === "plugin" && el.dataset.pluginId === _activePlusView.pluginId;
+      el.classList.toggle("kp-nav-active", active);
+    });
+  }
+
+  function closePlusViews() {
+    _recordingShortcutAction = null;
+    modalEl?.classList.remove("open");
+    pluginsModal?.classList.remove("open");
+    pluginDetailModal?.classList.remove("open");
+    hideAllPluginFrames();
+    _activePlusView = null;
+    updateNavActiveStyles();
+  }
+
+  async function copyTextWithToast(text, okMsg) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showKpToast(okMsg, "ok");
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;opacity:0;";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      showKpToast(okMsg, "ok");
+    }
+  }
+
+  // plus/bridge/status.js
+  let _bridgeStatusBaseText = "";
+  let _bridgeOnline = false;
+  let bridgeEpoch = 0;
+  let bridgeRequest = 0;
+  let bridgeChecking = false;
+  let bridgeTarget;
+  function trackBridgeTarget(config) {
+    const target = JSON.stringify([config.libraryId, config.targetMatch]);
+    if (_bridgeOnline && bridgeTarget !== undefined && bridgeTarget !== target) {
+      window.dispatchEvent(new CustomEvent("kap:bridge-target-changed"));
+    }
+    bridgeTarget = target;
+  }
+  let configWrite = Promise.resolve();
+  function renderBridgeStatusMessage(lang = getActiveUiLang()) {
+    const msg = document.getElementById("kp-status-msg");
+    if (!msg || !_bridgeOnline) return;
+    if (_langSyncUnsynced) {
+      const note = extensionText("languageUnsynced", lang);
+      msg.textContent = _bridgeStatusBaseText ? `${_bridgeStatusBaseText} / ${note}` : note;
+      msg.dataset.kpLangUnsynced = "1";
+    } else {
+      if (_bridgeStatusBaseText) msg.textContent = _bridgeStatusBaseText;
+      delete msg.dataset.kpLangUnsynced;
+    }
+  }
+
+  async function refreshBridgeStatus(poll = false) {
+    if (poll && bridgeChecking) return;
+    const badgeBridge = document.getElementById("kp-st-bridge");
+    const badgeWatch = document.getElementById("kp-st-watch");
+    const badgeUnity = document.getElementById("kp-st-unity");
+    const badgeData = document.getElementById("kp-st-data");
+    const badgeAuto = document.getElementById("kp-st-auto");
+    const badgeAutoReg = document.getElementById("kp-st-autoreg");
+    const badgeUnp = document.getElementById("kp-st-unpurchased");
+    const tgAuto = document.getElementById("kp-tg-auto");
+    const tgAutoReg = document.getElementById("kp-tg-autoreg");
+    const tgUnp = document.getElementById("kp-tg-unpurchased");
+    const msg = document.getElementById("kp-status-msg");
+    if (!badgeBridge) return;
+
+    const request = ++bridgeRequest;
+    bridgeChecking = true;
+    const environment = document.getElementById("kp-environment");
+    try {
+      const signal = AbortSignal.timeout(4000);
+      if (poll && _bridgeOnline) {
+        const res = await _bridgeFetch(`${BRIDGE_URL}/api/config?view=connection`, { signal });
+        if (!res.ok) throw new Error(String(res.status));
+        const config = await res.json();
+        if (request !== bridgeRequest) return;
+        environment.textContent = config.environment + (config.targetMatch ? "" : " · LOCKED");
+        trackBridgeTarget(config);
+        if (pendingShortcuts) refreshShortcutStatus();
+        if (modalEl?.classList?.contains("open")) refreshExtensionSetupInfo();
+        return;
+      }
+      const [hRes, cRes] = await Promise.all([
+        _bridgeFetch(`${BRIDGE_URL}/api/health`, { signal }),
+        _bridgeFetch(`${BRIDGE_URL}/api/config`, { signal }),
+      ]);
+      if (!hRes.ok || !cRes.ok) throw new Error("Bridge unavailable");
+      const h = await hRes.json();
+      if (h.ok !== true) throw new Error("Bridge unavailable");
+      const c = await cRes.json();
+      if (request !== bridgeRequest) return;
+      environment.textContent = c.environment + (c.targetMatch ? "" : " · LOCKED");
+      trackBridgeTarget(c);
+
+      badgeBridge.className = "kp-pill ok";
+      badgeBridge.textContent = `${extensionText("connected")} (v${h.version || "1.0.0"})`;
+      tgAuto.disabled = false;
+      tgAutoReg.disabled = false;
+      if (tgUnp) tgUnp.disabled = false;
+      tgAuto.checked = Boolean(c.booth_auto_mode);
+      tgAutoReg.checked = Boolean(c.booth_auto_register_purchased);
+      if (tgUnp) tgUnp.checked = Boolean(c.booth_capture_unpurchased);
+      badgeAuto.className = c.booth_auto_mode ? "kp-pill ok" : "kp-pill muted";
+      badgeAuto.textContent = extensionText(c.booth_auto_mode ? "on" : "off");
+      badgeAutoReg.className = c.booth_auto_register_purchased ? "kp-pill ok" : "kp-pill muted";
+      badgeAutoReg.textContent = extensionText(c.booth_auto_register_purchased ? "on" : "off");
+      if (badgeUnp) {
+        badgeUnp.className = c.booth_capture_unpurchased ? "kp-pill warn" : "kp-pill muted";
+        badgeUnp.textContent = extensionText(c.booth_capture_unpurchased ? "on" : "off");
+      }
+
+      const wCount = (c.watch_dirs || []).length;
+      badgeWatch.className = wCount ? "kp-pill ok" : "kp-pill warn";
+      badgeWatch.textContent = wCount ? `${extensionText("folders")}: ${wCount}` : extensionText("unset");
+
+      const uCount = (c.unity_projects || []).length;
+      badgeUnity.className = uCount ? "kp-pill ok" : "kp-pill warn";
+      badgeUnity.textContent = uCount ? `${extensionText("projects")}: ${uCount}` : extensionText("unset");
+
+      const hasData = Boolean(c.konoasset_data_dir && c.targetMatch);
+      badgeData.className = hasData ? "kp-pill ok" : "kp-pill warn";
+      badgeData.textContent = extensionText(hasData ? "configured" : "unset");
+      _bridgeStatusBaseText = hasData
+        ? `${extensionText("linked")}: ${c.konoasset_data_dir}`
+        : extensionText("setFolder");
+      if (!_bridgeOnline) {
+        const frame = document.getElementById("kp-iframe");
+        if (frame?.dataset.loaded) frame.src = buildVerifiedBridgeUrl(`/?lang=${encodeURIComponent(getActiveUiLang())}`);
+        setPluginBridgeControlsState(true);
+        updateDashboardOfflineGuide(true);
+        renderBridgeStatusMessage();
+        syncThemeToBridge(loadSettings());
+        for (const id of frames.keys()) unloadPlugin(id);
+        if (_activePlusView?.type === "plugins") refreshPluginsTab(false);
+        else loadEnabledPlugins().catch(() => { /* Retry when the plugin view opens. */ });
+        window.dispatchEvent(new CustomEvent("kap:bridge-online"));
+      } else {
+        renderBridgeStatusMessage();
+      }
+      refreshShortcutStatus();
+      if (modalEl?.classList?.contains("open")) refreshExtensionSetupInfo();
+    } catch {
+      if (request !== bridgeRequest) return;
+      const wasOnline = _bridgeOnline;
+      _latestExtensionSetup = null;
+      renderExtensionSetupCard(null);
+      environment.textContent = "Plus · OFFLINE";
+      setPluginBridgeControlsState(false);
+      updateDashboardOfflineGuide(false);
+      badgeBridge.className = "kp-pill warn";
+      badgeBridge.textContent = extensionText("stopped");
+      [badgeAuto, badgeAutoReg, badgeUnp, badgeWatch, badgeUnity, badgeData].filter(Boolean).forEach((b) => {
+        b.className = "kp-pill muted";
+        b.textContent = extensionText("offline");
+      });
+      tgAuto.disabled = true;
+      tgAutoReg.disabled = true;
+      if (tgUnp) tgUnp.disabled = true;
+      _bridgeStatusBaseText = "";
+      _langSyncRetryKey = "";
+      _langSyncUnsynced = false;
+      _langSyncNotified = false;
+      delete msg.dataset.kpLangUnsynced;
+      msg.textContent = extensionText("offlineHelp");
+      if (wasOnline) window.dispatchEvent(new CustomEvent("kap:bridge-offline"));
+    } finally {
+      if (request === bridgeRequest) bridgeChecking = false;
+    }
+  }
+
+  // plus/bridge/sync.js
+  let _lastSyncedTheme = "";
+  let _lastSyncedLang = "";
+  let _langSyncRetryKey = "";
+  let _langSyncUnsynced = false;
+  let _langSyncNotified = false;
+  function syncThemeToBridge(s) {
+    const theme = getEffectiveThemeName(s);
+    const accent = s.themeEnabled && s.accentMode === "skyblue" ? "skyblue" : "pink";
+    const lang = resolveUiLang(s);
+    const iframe = document.getElementById("kp-iframe");
+    if (iframe?.dataset.loaded && iframe.contentWindow) {
+      try {
+        postMessageToBridgeIframe(iframe, { type: "konoasset-plus-theme", theme });
+        postMessageToBridgeIframe(iframe, { type: "konoassets-plus-accent", accent });
+        postMessageToBridgeIframe(iframe, { type: "konoassets-plus-lang", lang });
+      } catch {}
+    }
+    if (!_bridgeOnline) return;
+    const patch = {};
+    if (theme !== _lastSyncedTheme) {
+      _lastSyncedTheme = theme;
+      patch.ui_theme = theme;
+    }
+    const languageKey = JSON.stringify([s.uiLang, lang]);
+    if (languageKey !== _lastSyncedLang) {
+      _lastSyncedLang = languageKey;
+      patch.ui_lang_auto = s.uiLang === "auto";
+      patch.ui_lang = lang;
+    }
+    if (Object.keys(patch).length > 0) {
+      configWrite = configWrite.then(() => _bridgeFetch(`${BRIDGE_URL}/api/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      })).then(response => {
+        if (!response.ok) throw new Error(String(response.status));
+        if (patch.ui_lang && languageKey === _lastSyncedLang) {
+          _langSyncRetryKey = "";
+          _langSyncUnsynced = false;
+          _langSyncNotified = false;
+          renderBridgeStatusMessage(lang);
+        }
+      }).catch(async () => {
+        if (patch.ui_theme === _lastSyncedTheme) _lastSyncedTheme = "";
+        if (!patch.ui_lang || languageKey !== _lastSyncedLang) return;
+        _lastSyncedLang = "";
+        if (!_bridgeOnline) return;
+        const retryPatch = { ui_lang_auto: patch.ui_lang_auto, ui_lang: patch.ui_lang };
+        if (_langSyncRetryKey !== languageKey) {
+          _langSyncRetryKey = languageKey;
+          try {
+            const retryRes = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(retryPatch),
+            });
+            if (!retryRes.ok) throw new Error(String(retryRes.status));
+            const latest = loadSettings();
+            if (JSON.stringify([latest.uiLang, resolveUiLang(latest)]) === languageKey) {
+              _lastSyncedLang = languageKey;
+              _langSyncRetryKey = "";
+              _langSyncUnsynced = false;
+              _langSyncNotified = false;
+              renderBridgeStatusMessage(resolveUiLang(latest));
+            }
+            return;
+          } catch {}
+        }
+        if (!_bridgeOnline) return;
+        const latest = loadSettings();
+        if (JSON.stringify([latest.uiLang, resolveUiLang(latest)]) !== languageKey) return;
+        _langSyncUnsynced = true;
+        if (!_langSyncNotified) {
+          _langSyncNotified = true;
+          renderBridgeStatusMessage(resolveUiLang(latest));
+        }
+      });
+    }
+  }
+
+  function bindDashboardEvents(settings) {
+    for (const [id, key] of [
+      ["kp-tg-auto", "booth_auto_mode"],
+      ["kp-tg-autoreg", "booth_auto_register_purchased"],
+      ["kp-tg-unpurchased", "booth_capture_unpurchased"],
+    ]) {
+      const input = document.getElementById(id);
+      input?.addEventListener("change", async () => {
+        const next = input.checked;
+        input.disabled = true;
+        try {
+          const res = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ [key]: next }),
+          });
+          if (!res.ok) throw new Error(String(res.status));
+        } catch (err) {
+          input.checked = !next;
+          showKpToast(String(err), "error");
+        } finally {
+          input.disabled = false;
+          await refreshBridgeStatus();
+        }
+      });
+    }
+
+    const elLang = document.getElementById("kp-ui-lang");
+    applyExtensionLanguage(settings);
+    publishLanguages(settings);
+    loadAppLanguages();
+    document.getElementById("kp-iframe").addEventListener("load", () => {
+      syncThemeToBridge(loadSettings());
+    });
+    window.addEventListener("focus", async () => {
+      await configWrite;
+      if (!_lastSyncedLang) return syncThemeToBridge(loadSettings());
+      const pending = configWrite;
+      try {
+        const response = await _bridgeFetch(`${BRIDGE_URL}/api/config`);
+        if (!response.ok) return;
+        const { ui_lang, ui_lang_auto } = await response.json();
+        if (!ui_lang_auto && pending === configWrite && EXTENSION_LANGS.includes(ui_lang) && ui_lang !== getActiveUiLang()) {
+          changeLanguage(ui_lang);
+        }
+      } catch { /* Offline: keep the local choice. */ }
+    });
+    const _consumedIframeNonces = new Set();
+    window.addEventListener("message", (event) => {
+      const iframe = document.getElementById("kp-iframe");
+      const verifiedOrigin = getVerifiedManagedIframeOrigin();
+      if (!iframe || !verifiedOrigin || event.origin !== verifiedOrigin || event.source !== iframe.contentWindow) return;
+      try {
+        const u = new URL(iframe.src);
+        if (u.origin !== verifiedOrigin) return;
+      } catch {
+        return;
+      }
+      if (event.data?.type === "kap-bridge-ready") {
+        const nonce = event.data?.nonce;
+        if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) return;
+        if (_consumedIframeNonces.has(nonce)) return;
+        _consumedIframeNonces.add(nonce);
+        if (_consumedIframeNonces.size > 64) {
+          const first = _consumedIframeNonces.values().next().value;
+          _consumedIframeNonces.delete(first);
+        }
+        const ipc = window.__KAP_BRIDGE_IPC__;
+        if (ipc && typeof ipc.authorizeBridgeIframe === "function") {
+          const targetWindow = event.source;
+          const targetOrigin = verifiedOrigin;
+          ipc.authorizeBridgeIframe(iframe, nonce)
+            .then((code) => {
+              if (
+                typeof code === "string" &&
+                code.length > 0 &&
+                targetWindow &&
+                targetWindow === iframe.contentWindow &&
+                getVerifiedManagedIframeOrigin() === targetOrigin
+              ) {
+                targetWindow.postMessage({ type: "kap-bridge-code", code, nonce }, targetOrigin);
+              }
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      try {
+        const u = new URL(iframe.src);
+        if (u.origin !== verifiedOrigin || (u.pathname !== "/" && u.pathname !== "/dashboard.html")) return;
+      } catch {
+        return;
+      }
+      if (event.data?.type === "kap-dashboard-language" && EXTENSION_LANGS.includes(event.data.lang)) {
+        changeLanguage(event.data.lang);
+        return;
+      }
+      if (event.data?.type === "kap-unity-action") {
+        const requestId = typeof event.data.requestId === "string" ? event.data.requestId : "";
+        const action = typeof event.data.action === "string" ? event.data.action : "";
+        const payload = event.data.payload && typeof event.data.payload === "object" ? event.data.payload : {};
+        const targetWindow = event.source;
+        const targetOrigin = verifiedOrigin;
+        if (!requestId || !targetWindow) return;
+        const reply = (body) => {
+          if (targetWindow === iframe.contentWindow && getVerifiedManagedIframeOrigin() === targetOrigin) {
+            targetWindow.postMessage({ type: "kap-unity-action-result", requestId, ...body }, targetOrigin);
+          }
+        };
+        (async () => {
+          try {
+            let res;
+            if (action === "save_projects") {
+              res = await requireBridgeIpc("saveUnityProjects").saveUnityProjects(payload);
+            } else if (action === "send_asset") {
+              res = await requireBridgeIpc("sendToUnity").sendToUnity(payload);
+            } else if (action === "send_outfit") {
+              const outfitId = typeof event.data.outfitId === "string" ? event.data.outfitId : "";
+              res = await requireBridgeIpc("sendOutfitToUnity").sendOutfitToUnity(outfitId, payload);
+            } else {
+              throw new Error(`Unsupported Unity action: ${action}`);
+            }
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              reply({ ok: false, status: res.status, error: data.error || `HTTP ${res.status}` });
+            } else {
+              reply({ ok: true, status: res.status, data });
+            }
+          } catch (err) {
+            reply({ ok: false, status: 500, error: err instanceof Error ? err.message : String(err) });
+          }
+        })();
+      }
+    });
+    elLang.addEventListener("change", () => changeLanguage(elLang.value));
+    document.getElementById("kp-dash-retry")?.addEventListener("click", () => refreshBridgeStatus());
+    document.getElementById("kp-dash-open-tutorial")?.addEventListener("click", () => {
+      openTutorial();
+    });
+  }
+
+  // plus/bridge/reconnect.js
+  function startBridgePolling() {
+    const interval = 5000;
+    let retry = interval;
+    let reconnectTimer = null;
+    let reconnectInFlight = false;
+    let pendingReconnect = false;
+    function scheduleReconnect(delay) {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      if (document.hidden) return;
+      reconnectTimer = setTimeout(reconnect, delay);
+    }
+    async function reconnect() {
+      reconnectTimer = null;
+      if (document.hidden) return;
+      if (reconnectInFlight) {
+        pendingReconnect = true;
+        return;
+      }
+      reconnectInFlight = true;
+      try {
+        await refreshBridgeStatus(true);
+      } finally {
+        reconnectInFlight = false;
+        if (pendingReconnect && !document.hidden) {
+          pendingReconnect = false;
+          retry = interval;
+          scheduleReconnect(0);
+        } else {
+          pendingReconnect = false;
+          const nextDelay = _bridgeOnline ? interval : retry;
+          retry = _bridgeOnline ? interval : Math.min(60000, retry * 2);
+          scheduleReconnect(nextDelay);
+        }
+      }
+    }
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
+        } else {
+          retry = interval;
+          if (reconnectInFlight) {
+            pendingReconnect = true;
+          } else {
+            scheduleReconnect(0);
+          }
+        }
+      });
+    }
+    scheduleReconnect(800);
+  }
+
+  // plus/bridge/port-controls.js
+  function bindBridgePortControls() {
+    const fallbackPort = RESERVED_TEST_PORT + 1;
+    const portInput = document.getElementById("kp-bridge-port-input");
+    const applyBtn = document.getElementById("kp-bridge-port-apply");
+    const resetBtn = document.getElementById("kp-bridge-port-reset");
+    const feedbackEl = document.getElementById("kp-bridge-port-feedback");
+    const suggestBtn = document.getElementById("kp-bridge-port-suggest");
+    const extHintEl = document.getElementById("kp-bridge-port-ext-hint");
+    if (!portInput || !applyBtn || !resetBtn || !feedbackEl || !suggestBtn || !extHintEl) return;
+
+    let checkTimer = null;
+    let checkSeq = 0;
+    let suggestedPortVal = null;
+    let busy = false;
+
+    function updateExtHint(port) {
+      const show = port !== DEFAULT_BRIDGE_PORT;
+      extHintEl.style.display = show ? "block" : "none";
+      if (show) extHintEl.textContent = extensionText("bridgePortExtSyncHint", { port });
+    }
+
+    function setFeedback(text, tone, suggested = null) {
+      feedbackEl.textContent = text || "";
+      feedbackEl.style.display = text ? "inline" : "none";
+      feedbackEl.style.color =
+        tone === "error" ? "#dc2626" :
+        tone === "warn" ? "#d97706" :
+        tone === "ok" ? "#059669" : "";
+      suggestedPortVal = suggested;
+      if (suggested) {
+        suggestBtn.textContent = extensionText("bridgePortSuggest", { port: suggested });
+        suggestBtn.style.display = "inline-flex";
+      } else {
+        suggestBtn.style.display = "none";
+      }
+    }
+
+    async function runPortCheck(rawVal) {
+      const parsed = Number(rawVal);
+      if (!isBridgePortInRange(parsed)) {
+        setFeedback(extensionText("bridgePortInvalidRange"), "error", null);
+        applyBtn.disabled = true;
+        return;
+      }
+      if (parsed === RESERVED_TEST_PORT) {
+        setFeedback(extensionText("bridgePortReserved"), "error", fallbackPort);
+        applyBtn.disabled = true;
+        return;
+      }
+      const ipc = window.__KAP_BRIDGE_IPC__;
+      if (!ipc || typeof ipc.checkPort !== "function") {
+        setFeedback("", "muted", null);
+        applyBtn.disabled = busy;
+        return;
+      }
+      const seq = ++checkSeq;
+      setFeedback(extensionText("bridgePortChecking"), "muted", null);
+      try {
+        const res = await ipc.checkPort(parsed);
+        if (seq !== checkSeq) return;
+        if (res.state === "occupiedByOther") {
+          setFeedback(extensionText("bridgePortConflict", { port: parsed }), "warn", res.suggestedPort || null);
+          applyBtn.disabled = true;
+        } else if (res.state === "reservedTestPort") {
+          setFeedback(extensionText("bridgePortReserved"), "error", res.suggestedPort || fallbackPort);
+          applyBtn.disabled = true;
+        } else if (res.state === "invalidRange") {
+          setFeedback(extensionText("bridgePortInvalidRange"), "error", null);
+          applyBtn.disabled = true;
+        } else if (res.state === "occupiedByBridge") {
+          setFeedback(extensionText("bridgePortInUseBridge", { port: parsed }), "ok", null);
+          applyBtn.disabled = busy;
+        } else {
+          setFeedback(extensionText("bridgePortFree", { port: parsed }), "ok", null);
+          applyBtn.disabled = busy;
+        }
+      } catch {
+        if (seq !== checkSeq) return;
+        setFeedback("", "muted", null);
+        applyBtn.disabled = busy;
+      }
+    }
+
+    portInput.addEventListener("input", () => {
+      if (checkTimer) clearTimeout(checkTimer);
+      checkTimer = setTimeout(() => { void runPortCheck(portInput.value); }, 300);
+    });
+
+    suggestBtn.addEventListener("click", () => {
+      if (!suggestedPortVal) return;
+      portInput.value = String(suggestedPortVal);
+      void runPortCheck(portInput.value);
+    });
+
+    resetBtn.addEventListener("click", () => {
+      portInput.value = String(DEFAULT_BRIDGE_PORT);
+      void runPortCheck(portInput.value);
+    });
+
+    applyBtn.addEventListener("click", async () => {
+      if (busy) return;
+      const parsed = Number(portInput.value);
+      if (!isBridgePortInRange(parsed)) {
+        setFeedback(extensionText("bridgePortInvalidRange"), "error", null);
+        return;
+      }
+      if (parsed === RESERVED_TEST_PORT) {
+        setFeedback(extensionText("bridgePortReserved"), "error", fallbackPort);
+        return;
+      }
+      const ipc = window.__KAP_BRIDGE_IPC__;
+      if (!ipc || typeof ipc.setPort !== "function") return;
+      busy = true;
+      applyBtn.disabled = true;
+      resetBtn.disabled = true;
+      setFeedback(extensionText("bridgePortRestarting", { port: parsed }), "muted", null);
+      try {
+        const res = await ipc.setPort(parsed);
+        if (res.ok) {
+          syncBridgeEndpointFromGlobals(res.port);
+          portInput.value = String(res.port);
+          updateExtHint(res.port);
+          if (res.errorCode === "EXTERNAL_BRIDGE_RUNNING") {
+            setFeedback(extensionText("bridgePortExternalNotice", { port: res.port }), "warn", null);
+          } else {
+            setFeedback(extensionText("bridgePortSaved", { port: res.port }), "ok", null);
+            showKpToast(extensionText("bridgePortSaved", { port: res.port }), "ok");
+          }
+          await refreshBridgeStatus();
+        } else {
+          portInput.value = String(res.previousPort);
+          updateExtHint(res.previousPort);
+          if (res.errorCode === "PORT_IN_USE" || res.errorCode === "ADDR_IN_USE") {
+            setFeedback(extensionText("bridgePortConflict", { port: parsed }), "warn", res.suggestedPort || null);
+          } else {
+            setFeedback(extensionText("bridgePortFailed", { port: res.previousPort }), "error", res.suggestedPort || null);
+          }
+        }
+      } catch {
+        setFeedback(extensionText("bridgePortFailed", { port: getBridgePort() }), "error", null);
+      } finally {
+        busy = false;
+        applyBtn.disabled = false;
+        resetBtn.disabled = false;
+      }
+    });
+
+    window.addEventListener("kap:bridge-url-changed", (ev) => {
+      const p = ev && ev.detail && Number(ev.detail.port);
+      if (isValidBridgePort(p)) {
+        if (document.activeElement !== portInput) portInput.value = String(p);
+        updateExtHint(p);
+      }
+    });
+
+    updateExtHint(getBridgePort());
+  }
+
+  // plus/theme/apply.js
+  function getEffectiveThemeName(s) {
+    if (s && s.themeEnabled && s.preset && s.preset !== "default" && s.preset !== "original_pink") {
+      return s.preset;
+    }
+    const isDark =
+      document.documentElement.classList.contains("dark") ||
+      document.body.classList.contains("dark");
+    return isDark ? "dark" : "light";
+  }
+
+  function ensureStyleEl(id) {
+    const head = document.head || document.documentElement;
+    if (!head) return null;
+    let el = document.getElementById(id);
+    if (!el) {
+      el = document.createElement("style");
+      el.id = id;
+      head.appendChild(el);
+    }
+    return el;
+  }
+
+  function applyTheme(s) {
+    const themeEl = ensureStyleEl("konoasset-plus-theme");
+    const accentEl = ensureStyleEl("kap-skyblue-default-style");
+    const customPresetActive =
+      s.themeEnabled && s.preset && s.preset !== "default" && s.preset !== "original_pink";
+
+    if (themeEl) {
+      if (!s.themeEnabled) {
+        themeEl.textContent = "";
+      } else {
+        const presetCss = (PRESETS[s.preset] && PRESETS[s.preset].css) || "";
+        const safeBg = sanitizeCssImageUrl(s.bgImageUrl);
+        const opacity = Math.min(0.95, Math.max(0, Number(s.bgOpacity ?? 0.25)));
+        const blur = Math.min(32, Math.max(0, Number(s.bgBlur ?? 6)));
+        const bgCss = safeBg
+          ? `body::before { content:""; position:fixed; inset:0; z-index:0; background-image:url("${safeBg}"); background-size:cover; background-position:center; opacity:${opacity}; filter:blur(${blur}px); pointer-events:none; }`
+          : "";
+        const safeCustomCss = sanitizeCss(s.customCss || "") ?? "";
+        themeEl.textContent = `${presetCss}\n${bgCss}\n${safeCustomCss}`;
+      }
+    }
+
+    if (accentEl) {
+      const skyActive = Boolean(s.themeEnabled) && !customPresetActive && s.accentMode === "skyblue";
+      const nextAccentCss = skyActive ? SKY_CSS : "";
+      if (accentEl.textContent !== nextAccentCss) {
+        accentEl.textContent = nextAccentCss;
+      }
+    }
+
+    syncThemeToBridge(s);
+  }
+
+  window.setKonoassetsPlusAccent = (mode) => {
+    const s = loadSettings();
+    const isPink = mode === "pink";
+    s.accentMode = isPink ? "pink" : "skyblue";
+    s.preset = isPink ? "original_pink" : "default";
+    s.themeEnabled = !isPink || Boolean(s.bgImageUrl) || Boolean((s.customCss || "").trim());
+    if (saveSettings(s)) applyTheme(s);
+  };
+
+  function updateThemeBadge(s) {
+    const b = document.getElementById("kp-st-theme");
+    const tg = document.getElementById("kp-tg-theme");
+    if (!b || !tg) return;
+    tg.checked = Boolean(s.themeEnabled);
+    if (s.themeEnabled && s.preset === "default" && !s.customCss && !s.bgImageUrl) {
+      b.className = "kp-pill ok";
+      b.textContent = extensionText("default");
+    } else if (s.themeEnabled && s.preset !== "original_pink") {
+      b.className = "kp-pill ok";
+      b.textContent = `${extensionText("configured")} (${presetLabel(s.preset)})`;
+    } else if (s.themeEnabled && (s.customCss || s.bgImageUrl)) {
+      b.className = "kp-pill ok";
+      b.textContent = `${extensionText("configured")} (${extensionText("customCss")})`;
+    } else {
+      b.className = "kp-pill muted";
+      b.textContent = extensionText("original_pink");
+    }
+  }
+
+  // plus/theme/controls.js
+  function bindThemeControls(settings) {
+    const elPreset = document.getElementById("kp-preset");
+    const elBgUrl = document.getElementById("kp-bg-url");
+    const elBgOp = document.getElementById("kp-bg-op");
+    const elBgBlur = document.getElementById("kp-bg-blur");
+    const elOpVal = document.getElementById("kp-op-val");
+    const elBlurVal = document.getElementById("kp-blur-val");
+    const elCss = document.getElementById("kp-custom-css");
+    const tgTheme = document.getElementById("kp-tg-theme");
+
+    function syncInputs(s) {
+      elPreset.value = s.preset || "default";
+      elBgUrl.value = s.bgImageUrl || "";
+      elBgOp.value = String(s.bgOpacity ?? 0.25);
+      elBgBlur.value = String(s.bgBlur ?? 6);
+      elOpVal.textContent = elBgOp.value;
+      elBlurVal.textContent = elBgBlur.value;
+      elCss.value = s.customCss || "";
+      updateThemeBadge(s);
+    }
+
+    function readInputs(forceEnable) {
+      let preset = elPreset.value;
+      const bgImageUrl = elBgUrl.value.trim();
+      const customCss = elCss.value;
+      if (forceEnable === true && preset === "original_pink" && !bgImageUrl && !customCss.trim()) {
+        preset = "default";
+        elPreset.value = "default";
+      }
+      const accentMode = preset === "default" ? "skyblue" : "pink";
+      const enabled =
+        forceEnable !== undefined
+          ? forceEnable
+          : preset !== "original_pink" || Boolean(bgImageUrl) || Boolean(customCss.trim());
+      return Object.assign(loadSettings(), {
+        themeEnabled: enabled,
+        preset,
+        accentMode,
+        bgImageUrl,
+        bgOpacity: Number(elBgOp.value),
+        bgBlur: Number(elBgBlur.value),
+        customCss,
+      });
+    }
+
+    syncInputs(settings);
+
+    const elBgUrlError = document.getElementById("kp-bg-url-error");
+    const validateBgUrlInput = () => {
+      const rawBg = elBgUrl.value.trim();
+      const valid = !rawBg || sanitizeBgUrl(rawBg) !== null;
+      if (elBgUrlError) {
+        if (valid) {
+          elBgUrlError.style.display = "none";
+          elBgUrlError.textContent = "";
+        } else {
+          elBgUrlError.style.display = "block";
+          elBgUrlError.textContent = extensionText("bgUrlInvalid");
+        }
+      }
+      elBgUrl.setAttribute("aria-invalid", valid ? "false" : "true");
+      return valid;
+    };
+
+    const liveUpdate = (forceEnable) => {
+      if (!validateBgUrlInput()) return false;
+      const s = readInputs(forceEnable);
+      elOpVal.textContent = String(s.bgOpacity);
+      elBlurVal.textContent = String(s.bgBlur);
+      if (!saveSettings(s)) return false;
+      applyTheme(s);
+      updateThemeBadge(s);
+      return true;
+    };
+
+    document.getElementById("kp-css-reset").onclick = () => { elCss.value = ""; liveUpdate(); };
+    [elPreset, elBgUrl, elBgOp, elBgBlur, elCss].forEach((el) => el.addEventListener("input", () => liveUpdate()));
+    elPreset.addEventListener("change", () => liveUpdate());
+    tgTheme.addEventListener("change", () => liveUpdate(tgTheme.checked));
+    document.getElementById("kp-theme-save").onclick = () => {
+      if (!validateBgUrlInput()) {
+        showKpToast(extensionText("bgUrlInvalid"), "error");
+        return;
+      }
+      if (!liveUpdate()) return;
+      if (!modalEl.classList.contains("kp-embedded")) closePlusViews();
+    };
+    document.getElementById("kp-theme-reset").onclick = () => {
+      const { onboardingDone, uiLang } = loadSettings();
+      const def = { ...DEFAULT_SETTINGS, onboardingDone, uiLang };
+      if (!saveSettings(def)) return;
+      syncInputs(def);
+      applyTheme(def);
+    };
+    return syncInputs;
+  }
+
+  // plus/plugins/theme.js
   const themeLayers = new Map();
   const themeKeys = ["--kap-plugin-accent", "--kap-plugin-border", "--kap-plugin-text"];
   const PLUGIN_FONT_PRESETS = Object.freeze({
@@ -2872,6 +3559,40 @@
     return safe;
   }
 
+  // plus/plugins/api.js
+  const _pluginLangListeners = new Set();
+  const _loadedPluginIds = new Set();
+  const _pluginRuntimeErrors = new Map();
+  const _pluginSettingsPanels = new Map();
+
+  function _requirePluginPerm(manifest, perm) {
+    const perms = Array.isArray(manifest.permissions) ? manifest.permissions : [];
+    if (!perms.includes(perm)) {
+      throw new Error(`Plugin "${manifest.id}" lacks required permission: ${perm}`);
+    }
+  }
+
+  function pluginStorageKey(key) {
+    const k = String(key);
+    if (k === "__proto__" || k === "constructor" || k === "prototype") {
+      throw new Error("Invalid plugin storage key");
+    }
+    return k;
+  }
+
+  // IPC では文字列の JSON に統一する。部分ビューの前後を含めず、3 バイト境界で分割する。
+  function arrayBufferToBase64(data) {
+    const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+    if (!(bytes instanceof Uint8Array)) throw new Error("Media binary data is required");
+    if (typeof bytes.toBase64 === "function") return bytes.toBase64();
+    const chunks = [];
+    const size = 3 * 8192;
+    for (let i = 0; i < bytes.length; i += size) {
+      chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + size))));
+    }
+    return chunks.join("");
+  }
+
   function createPluginAPI(manifest) {
     const pid = String(manifest.id || "");
     const perms = Object.freeze(Array.isArray(manifest.permissions) ? [...manifest.permissions] : []);
@@ -2898,17 +3619,10 @@
           }
           const cleanName = String(filename || "").trim();
           if (!cleanName) throw new Error("Filename is required");
-          let body;
-          const headers = { "X-Filename": encodeURIComponent(cleanName) };
-          if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
-            body = data instanceof Uint8Array ? data : new Uint8Array(data);
-            headers["Content-Type"] = "application/octet-stream";
-          } else if (typeof data === "string" && data.length > 0) {
-            body = JSON.stringify({ filename: cleanName, dataBase64: data });
-            headers["Content-Type"] = "application/json";
-          } else {
-            throw new Error("Media binary data is required");
-          }
+          const dataBase64 = typeof data === "string" ? data : arrayBufferToBase64(data);
+          if (!dataBase64) throw new Error("Media binary data is required");
+          const body = JSON.stringify({ filename: cleanName, dataBase64 });
+          const headers = { "Content-Type": "application/json" };
           const res = await _bridgeFetch(
             `${BRIDGE_URL}/api/plugins/${encodeURIComponent(pid)}/media/${encodeURIComponent(cleanSlot)}`,
             { method: "POST", headers, body }
@@ -2957,17 +3671,19 @@
       storage: Object.freeze({
         async get(key) {
           _requirePluginPerm(manifest, "storage");
+          const k = pluginStorageKey(key);
           const res = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(pid)}/storage`);
           if (!res.ok) throw new Error(`Storage read failed (${res.status})`);
           const data = await res.json();
-          return data.storage ? data.storage[String(key)] : undefined;
+          return data.storage && Object.prototype.hasOwnProperty.call(data.storage, k)
+            ? data.storage[k] : undefined;
         },
         async set(key, value) {
           _requirePluginPerm(manifest, "storage");
           const res = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(pid)}/storage`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ key: String(key), value }),
+            body: JSON.stringify({ key: pluginStorageKey(key), value }),
           });
           if (!res.ok) throw new Error(`Storage write failed (${res.status})`);
           return res.json();
@@ -3054,11 +3770,12 @@
     getLoadedPlugins: () => Array.from(_loadedPluginIds),
   });
 
+  // plus/plugins/runtime.js
   const PLUGIN_ORDER_KEY = "konoassets_plus_plugin_order_v1";
 
   function loadPluginOrder() {
     try {
-      const raw = JSON.parse(localStorage.getItem(PLUGIN_ORDER_KEY) || "[]");
+      const raw = safeJsonParse(localStorage.getItem(PLUGIN_ORDER_KEY) || "[]");
       return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : [];
     } catch {
       return [];
@@ -3112,56 +3829,6 @@
     const rest = prevOrder.filter((id) => !activeIds.includes(id));
     savePluginOrder([...activeIds, ...rest]);
     renderSidebarPluginItems();
-  }
-
-  function findPreferenceSidebar() {
-    const anchor = document.querySelector('[data-preference-tab="logs"]');
-    if (!anchor) return null;
-    return anchor.closest('[data-slot="sidebar"], [data-sidebar="sidebar"], aside') || null;
-  }
-
-  function syncEmbeddedLayout() {
-    const sidebar = findPreferenceSidebar();
-    const embedded = Boolean(sidebar);
-    if (sidebar) {
-      const rect = sidebar.getBoundingClientRect();
-      const widthPx = Math.max(200, Math.round(rect.right));
-      document.documentElement.style.setProperty("--kp-sidebar-width", `${widthPx}px`);
-    }
-    for (const overlay of [modalEl, pluginsModal, pluginDetailModal]) {
-      if (!overlay) continue;
-      overlay.classList.toggle("kp-embedded", embedded);
-    }
-    return embedded;
-  }
-
-  function hideAllPluginFrames() {
-    for (const f of frames.values()) {
-      f?.hide?.();
-    }
-  }
-
-  function updateNavActiveStyles() {
-    const isPlusActive = Boolean(_activePlusView);
-    document.body.classList.toggle("kp-plus-tab-active", isPlusActive);
-    const extBtn = document.getElementById("kp-settings-nav-btn");
-    const plugBtn = document.getElementById("kp-plugins-nav-btn");
-    if (extBtn) extBtn.classList.toggle("kp-nav-active", _activePlusView?.type === "extensions");
-    if (plugBtn) plugBtn.classList.toggle("kp-nav-active", _activePlusView?.type === "plugins");
-    document.querySelectorAll(".kp-sidebar-plugin-item").forEach((el) => {
-      const active = _activePlusView?.type === "plugin" && el.dataset.pluginId === _activePlusView.pluginId;
-      el.classList.toggle("kp-nav-active", active);
-    });
-  }
-
-  function closePlusViews() {
-    _recordingShortcutAction = null;
-    modalEl?.classList.remove("open");
-    pluginsModal?.classList.remove("open");
-    pluginDetailModal?.classList.remove("open");
-    hideAllPluginFrames();
-    _activePlusView = null;
-    updateNavActiveStyles();
   }
 
   const frames = new Map();
@@ -3238,6 +3905,7 @@
     }
   }
 
+  // plus/plugins/dialogs.js
   const PUZZLE_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"></path></svg>`;
 
   function createPermBadgeEl(perm, detailMap) {
@@ -3262,262 +3930,6 @@
     badge.textContent = perm;
     badge.title = `[${riskLabel}] ${descText}`;
     return badge;
-  }
-
-  async function copyTextWithToast(text, okMsg) {
-    try {
-      await navigator.clipboard.writeText(text);
-      showKpToast(okMsg, "ok");
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.cssText = "position:fixed;opacity:0;";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-      showKpToast(okMsg, "ok");
-    }
-  }
-
-  let _latestMcpStatus = null;
-
-  function renderMcpAuditLogs(logs, stats) {
-    const listEl = document.getElementById("kp-mcp-audit-list");
-    const sumEl = document.getElementById("kp-mcp-audit-summary");
-    const items = Array.isArray(logs) ? logs : [];
-    const r18Blocked = stats?.r18BlockedRecent ?? items.filter((x) => x.r18Blocked).length;
-    if (sumEl) {
-      sumEl.textContent = kpPluginT("mcp.auditSummary", { count: items.length, blocked: r18Blocked });
-    }
-    if (!listEl) return;
-    listEl.innerHTML = "";
-    if (!items.length) {
-      const empty = document.createElement("div");
-      empty.className = "kp-setting-desc";
-      empty.style.margin = "0";
-      empty.textContent = kpPluginT("mcp.auditEmpty");
-      listEl.appendChild(empty);
-      return;
-    }
-    for (const row of items.slice(0, 30)) {
-      const line = document.createElement("div");
-      line.style.cssText =
-        "display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;padding:4px 8px;border-radius:6px;background:var(--background,#fff);border:1px solid var(--border,rgba(0,0,0,0.08));";
-      const t = String(row.at || "").slice(11, 19) || "-";
-      const okStatus = Number(row.status) >= 200 && Number(row.status) < 300;
-      const chBadge = document.createElement("span");
-      chBadge.className = "kp-badge outline";
-      chBadge.textContent = String(row.channel || "rest").toUpperCase();
-      const stBadge = document.createElement("span");
-      stBadge.className = okStatus ? "kp-pill ok" : "kp-pill warn";
-      stBadge.textContent = String(row.status || "-");
-      const actSpan = document.createElement("code");
-      actSpan.textContent = String(row.action || "-");
-      const scopeSpan = document.createElement("span");
-      scopeSpan.className = "kp-setting-desc";
-      scopeSpan.style.margin = "0";
-      scopeSpan.textContent = `${t} · ${row.tokenScope || "none"}${row.detail ? " · " + row.detail : ""}`;
-      const r18Tag = document.createElement("span");
-      r18Tag.className = row.r18Blocked ? "kp-pill ok" : "kp-pill warn";
-      r18Tag.style.marginLeft = "auto";
-      r18Tag.textContent = row.r18Blocked ? kpPluginT("mcp.auditR18Blocked") : kpPluginT("mcp.auditR18Allowed");
-      line.append(chBadge, stBadge, actSpan, scopeSpan, r18Tag);
-      listEl.appendChild(line);
-    }
-  }
-
-  function applyMcpStatusToDom(st) {
-    const mcpToggle = document.getElementById("kp-mcp-enabled");
-    const restToggle = document.getElementById("kp-rest-api-enabled");
-    const mcpStatusBadge = document.getElementById("kp-mcp-status-badge");
-    const restStatusBadge = document.getElementById("kp-rest-status-badge");
-    const mcpSummaryBadge = document.getElementById("kp-mcp-summary-badge");
-    const restSummaryBadge = document.getElementById("kp-rest-summary-badge");
-    const mcpDetailsBox = document.getElementById("kp-mcp-details");
-    const mcpEndpointEl = document.getElementById("kp-mcp-endpoint");
-    const mcpTokenEl = document.getElementById("kp-mcp-token");
-    const mcpToolsList = document.getElementById("kp-mcp-tools-list");
-    const restEndpointsList = document.getElementById("kp-mcp-rest-endpoints");
-    const nativeToggle = document.getElementById("kp-native-policy-toggle");
-    const nativeBadge = document.getElementById("kp-native-policy-badge");
-    const nativeSummaryBadge = document.getElementById("kp-native-summary-badge");
-    if (!mcpToggle || !nativeToggle || !st) return;
-
-    const anyExternalOn = Boolean(st.enabled) || Boolean(st.restApiEnabled);
-    mcpToggle.disabled = false;
-    mcpToggle.checked = Boolean(st.enabled);
-    if (restToggle) {
-      restToggle.disabled = false;
-      restToggle.checked = Boolean(st.restApiEnabled);
-    }
-    if (mcpStatusBadge) {
-      mcpStatusBadge.textContent = st.enabled ? `ON · ${st.endpoint}` : "OFF";
-      mcpStatusBadge.className = st.enabled ? "kp-pill ok" : "kp-pill muted";
-    }
-    if (restStatusBadge) {
-      restStatusBadge.textContent = st.restApiEnabled ? `ON · ${st.restApiBase}` : "OFF";
-      restStatusBadge.className = st.restApiEnabled ? "kp-pill ok" : "kp-pill muted";
-    }
-    if (mcpSummaryBadge) {
-      mcpSummaryBadge.textContent = kpPluginT("mcp.summaryMcp", { state: st.enabled ? "ON" : "OFF" });
-      mcpSummaryBadge.className = st.enabled ? "kp-pill ok" : "kp-pill muted";
-    }
-    if (restSummaryBadge) {
-      restSummaryBadge.textContent = kpPluginT("mcp.summaryApi", { state: st.restApiEnabled ? "ON" : "OFF" });
-      restSummaryBadge.className = st.restApiEnabled ? "kp-pill ok" : "kp-pill muted";
-    }
-    if (mcpDetailsBox) mcpDetailsBox.style.display = anyExternalOn ? "flex" : "none";
-    if (mcpEndpointEl) mcpEndpointEl.textContent = st.endpoint || `${BRIDGE_URL}/mcp`;
-    const restBaseEl = document.getElementById("kp-mcp-rest-base");
-    if (restBaseEl) restBaseEl.textContent = st.restApiBase || `${BRIDGE_URL}/api/v1`;
-    if (mcpTokenEl) {
-      const preview = String(st.tokenPreview || "");
-      const tok = String(st.token || "");
-      const configured = Boolean(st.tokenConfigured || preview || tok);
-      mcpTokenEl.textContent = preview || (tok ? `${tok.slice(0, 6)}••••••••${tok.slice(-4)}` : "-");
-      mcpTokenEl.title = configured ? "Token configured" : "";
-    }
-    const r18ImportToggle = document.getElementById("kp-mcp-r18-import-toggle");
-    if (r18ImportToggle) {
-      r18ImportToggle.disabled = false;
-      r18ImportToggle.checked = Boolean(st.r18ImportEnabled !== false);
-    }
-    const writeToggle = document.getElementById("kp-mcp-allow-write");
-    if (writeToggle) {
-      writeToggle.disabled = false;
-      writeToggle.checked = Boolean(st.allowWrite);
-    }
-    const r18Badge = document.getElementById("kp-mcp-r18-badge");
-    const r18Toggle = document.getElementById("kp-mcp-r18-toggle");
-    const r18Hint = document.getElementById("kp-mcp-r18-hint");
-    const r18Mode = String(st.mcpR18Mode || "off");
-    if (r18Toggle) {
-      r18Toggle.disabled = false;
-      r18Toggle.checked = r18Mode === "session" || r18Mode === "persistent";
-    }
-    if (r18Badge) {
-      if (!anyExternalOn) {
-        r18Badge.textContent = kpPluginT("mcp.r18BadgeManual");
-        r18Badge.className = "kp-pill muted";
-      } else if (r18Mode === "persistent") {
-        r18Badge.textContent = kpPluginT("mcp.r18BadgePersistent");
-        r18Badge.className = "kp-pill warn";
-      } else if (r18Mode === "session") {
-        r18Badge.textContent = kpPluginT("mcp.r18BadgeSession");
-        r18Badge.className = "kp-pill warn";
-      } else {
-        r18Badge.textContent = kpPluginT("mcp.r18BadgeSafe");
-        r18Badge.className = "kp-pill ok";
-      }
-    }
-    if (r18Hint) {
-      r18Hint.textContent =
-        r18Mode === "persistent"
-          ? kpPluginT("mcp.r18HintPersistent")
-          : r18Mode === "session"
-            ? kpPluginT("mcp.r18HintSession")
-            : kpPluginT("mcp.r18HintSafe");
-    }
-    const localTokToggle = document.getElementById("kp-mcp-local-token-toggle");
-    const localTokBox = document.getElementById("kp-mcp-local-token-box");
-    const localTokVal = document.getElementById("kp-mcp-local-token-val");
-    if (localTokToggle) {
-      localTokToggle.disabled = false;
-      localTokToggle.checked = Boolean(st.localFullTokenEnabled);
-    }
-    if (localTokBox) {
-      localTokBox.style.display = st.localFullTokenEnabled ? "flex" : "none";
-    }
-    if (localTokVal) {
-      const preview = String(st.localFullTokenPreview || "");
-      const lt = String(st.localFullToken || "");
-      localTokVal.textContent = preview || (lt ? `${lt.slice(0, 10)}••••••••${lt.slice(-4)}` : "-");
-    }
-    const originsInput = document.getElementById("kp-mcp-origins-input");
-    if (originsInput && document.activeElement !== originsInput) {
-      originsInput.value = Array.isArray(st.allowedOrigins) ? st.allowedOrigins.join("\n") : "";
-    }
-    const kwsInput = document.getElementById("kp-mcp-keywords-input");
-    if (kwsInput && document.activeElement !== kwsInput) {
-      kwsInput.value = Array.isArray(st.sensitiveKeywords) ? st.sensitiveKeywords.join(", ") : "";
-    }
-    if (restEndpointsList) {
-      restEndpointsList.innerHTML = "";
-      const eps = Array.isArray(st.restEndpoints) ? st.restEndpoints : [];
-      for (const ep of eps) {
-        const chip = document.createElement("span");
-        chip.className = ep.write ? "kp-badge outline" : "kp-badge secondary";
-        chip.textContent = `${ep.method} /api/v1${ep.path}`;
-        chip.title = ep.summary || "";
-        restEndpointsList.appendChild(chip);
-      }
-    }
-    if (mcpToolsList) {
-      mcpToolsList.innerHTML = "";
-      const tools = Array.isArray(st.tools) ? st.tools : [];
-      for (const t of tools) {
-        const chip = document.createElement("span");
-        chip.className = t.source === "core" ? "kp-badge secondary" : "kp-badge outline";
-        chip.textContent = t.name;
-        chip.title = t.description || t.name;
-        mcpToolsList.appendChild(chip);
-      }
-    }
-    renderMcpAuditLogs(st.auditLogs, st.auditStats);
-    nativeToggle.disabled = false;
-    nativeToggle.checked = Boolean(st.allowNativePlugins);
-    if (nativeBadge) {
-      nativeBadge.textContent = st.allowNativePlugins
-        ? kpPluginT("mcp.nativeRunning", { count: st.runningNativeCount || 0 })
-        : "OFF";
-      nativeBadge.className = st.allowNativePlugins ? "kp-pill ok" : "kp-pill muted";
-    }
-    if (nativeSummaryBadge) {
-      nativeSummaryBadge.textContent = kpPluginT("mcp.summaryNative", {
-        state: st.allowNativePlugins ? `ON (${st.runningNativeCount || 0})` : "OFF",
-      });
-      nativeSummaryBadge.className = st.allowNativePlugins ? "kp-pill ok" : "kp-pill muted";
-    }
-  }
-
-  async function refreshMcpAndPolicyPanel() {
-    const mcpToggle = document.getElementById("kp-mcp-enabled");
-    const restToggle = document.getElementById("kp-rest-api-enabled");
-    const mcpStatusBadge = document.getElementById("kp-mcp-status-badge");
-    const mcpSummaryBadge = document.getElementById("kp-mcp-summary-badge");
-    const restSummaryBadge = document.getElementById("kp-rest-summary-badge");
-    const nativeToggle = document.getElementById("kp-native-policy-toggle");
-    const nativeSummaryBadge = document.getElementById("kp-native-summary-badge");
-    if (!mcpToggle || !nativeToggle) return;
-
-    try {
-      const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/status`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const st = await res.json();
-      _latestMcpStatus = st;
-      applyMcpStatusToDom(st);
-    } catch {
-      mcpToggle.disabled = true;
-      if (restToggle) restToggle.disabled = true;
-      nativeToggle.disabled = true;
-      if (mcpStatusBadge) {
-        mcpStatusBadge.textContent = "OFFLINE";
-        mcpStatusBadge.className = "kp-pill muted";
-      }
-      if (mcpSummaryBadge) {
-        mcpSummaryBadge.textContent = kpPluginT("mcp.summaryMcp", { state: "OFFLINE" });
-        mcpSummaryBadge.className = "kp-pill muted";
-      }
-      if (restSummaryBadge) {
-        restSummaryBadge.textContent = kpPluginT("mcp.summaryApi", { state: "OFF" });
-        restSummaryBadge.className = "kp-pill muted";
-      }
-      if (nativeSummaryBadge) {
-        nativeSummaryBadge.textContent = kpPluginT("mcp.summaryNative", { state: "OFF" });
-        nativeSummaryBadge.className = "kp-pill muted";
-      }
-    }
   }
 
   function openNativeApprovalModal(plugin, onApproved) {
@@ -3614,15 +4026,12 @@
     okBtn.onclick = async () => {
       okBtn.disabled = true;
       try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(plugin.id)}/approve`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            expectedHash: plugin.contentHash,
-            expectedPermissions: plugin.permissions || [],
-            enable: true,
-          }),
-        });
+        const res = await requireBridgeIpc("approvePlugin").approvePlugin(
+          plugin.id,
+          plugin.contentHash,
+          plugin.permissions || [],
+          true
+        );
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
         dlg.remove();
@@ -3748,11 +4157,10 @@
       keepBtn.disabled = true;
       purgeBtn.disabled = true;
       try {
-        const r = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(plugin.id)}/uninstall`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ deleteStorage: Boolean(deleteStorage) }),
-        });
+        const r = await requireBridgeIpc("uninstallPlugin").uninstallPlugin(
+          plugin.id,
+          Boolean(deleteStorage)
+        );
         const d = await r.json();
         if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
         unloadPlugin(plugin.id);
@@ -3797,11 +4205,12 @@
     document.body.appendChild(dlg);
   }
 
+  // plus/plugins/install.js
   function setPluginBridgeControlsState(isOnline) {
     if (_bridgeOnline !== isOnline) bridgeEpoch++;
     if (!isOnline) _pluginsLoadPromise = null;
     _bridgeOnline = isOnline;
-    const offlineTitle = "ローカルブリッジ（127.0.0.1:18321）に未接続のため実行できません";
+    const offlineTitle = `ローカルブリッジ（127.0.0.1:${getBridgePort()}）に未接続のため実行できません`;
     [
       "kp-bundled-install-all",
       "kp-plugins-install-zip",
@@ -3902,10 +4311,9 @@
           if (!_bridgeOnline) return;
           btn.disabled = true;
           try {
-            const ir = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/bundled/install`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ pluginIds: [item.id], overwrite: true }),
+            const ir = await requireBridgeIpc("installPluginPackage").installPluginPackage("bundled", {
+              pluginIds: [item.id],
+              overwrite: true,
             });
             const idata = await ir.json();
             if (!ir.ok || !idata.ok) throw new Error(idata.error || `HTTP ${ir.status}`);
@@ -3925,7 +4333,7 @@
         row.append(left, btn);
         listEl.appendChild(row);
       }
-    } catch (_) {
+    } catch {
       if (epoch !== bridgeEpoch) return;
       if (countEl) countEl.textContent = extensionText("offline");
       if (installAllBtn) installAllBtn.disabled = true;
@@ -3967,11 +4375,7 @@
       purgeBtn.onclick = async () => {
         purgeBtn.disabled = true;
         try {
-          const r = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(item.id)}/purge-storage`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: "{}",
-          });
+          const r = await requireBridgeIpc("purgePluginStorage").purgePluginStorage(item.id);
           const d = await r.json();
           if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
           showKpToast(kpPluginT("plugin.orphanedPurgeDone", { id: getLocalizedPluginName(item.id) }), "ok");
@@ -3987,479 +4391,125 @@
     }
   }
 
-  const APP_SHORTCUT_STORAGE_KEY = "konoasset_plus_app_shortcuts_v1";
-  const DEFAULT_APP_SHORTCUT_BINDINGS = Object.freeze({
-    search: "Ctrl+K",
-    searchAlt: "/",
-    openSettings: "Alt+P",
-    openDashboard: "Alt+D",
-    openPlugins: "Alt+L",
-    openHelp: "?",
-  });
-  const APP_SHORTCUT_ACTIONS = [
-    { id: "search", labelKey: "shortcutActionSearch" },
-    { id: "searchAlt", labelKey: "shortcutActionSearchAlt" },
-    { id: "openSettings", labelKey: "shortcutActionOpenSettings" },
-    { id: "openDashboard", labelKey: "shortcutActionOpenDashboard" },
-    { id: "openPlugins", labelKey: "shortcutActionOpenPlugins" },
-    { id: "openHelp", labelKey: "shortcutActionOpenHelp" },
-  ];
-
-  function normalizeAppShortcutKey(raw) {
-    const s = String(raw || "").trim();
-    if (!s) return "";
-    if (s === "+" || s === "?" || s === "/") return s;
-    const parts = s.split("+").map((p) => p.trim()).filter(Boolean);
-    if (!parts.length) return "";
-    const modAliases = {
-      ctrl: "Ctrl",
-      control: "Ctrl",
-      alt: "Alt",
-      option: "Alt",
-      shift: "Shift",
-      meta: "Meta",
-      cmd: "Meta",
-      win: "Meta",
-    };
-    const mods = [];
-    let mainKey = "";
-    for (const part of parts) {
-      const low = part.toLowerCase();
-      if (modAliases[low]) {
-        const canon = modAliases[low];
-        if (!mods.includes(canon)) mods.push(canon);
-      } else {
-        if (mainKey) return null;
-        if (part.length === 1) {
-          mainKey = /[a-z]/i.test(part) ? part.toUpperCase() : part;
-        } else if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(part)) {
-          mainKey = part.toUpperCase();
-        } else {
-          const special = {
-            esc: "Escape",
-            escape: "Escape",
-            space: "Space",
-            tab: "Tab",
-            enter: "Enter",
-            backspace: "Backspace",
-            delete: "Delete",
-            del: "Delete",
-            insert: "Insert",
-            ins: "Insert",
-            home: "Home",
-            end: "End",
-            pageup: "PageUp",
-            pagedown: "PageDown",
-            arrowup: "ArrowUp",
-            arrowdown: "ArrowDown",
-            arrowleft: "ArrowLeft",
-            arrowright: "ArrowRight",
-          };
-          mainKey = special[low] || part;
-        }
+  function bindPluginInstall() {
+    document.getElementById("kp-plugins-rescan")?.addEventListener("click", () => refreshPluginsTab(true));
+    document.getElementById("kp-plugins-open-folder")?.addEventListener("click", async () => {
+      try {
+        const res = await requireBridgeIpc("openPluginsFolder").openPluginsFolder();
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+      } catch (err) {
+        showKpToast(kpPluginT("plugin.openFolderFailed", { error: err instanceof Error ? err.message : String(err) }), "error");
       }
-    }
-    if (!mainKey) return null;
-    const order = { Ctrl: 0, Alt: 1, Shift: 2, Meta: 3 };
-    mods.sort((a, b) => (order[a] ?? 99) - (order[b] ?? 99));
-    return [...mods, mainKey].join("+");
-  }
-
-  function keyboardEventToShortcutString(e) {
-    const key = String(e.key || "");
-    if (!key || key === "Control" || key === "Shift" || key === "Alt" || key === "Meta" || key === "Unidentified") {
-      return null;
-    }
-    if (key === "?" && !e.ctrlKey && !e.altKey && !e.metaKey) return "?";
-    if (key === "/" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) return "/";
-    const mods = [];
-    if (e.ctrlKey) mods.push("Ctrl");
-    if (e.altKey) mods.push("Alt");
-    if (e.shiftKey && !(key.length === 1 && !/[a-z0-9]/i.test(key) && mods.length === 0)) {
-      mods.push("Shift");
-    }
-    if (e.metaKey) mods.push("Meta");
-    let main = key === " " ? "Space" : key;
-    if (main.length === 1 && /[a-z]/i.test(main)) main = main.toUpperCase();
-    return normalizeAppShortcutKey([...mods, main].join("+"));
-  }
-
-  function eventMatchesAppShortcut(e, binding, isTyping) {
-    const norm = normalizeAppShortcutKey(binding);
-    if (!norm) return false;
-    if (norm === "?" || norm === "/") {
-      if (isTyping) return false;
-      return e.key === norm && !e.ctrlKey && !e.altKey && !e.metaKey;
-    }
-    const parts = norm.split("+");
-    const main = parts[parts.length - 1];
-    const needCtrl = parts.includes("Ctrl");
-    const needAlt = parts.includes("Alt");
-    const needShift = parts.includes("Shift");
-    const needMeta = parts.includes("Meta");
-    const hasMod = needCtrl || needAlt || needMeta;
-    const isFnKey = /^F([1-9]|1[0-9]|2[0-4])$/i.test(main);
-    if (!hasMod && !isFnKey && isTyping) return false;
-
-    const evCtrl = Boolean(e.ctrlKey || (needCtrl && !needMeta && e.metaKey));
-    if (needCtrl !== evCtrl) return false;
-    if (needAlt !== Boolean(e.altKey)) return false;
-    if (needMeta && !e.metaKey) return false;
-    if (!needMeta && !needCtrl && e.metaKey) return false;
-    if (needShift !== Boolean(e.shiftKey)) return false;
-
-    const evKey = e.key === " " ? "Space" : String(e.key || "");
-    if (main.length === 1 && /[A-Z]/.test(main)) {
-      return evKey.toUpperCase() === main;
-    }
-    return evKey.toLowerCase() === main.toLowerCase();
-  }
-
-  function mergeAppShortcutBindings(raw) {
-    const out = { ...DEFAULT_APP_SHORTCUT_BINDINGS };
-    if (raw && typeof raw === "object") {
-      for (const act of APP_SHORTCUT_ACTIONS) {
-        if (Object.prototype.hasOwnProperty.call(raw, act.id) && raw[act.id] !== null && raw[act.id] !== undefined) {
-          const norm = normalizeAppShortcutKey(raw[act.id]);
-          if (norm !== null) out[act.id] = norm;
-        }
-      }
-    }
-    return out;
-  }
-
-  function loadLocalAppShortcuts() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(APP_SHORTCUT_STORAGE_KEY) || "null");
-      if (parsed && typeof parsed === "object") {
-        return {
-          enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : true,
-          bindings: mergeAppShortcutBindings(parsed.bindings),
-          pending: parsed.pending ? {
-            ...(typeof parsed.pending.appShortcutsEnabled === "boolean" && { appShortcutsEnabled: parsed.enabled }),
-            ...(parsed.pending.resetAppShortcuts ? { resetAppShortcuts: true }
-              : parsed.pending.appShortcutBindings && { appShortcutBindings: mergeAppShortcutBindings(parsed.bindings) }),
-          } : null,
-        };
-      }
-    } catch (_) {}
-    return { enabled: true, bindings: { ...DEFAULT_APP_SHORTCUT_BINDINGS } };
-  }
-
-  function saveLocalAppShortcuts(enabled, bindings, pending = null) {
-    try {
-      localStorage.setItem(
-        APP_SHORTCUT_STORAGE_KEY,
-        JSON.stringify({ enabled, bindings, pending })
-      );
-      return true;
-    } catch (_) {
-      showKpToast(extensionText("shortcutLocalError"), "error");
-      return false;
-    }
-  }
-
-  const _initialLocalShortcuts = loadLocalAppShortcuts();
-  let pendingShortcuts = _initialLocalShortcuts.pending;
-  let lastShortcutError = "";
-  let shortcutWrite = Promise.resolve();
-  let _shortcutState = {
-    appShortcutsEnabled: _initialLocalShortcuts.enabled,
-    appShortcutBindings: _initialLocalShortcuts.bindings,
-    unityToggle: { enabled: true, hotkey: "F9", registered: false, registerError: null },
-  };
-  let _recordingShortcutAction = null;
-
-  function captureShortcutRecording(e) {
-    if (!_recordingShortcutAction || document.getElementById("kap-tutorial-modal")) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    if (e.key === "Escape") {
-      _recordingShortcutAction = null;
-      renderAppShortcutEditor();
-      return;
-    }
-    const recorded = keyboardEventToShortcutString(e);
-    if (!recorded) return;
-    if (isReservedShortcut(recorded)) {
-      if (!e.repeat) showKpToast(`${extensionText("shortcutConflict")} (${recorded})`, "error");
-      return;
-    }
-    const actId = _recordingShortcutAction;
-    _recordingShortcutAction = null;
-    const container = document.getElementById("kp-app-shortcuts-editor");
-    const inp = container?.querySelector(`input[data-kp-shortcut-action="${actId}"]`);
-    if (inp) inp.value = recorded;
-    const recBtn = container?.querySelector(`button[data-kp-shortcut-record="${actId}"]`);
-    if (recBtn) recBtn.textContent = extensionText("shortcutRecord");
-  }
-
-  function updateAppShortcutSummaryText() {
-    const summaryEl = document.getElementById("kp-app-shortcuts-summary");
-    if (!summaryEl) return;
-    const b = mergeAppShortcutBindings(_shortcutState.appShortcutBindings);
-    const disabledTxt = extensionText("shortcutDisabled");
-    const fmt = (v) => (v ? v : disabledTxt);
-    const searchTxt = [b.search, b.searchAlt].filter(Boolean).join(" / ") || disabledTxt;
-    summaryEl.textContent = extensionText("shortcutSummary", {
-      search: searchTxt,
-      settings: fmt(b.openSettings),
-      plugins: fmt(b.openPlugins),
-      help: fmt(b.openHelp),
     });
-  }
+    const zipInput = document.getElementById("kp-plugins-zip-input");
+    const folderInput = document.getElementById("kp-plugins-folder-input");
+    document.getElementById("kp-plugins-install-zip")?.addEventListener("click", () => zipInput?.click());
+    document.getElementById("kp-plugins-install-folder")?.addEventListener("click", () => folderInput?.click());
+    const DEVELOPER_PLUGIN_GUIDE = [
+      "# KonoAsset+Plus プラグイン開発者向けガイド（手書き開発 / AI生成 両対応）",
+      "- 基本構成: manifest.json, renderer.js, style.css（通常 Sandbox は静的ファイルのみ・外部CDN禁止）",
+      "- manifest.json 必須項目: id（^[a-z0-9][a-z0-9_-]{1,48}$）, name, version",
+      "- 配布時の推奨項目: author（作者名）, homepage（GitHub または BOOTH の https:// リンク）",
+      "  ※ author や GitHub/BOOTH リンクが無くても動作しますが、UI上で「信頼性低め」として注意表示されます",
+      "- 許可拡張子 (Sandbox): .js, .css, .png, .jpg, .jpeg, .webp, .svg, .json",
+      "- 公開API (renderer.js へ引数 api で注入): api.toast(msg, tone), api.i18n.getLang(), api.i18n.onLangChange(cb), api.storage.get/set, api.ui.registerSettingsPanel({id, title, render}), api.assets.list(), api.dispose(callback)",
+      "- セキュリティ: DOM は textContent を使用し XSS を防ぐこと（innerHTML に未信頼データを入れない）",
+      "- 補足（AIへ作成を依頼する場合）: 作りたい機能 → （ここに要望を記載）",
+    ].join("\n");
+    document.getElementById("kp-plugins-copy-ai-guide")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(DEVELOPER_PLUGIN_GUIDE);
+        showKpToast(kpPluginT("plugin.copyAiGuideDone"), "ok");
+      } catch {
+        showKpToast(kpPluginT("plugin.copyAiGuideFailed"), "error");
+      }
+    });
+    zipInput?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      try {
+        const zipBase64 = arrayBufferToBase64(await file.arrayBuffer());
+        const send = (overwrite) => requireBridgeIpc("installPluginPackage").installPluginPackage("zip", { zipBase64, overwrite });
+        let res = await send(false);
+        let d = await res.json();
+        if (res.status === 409 && d.conflict) {
+          if (!confirm(kpPluginT("plugin.overwriteConfirm", { name: file.name }))) return;
+          res = await send(true);
+          d = await res.json();
+        }
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        const isLowTrust = d.provenance?.level === "low_trust";
+        showKpToast(
+          kpPluginT(isLowTrust ? "plugin.installDoneLowTrust" : "plugin.installDone", { name: d.name || d.id }),
+          isLowTrust ? "warn" : "ok"
+        );
+        await refreshPluginsTab(false);
+      } catch (err) {
+        showKpToast(kpPluginT("plugin.installFailed", { error: err instanceof Error ? err.message : String(err) }), "error");
+      }
+    });
+    folderInput?.addEventListener("change", async (e) => {
+      const rawFiles = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (!rawFiles.length) return;
+      try {
+        const files = await Promise.all(
+          rawFiles.map(async (f) => ({
+            path: f.webkitRelativePath || f.name,
+            contentBase64: arrayBufferToBase64(await f.arrayBuffer()),
+          }))
+        );
+        const send = (overwrite) => requireBridgeIpc("installPluginPackage").installPluginPackage("files", { files, overwrite });
+        let res = await send(false);
+        let d = await res.json();
+        if (res.status === 409 && d.conflict) {
+          const rootName = (rawFiles[0].webkitRelativePath || rawFiles[0].name).split("/")[0];
+          if (!confirm(kpPluginT("plugin.overwriteConfirm", { name: rootName }))) return;
+          res = await send(true);
+          d = await res.json();
+        }
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        const isLowTrust = d.provenance?.level === "low_trust";
+        showKpToast(
+          kpPluginT(isLowTrust ? "plugin.installDoneLowTrust" : "plugin.installDone", { name: d.name || d.id }),
+          isLowTrust ? "warn" : "ok"
+        );
+        await refreshPluginsTab(false);
+      } catch (err) {
+        showKpToast(kpPluginT("plugin.installFailed", { error: err instanceof Error ? err.message : String(err) }), "error");
+      }
+    });
 
-  // React のサイドバー、検索、新規アセットのキー判定に合わせる。
-  function isBaseShortcut(key, ctrl, meta) {
-    return (key === "b" && (ctrl || meta)) || (ctrl && (key === "f" || key === "n"));
-  }
-
-  function isReservedShortcut(binding) {
-    const parts = binding.split("+");
-    return !parts.includes("Shift") && isBaseShortcut(
-      parts.at(-1).toLowerCase(), parts.includes("Ctrl"), parts.includes("Meta")
-    );
-  }
-
-  function checkShortcutConflicts(bindings) {
-    const conflictEl = document.getElementById("kp-app-shortcuts-conflict");
-    const usedCount = new Map();
-    for (const act of APP_SHORTCUT_ACTIONS) {
-      const v = normalizeAppShortcutKey(bindings[act.id]);
-      if (v) usedCount.set(v, (usedCount.get(v) || 0) + 1);
-    }
-    const dups = Array.from(usedCount.keys()).filter(k => usedCount.get(k) > 1 || isReservedShortcut(k));
-    const warning = dups.length ? `${extensionText("shortcutConflict")} (${dups.join(", ")})` : "";
-    if (conflictEl) {
-      conflictEl.textContent = warning;
-      conflictEl.style.display = warning ? "block" : "none";
-    }
-    return warning;
-  }
-
-  function renderAppShortcutEditor() {
-    const container = document.getElementById("kp-app-shortcuts-editor");
-    if (!container) return;
-    const bindings = mergeAppShortcutBindings(_shortcutState.appShortcutBindings);
-    container.innerHTML = "";
-    checkShortcutConflicts(bindings);
-    for (const act of APP_SHORTCUT_ACTIONS) {
-      const row = document.createElement("div");
-      row.style.cssText =
-        "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--border,hsl(240 5.9% 90%));border-radius:8px;font-size:12px;";
-      const lbl = document.createElement("span");
-      lbl.style.cssText = "font-weight:500;min-width:170px;flex:1;";
-      lbl.textContent = extensionText(act.labelKey);
-
-      const right = document.createElement("div");
-      right.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
-
-      const inp = document.createElement("input");
-      inp.type = "text";
-      inp.className = "kp-input";
-      inp.dataset.kpShortcutAction = act.id;
-      inp.value = bindings[act.id] || "";
-      inp.placeholder = extensionText("shortcutPlaceholder");
-      inp.style.cssText = "width:128px;padding:4px 8px;font-size:12px;font-family:monospace;";
-
-      const recBtn = document.createElement("button");
-      recBtn.type = "button";
-      recBtn.className = "kp-btn sm secondary";
-      recBtn.dataset.kpShortcutRecord = act.id;
-      recBtn.textContent = extensionText(_recordingShortcutAction === act.id ? "shortcutRecording" : "shortcutRecord");
-      recBtn.onclick = () => {
-        if (_recordingShortcutAction === act.id) {
-          _recordingShortcutAction = null;
-          renderAppShortcutEditor();
+    const btnBundledAll = document.getElementById("kp-bundled-install-all");
+    if (btnBundledAll) {
+      btnBundledAll.onclick = async () => {
+        if (!_bridgeOnline) {
+          showKpToast("ローカルブリッジ未接続のため導入できません。接続後に再試行してください。", "warn");
           return;
         }
-        _recordingShortcutAction = act.id;
-        renderAppShortcutEditor();
-        const targetInp = container.querySelector(`input[data-kp-shortcut-action="${act.id}"]`);
-        if (targetInp) targetInp.focus();
+        btnBundledAll.disabled = true;
+        try {
+          const r = await requireBridgeIpc("installPluginPackage").installPluginPackage("bundled", { overwrite: true });
+          const d = await r.json();
+          if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+          showKpToast(`公式プラグインまとめセットを導入/更新しました（${d.installedCount || 0} 件）`, "ok");
+          await refreshPluginsTab(false);
+        } catch (err) {
+          const rawErr = err instanceof Error ? err.message : String(err);
+          const friendly = /failed to fetch/i.test(rawErr)
+            ? "ローカルブリッジ未接続のため導入できません。接続後に再試行してください。"
+            : `まとめセット導入失敗: ${rawErr}`;
+          showKpToast(friendly, "error");
+        } finally {
+          btnBundledAll.disabled = !_bridgeOnline;
+        }
       };
-
-      const clearBtn = document.createElement("button");
-      clearBtn.type = "button";
-      clearBtn.className = "kp-btn sm";
-      clearBtn.textContent = extensionText("shortcutClear");
-      clearBtn.onclick = () => {
-        _recordingShortcutAction = null;
-        inp.value = "";
-      };
-
-      const defBtn = document.createElement("button");
-      defBtn.type = "button";
-      defBtn.className = "kp-btn sm";
-      defBtn.textContent = extensionText("shortcutDefault");
-      defBtn.title = extensionText("shortcutDefaultTitle", { key: DEFAULT_APP_SHORTCUT_BINDINGS[act.id] });
-      defBtn.onclick = () => {
-        _recordingShortcutAction = null;
-        inp.value = DEFAULT_APP_SHORTCUT_BINDINGS[act.id];
-      };
-
-      right.append(inp, recBtn, clearBtn, defBtn);
-      row.append(lbl, right);
-      container.appendChild(row);
-    }
-    updateAppShortcutSummaryText();
-  }
-
-  function openShortcutHelpModal() {
-    const existing = document.getElementById("kp-shortcut-help-dialog");
-    if (existing) {
-      existing.remove();
-      return;
-    }
-    const dlg = document.createElement("div");
-    dlg.id = "kp-shortcut-help-dialog";
-    dlg.style.cssText =
-      "position:fixed;inset:0;z-index:2147483645;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:20px;";
-    const box = document.createElement("div");
-    box.className = "kp-card";
-    box.style.cssText =
-      "max-width:520px;width:100%;padding:20px;background:var(--background,#fff);color:var(--foreground,#111);border:1px solid var(--border,#ddd);border-radius:12px;display:flex;flex-direction:column;gap:12px;";
-
-    const head = document.createElement("div");
-    head.style.cssText = "display:flex;justify-content:space-between;align-items:center;";
-    const title = document.createElement("div");
-    title.className = "kp-card-title";
-    title.textContent = extensionText("shortcutHelpTitle");
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "kp-btn sm secondary";
-    closeBtn.textContent = extensionText("close");
-    closeBtn.onclick = () => dlg.remove();
-    head.append(title, closeBtn);
-    box.appendChild(head);
-
-    const hk = (_shortcutState.unityToggle && _shortcutState.unityToggle.hotkey) || "F9";
-    const b = mergeAppShortcutBindings(_shortcutState.appShortcutBindings);
-    const disabledTxt = extensionText("shortcutDisabled");
-    const rows = [
-      [hk, extensionText("shortcutUnityRow")],
-      ...APP_SHORTCUT_ACTIONS.map((act) => [b[act.id] || disabledTxt, extensionText(act.labelKey)]),
-      ["Esc", extensionText("shortcutEscRow")],
-    ];
-    const table = document.createElement("div");
-    table.style.cssText = "display:flex;flex-direction:column;gap:8px;";
-    for (const [keyText, descText] of rows) {
-      const r = document.createElement("div");
-      r.style.cssText =
-        "display:flex;justify-content:space-between;align-items:center;gap:12px;padding:7px 10px;border:1px solid var(--border,#e5e7eb);border-radius:8px;font-size:13px;";
-      const kbd = document.createElement("code");
-      kbd.style.cssText =
-        "padding:2px 8px;border-radius:6px;background:var(--muted,rgba(0,0,0,0.06));font-weight:700;white-space:nowrap;";
-      kbd.textContent = keyText;
-      const d = document.createElement("span");
-      d.textContent = descText;
-      r.append(d, kbd);
-      table.appendChild(r);
-    }
-    box.appendChild(table);
-    dlg.appendChild(box);
-    dlg.addEventListener("click", (e) => {
-      if (e.target === dlg) dlg.remove();
-    });
-    document.body.appendChild(dlg);
-  }
-
-  async function updateShortcuts(payload, localOnlyFallback = false) {
-    const tgApp = document.getElementById("kp-tg-app-shortcuts");
-    const patch = { ...pendingShortcuts, ...payload };
-    if (payload?.appShortcutBindings) delete patch.resetAppShortcuts;
-    if (payload?.resetAppShortcuts) delete patch.appShortcutBindings;
-    const saving = Boolean(payload || pendingShortcuts);
-    const epoch = bridgeEpoch;
-    try {
-      const signal = AbortSignal.timeout(4000);
-      let r;
-      try {
-        r = saving
-          ? await _bridgeFetch(`${BRIDGE_URL}/api/shortcuts/config`, {
-              method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(patch), signal,
-            })
-          : await _bridgeFetch(`${BRIDGE_URL}/api/shortcuts/status`, { signal });
-      } catch (err) {
-        if (!localOnlyFallback) throw err;
-        const enabled = patch.appShortcutsEnabled ?? _shortcutState.appShortcutsEnabled;
-        const bindings = patch.resetAppShortcuts ? { ...DEFAULT_APP_SHORTCUT_BINDINGS }
-          : patch.appShortcutBindings || _shortcutState.appShortcutBindings;
-        if (!saveLocalAppShortcuts(enabled, bindings, patch)) return;
-        pendingShortcuts = patch;
-        _shortcutState.appShortcutsEnabled = enabled;
-        _shortcutState.appShortcutBindings = bindings;
-        renderAppShortcutEditor();
-        showKpToast(extensionText("shortcutLocalSaved"), "ok");
-        return;
-      }
-      const data = await r.json();
-      if (!r.ok || (saving && !data.ok)) throw new Error(data.error || `HTTP ${r.status}`);
-      if (!saving && epoch !== bridgeEpoch) return;
-      lastShortcutError = "";
-      const enabled = Boolean(data.appShortcutsEnabled);
-      const bindings = mergeAppShortcutBindings(data.appShortcutBindings);
-      const saved = saveLocalAppShortcuts(enabled, bindings);
-      if (saved) pendingShortcuts = null;
-      _shortcutState = { ...data, appShortcutsEnabled: enabled, appShortcutBindings: bindings };
-      renderAppShortcutEditor();
-      if (_bridgeOnline) renderUnityShortcut(data.unityToggle || {});
-      if (payload && saved) showKpToast(extensionText("shortcutSaved"), "ok");
-    } catch (err) {
-      const message = `${extensionText("shortcutSaveError")} (${err.message || err})`;
-      if (saving && (payload || message !== lastShortcutError)) showKpToast(message, "error");
-      if (saving) lastShortcutError = message;
-      const tgUnity = document.getElementById("kp-tg-unity-hotkey");
-      if (tgUnity) tgUnity.checked = Boolean(_shortcutState.unityToggle?.enabled);
-    } finally {
-      if (tgApp) tgApp.checked = _shortcutState.appShortcutsEnabled;
     }
   }
 
-  function refreshShortcutStatus(payload, localOnlyFallback) {
-    const warning = payload?.appShortcutBindings && checkShortcutConflicts(payload.appShortcutBindings);
-    if (warning) {
-      showKpToast(warning, "error");
-      return;
-    }
-    shortcutWrite = shortcutWrite.then(() => updateShortcuts(payload, localOnlyFallback));
-    return shortcutWrite;
-  }
-
-  function renderUnityShortcut(ut) {
-    const badge = document.getElementById("kp-st-unity-hotkey");
-    const tgUnity = document.getElementById("kp-tg-unity-hotkey");
-    const inputHk = document.getElementById("kp-unity-hotkey-input");
-    const errEl = document.getElementById("kp-unity-hotkey-err");
-    if (tgUnity) {
-      tgUnity.disabled = false;
-      tgUnity.checked = Boolean(ut.enabled);
-    }
-    if (inputHk && document.activeElement !== inputHk) {
-      inputHk.value = ut.hotkey || "F9";
-    }
-    if (badge) {
-      if (!ut.enabled) {
-        badge.className = "kp-pill muted";
-        badge.textContent = "OFF";
-      } else if (ut.registerError) {
-        badge.className = "kp-pill warn";
-        badge.textContent = "登録エラー";
-      } else if (ut.registered) {
-        badge.className = "kp-pill ok";
-        badge.textContent = `有効 (${ut.hotkey || "F9"})`;
-      } else {
-        badge.className = "kp-pill ok";
-        badge.textContent = `設定済 (${ut.hotkey || "F9"})`;
-      }
-    }
-    if (errEl) {
-      errEl.textContent = ut.registerError || "";
-      errEl.style.display = ut.registerError ? "block" : "none";
-    }
-  }
-
+  // plus/plugins/details.js
   function openPluginSettingsDialog(plugin) {
     if (pluginDetailModal) {
       openPluginDetailView(plugin.id);
@@ -4613,11 +4663,7 @@
       openOneBtn.textContent = kpPluginT("plugin.openPluginFolder");
       openOneBtn.onclick = async () => {
         try {
-          const r = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/open-folder`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: "{}",
-          });
+          const r = await requireBridgeIpc("openPluginFolder").openPluginFolder(p.id);
           const d = await r.json();
           if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
         } catch (err) {
@@ -4648,11 +4694,7 @@
     chk.addEventListener("change", async (e) => {
       const next = e.target.checked;
       try {
-        const tr = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/toggle`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: next }),
-        });
+        const tr = await requireBridgeIpc("togglePlugin").togglePlugin(p.id, next);
         if (!tr.ok) throw new Error(`HTTP ${tr.status}`);
         if (next) {
           await mountSinglePlugin(p);
@@ -4730,6 +4772,7 @@
     refreshPluginsTab(false);
   }
 
+  // plus/plugins/list.js
   function renderSidebarPluginItems() {
     const section = document.getElementById("kp-sidebar-plugins-section");
     const listEl = document.getElementById("kp-sidebar-plugins-list");
@@ -5083,11 +5126,7 @@
             }
           }
           try {
-            const tr = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/toggle`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ enabled: next }),
-            });
+            const tr = await requireBridgeIpc("togglePlugin").togglePlugin(p.id, next);
             if (!tr.ok) {
               const errData = await tr.json().catch(() => ({}));
               throw new Error(errData.error || `HTTP ${tr.status}`);
@@ -5143,7 +5182,7 @@
           openOneBtn.textContent = kpPluginT("plugin.openPluginFolder");
           openOneBtn.onclick = async () => {
             try {
-              const r = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/${encodeURIComponent(p.id)}/open-folder`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+              const r = await requireBridgeIpc("openPluginFolder").openPluginFolder(p.id);
               const d = await r.json();
               if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
             } catch (err) {
@@ -5207,11 +5246,1860 @@
       const off = document.createElement("div");
       off.className = "kp-setting-desc";
       off.style.padding = "14px 0";
-      off.textContent = kpPluginT("plugin.bridgeOffline");
+      off.textContent = kpPluginT("plugin.bridgeOffline", { port: getBridgePort() });
       listEl.appendChild(off);
     }
   }
 
+  // plus/mcp/status.js
+  let _latestMcpStatus = null;
+
+  function renderMcpAuditLogs(logs, stats) {
+    const listEl = document.getElementById("kp-mcp-audit-list");
+    const sumEl = document.getElementById("kp-mcp-audit-summary");
+    const items = Array.isArray(logs) ? logs : [];
+    const r18Blocked = stats?.r18BlockedRecent ?? items.filter((x) => x.r18Blocked).length;
+    if (sumEl) {
+      sumEl.textContent = kpPluginT("mcp.auditSummary", { count: items.length, blocked: r18Blocked });
+    }
+    if (!listEl) return;
+    listEl.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "kp-setting-desc";
+      empty.style.margin = "0";
+      empty.textContent = kpPluginT("mcp.auditEmpty");
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const row of items.slice(0, 30)) {
+      const line = document.createElement("div");
+      line.style.cssText =
+        "display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;padding:4px 8px;border-radius:6px;background:var(--background,#fff);border:1px solid var(--border,rgba(0,0,0,0.08));";
+      const t = String(row.at || "").slice(11, 19) || "-";
+      const okStatus = Number(row.status) >= 200 && Number(row.status) < 300;
+      const chBadge = document.createElement("span");
+      chBadge.className = "kp-badge outline";
+      chBadge.textContent = String(row.channel || "rest").toUpperCase();
+      const stBadge = document.createElement("span");
+      stBadge.className = okStatus ? "kp-pill ok" : "kp-pill warn";
+      stBadge.textContent = String(row.status || "-");
+      const actSpan = document.createElement("code");
+      actSpan.textContent = String(row.action || "-");
+      const scopeSpan = document.createElement("span");
+      scopeSpan.className = "kp-setting-desc";
+      scopeSpan.style.margin = "0";
+      scopeSpan.textContent = `${t} · ${row.tokenScope || "none"}${row.detail ? " · " + row.detail : ""}`;
+      const r18Tag = document.createElement("span");
+      r18Tag.className = row.r18Blocked ? "kp-pill ok" : "kp-pill warn";
+      r18Tag.style.marginLeft = "auto";
+      r18Tag.textContent = row.r18Blocked ? kpPluginT("mcp.auditR18Blocked") : kpPluginT("mcp.auditR18Allowed");
+      line.append(chBadge, stBadge, actSpan, scopeSpan, r18Tag);
+      listEl.appendChild(line);
+    }
+  }
+
+  function applyMcpStatusToDom(st) {
+    const mcpToggle = document.getElementById("kp-mcp-enabled");
+    const restToggle = document.getElementById("kp-rest-api-enabled");
+    const mcpStatusBadge = document.getElementById("kp-mcp-status-badge");
+    const restStatusBadge = document.getElementById("kp-rest-status-badge");
+    const mcpSummaryBadge = document.getElementById("kp-mcp-summary-badge");
+    const restSummaryBadge = document.getElementById("kp-rest-summary-badge");
+    const mcpDetailsBox = document.getElementById("kp-mcp-details");
+    const mcpEndpointEl = document.getElementById("kp-mcp-endpoint");
+    const mcpTokenEl = document.getElementById("kp-mcp-token");
+    const mcpToolsList = document.getElementById("kp-mcp-tools-list");
+    const restEndpointsList = document.getElementById("kp-mcp-rest-endpoints");
+    const nativeToggle = document.getElementById("kp-native-policy-toggle");
+    const nativeBadge = document.getElementById("kp-native-policy-badge");
+    const nativeSummaryBadge = document.getElementById("kp-native-summary-badge");
+    if (!mcpToggle || !nativeToggle || !st) return;
+
+    const anyExternalOn = Boolean(st.enabled) || Boolean(st.restApiEnabled);
+    mcpToggle.disabled = false;
+    mcpToggle.checked = Boolean(st.enabled);
+    if (restToggle) {
+      restToggle.disabled = false;
+      restToggle.checked = Boolean(st.restApiEnabled);
+    }
+    if (mcpStatusBadge) {
+      mcpStatusBadge.textContent = st.enabled ? `ON · ${st.endpoint}` : "OFF";
+      mcpStatusBadge.className = st.enabled ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (restStatusBadge) {
+      restStatusBadge.textContent = st.restApiEnabled ? `ON · ${st.restApiBase}` : "OFF";
+      restStatusBadge.className = st.restApiEnabled ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (mcpSummaryBadge) {
+      mcpSummaryBadge.textContent = kpPluginT("mcp.summaryMcp", { state: st.enabled ? "ON" : "OFF" });
+      mcpSummaryBadge.className = st.enabled ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (restSummaryBadge) {
+      restSummaryBadge.textContent = kpPluginT("mcp.summaryApi", { state: st.restApiEnabled ? "ON" : "OFF" });
+      restSummaryBadge.className = st.restApiEnabled ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (mcpDetailsBox) mcpDetailsBox.style.display = anyExternalOn ? "flex" : "none";
+    if (mcpEndpointEl) mcpEndpointEl.textContent = st.endpoint || `${BRIDGE_URL}/mcp`;
+    const restBaseEl = document.getElementById("kp-mcp-rest-base");
+    if (restBaseEl) restBaseEl.textContent = st.restApiBase || `${BRIDGE_URL}/api/v1`;
+    if (mcpTokenEl) {
+      const preview = String(st.tokenPreview || "");
+      const tok = String(st.token || "");
+      const configured = Boolean(st.tokenConfigured || preview || tok);
+      mcpTokenEl.textContent = preview || (tok ? `${tok.slice(0, 6)}••••••••${tok.slice(-4)}` : "-");
+      mcpTokenEl.title = configured ? "Token configured" : "";
+    }
+    const r18ImportToggle = document.getElementById("kp-mcp-r18-import-toggle");
+    if (r18ImportToggle) {
+      r18ImportToggle.disabled = false;
+      r18ImportToggle.checked = Boolean(st.r18ImportEnabled !== false);
+    }
+    const writeToggle = document.getElementById("kp-mcp-allow-write");
+    if (writeToggle) {
+      writeToggle.disabled = false;
+      writeToggle.checked = Boolean(st.allowWrite);
+    }
+    const r18Badge = document.getElementById("kp-mcp-r18-badge");
+    const r18Hint = document.getElementById("kp-mcp-r18-hint");
+    if (r18Badge) {
+      r18Badge.textContent = kpPluginT("mcp.r18BadgeSafe");
+      r18Badge.className = "kp-pill ok";
+    }
+    if (r18Hint) r18Hint.textContent = kpPluginT("mcp.r18LockedSafeMode");
+    const localTokToggle = document.getElementById("kp-mcp-local-token-toggle");
+    const localTokBox = document.getElementById("kp-mcp-local-token-box");
+    const localTokVal = document.getElementById("kp-mcp-local-token-val");
+    if (localTokToggle) {
+      localTokToggle.disabled = false;
+      localTokToggle.checked = Boolean(st.localFullTokenEnabled);
+    }
+    if (localTokBox) {
+      localTokBox.style.display = st.localFullTokenEnabled ? "flex" : "none";
+    }
+    if (localTokVal) {
+      const preview = String(st.localFullTokenPreview || "");
+      const lt = String(st.localFullToken || "");
+      localTokVal.textContent = preview || (lt ? `${lt.slice(0, 10)}••••••••${lt.slice(-4)}` : "-");
+    }
+    const originsInput = document.getElementById("kp-mcp-origins-input");
+    if (originsInput && document.activeElement !== originsInput) {
+      originsInput.value = Array.isArray(st.allowedOrigins) ? st.allowedOrigins.join("\n") : "";
+    }
+    const kwsInput = document.getElementById("kp-mcp-keywords-input");
+    if (kwsInput && document.activeElement !== kwsInput) {
+      kwsInput.value = Array.isArray(st.sensitiveKeywords) ? st.sensitiveKeywords.join(", ") : "";
+    }
+    if (restEndpointsList) {
+      restEndpointsList.innerHTML = "";
+      const eps = Array.isArray(st.restEndpoints) ? st.restEndpoints : [];
+      for (const ep of eps) {
+        const chip = document.createElement("span");
+        chip.className = ep.write ? "kp-badge outline" : "kp-badge secondary";
+        chip.textContent = `${ep.method} /api/v1${ep.path}`;
+        chip.title = ep.summary || "";
+        restEndpointsList.appendChild(chip);
+      }
+    }
+    if (mcpToolsList) {
+      mcpToolsList.innerHTML = "";
+      const tools = Array.isArray(st.tools) ? st.tools : [];
+      for (const t of tools) {
+        const chip = document.createElement("span");
+        chip.className = t.source === "core" ? "kp-badge secondary" : "kp-badge outline";
+        chip.textContent = t.name;
+        chip.title = t.description || t.name;
+        mcpToolsList.appendChild(chip);
+      }
+    }
+    renderMcpAuditLogs(st.auditLogs, st.auditStats);
+    nativeToggle.disabled = false;
+    nativeToggle.checked = Boolean(st.allowNativePlugins);
+    if (nativeBadge) {
+      nativeBadge.textContent = st.allowNativePlugins
+        ? kpPluginT("mcp.nativeRunning", { count: st.runningNativeCount || 0 })
+        : "OFF";
+      nativeBadge.className = st.allowNativePlugins ? "kp-pill ok" : "kp-pill muted";
+    }
+    if (nativeSummaryBadge) {
+      nativeSummaryBadge.textContent = kpPluginT("mcp.summaryNative", {
+        state: st.allowNativePlugins ? `ON (${st.runningNativeCount || 0})` : "OFF",
+      });
+      nativeSummaryBadge.className = st.allowNativePlugins ? "kp-pill ok" : "kp-pill muted";
+    }
+  }
+
+  async function refreshMcpAndPolicyPanel() {
+    const mcpToggle = document.getElementById("kp-mcp-enabled");
+    const restToggle = document.getElementById("kp-rest-api-enabled");
+    const mcpStatusBadge = document.getElementById("kp-mcp-status-badge");
+    const mcpSummaryBadge = document.getElementById("kp-mcp-summary-badge");
+    const restSummaryBadge = document.getElementById("kp-rest-summary-badge");
+    const nativeToggle = document.getElementById("kp-native-policy-toggle");
+    const nativeSummaryBadge = document.getElementById("kp-native-summary-badge");
+    if (!mcpToggle || !nativeToggle) return;
+
+    try {
+      const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/status`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const st = await res.json();
+      _latestMcpStatus = st;
+      applyMcpStatusToDom(st);
+    } catch {
+      mcpToggle.disabled = true;
+      if (restToggle) restToggle.disabled = true;
+      nativeToggle.disabled = true;
+      if (mcpStatusBadge) {
+        mcpStatusBadge.textContent = "OFFLINE";
+        mcpStatusBadge.className = "kp-pill muted";
+      }
+      if (mcpSummaryBadge) {
+        mcpSummaryBadge.textContent = kpPluginT("mcp.summaryMcp", { state: "OFFLINE" });
+        mcpSummaryBadge.className = "kp-pill muted";
+      }
+      if (restSummaryBadge) {
+        restSummaryBadge.textContent = kpPluginT("mcp.summaryApi", { state: "OFF" });
+        restSummaryBadge.className = "kp-pill muted";
+      }
+      if (nativeSummaryBadge) {
+        nativeSummaryBadge.textContent = kpPluginT("mcp.summaryNative", { state: "OFF" });
+        nativeSummaryBadge.className = "kp-pill muted";
+      }
+    }
+  }
+
+  // plus/mcp/controls.js
+  function bindMcpControls() {
+    document.getElementById("kp-mcp-enabled")?.addEventListener("change", async (e) => {
+      const next = e.target.checked;
+      e.target.disabled = true;
+      try {
+        const res = await requireBridgeIpc("updateMcpConfig").updateMcpConfig({ enabled: next });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(kpPluginT(next ? "mcp.enabledToast" : "mcp.disabledToast"), next ? "ok" : "info");
+      } catch (err) {
+        e.target.checked = !next;
+        showKpToast(String(err), "error");
+      } finally {
+        e.target.disabled = false;
+        await refreshMcpAndPolicyPanel();
+      }
+    });
+    const REDACTED_TOKEN_PLACEHOLDER = "<REVEAL_OR_ROTATE_TOKEN>";
+    async function revealMcpToken(kind) {
+      const normalizedKind = kind === "local_full" ? "local_full" : "read_only";
+      const ipc = window.__KAP_BRIDGE_IPC__;
+      if (!ipc || typeof ipc.revealMcpToken !== "function") {
+        throw new Error("Dedicated MCP token reveal IPC unavailable");
+      }
+      const res = await ipc.revealMcpToken(normalizedKind);
+      const d = await res.json();
+      if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+      const tok = normalizedKind === "local_full" ? String(d.localFullToken || "") : String(d.token || "");
+      if (!tok) throw new Error("Token is not available");
+      return tok;
+    }
+    function materializeSnippetText(raw, token) {
+      return String(raw).split(REDACTED_TOKEN_PLACEHOLDER).join(token);
+    }
+    document.getElementById("kp-mcp-copy-http")?.addEventListener("click", async () => {
+      const snip = _latestMcpStatus?.clientSnippets?.streamableHttp;
+      if (!snip) return;
+      try {
+        const tok = await revealMcpToken("read_only");
+        copyTextWithToast(materializeSnippetText(JSON.stringify(snip, null, 2), tok), kpPluginT("mcp.copiedHttpToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-copy-stdio")?.addEventListener("click", async () => {
+      const snip = _latestMcpStatus?.clientSnippets?.stdioBridge;
+      if (!snip) return;
+      try {
+        const tok = await revealMcpToken("read_only");
+        copyTextWithToast(materializeSnippetText(JSON.stringify(snip, null, 2), tok), kpPluginT("mcp.copiedStdioToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-copy-rest")?.addEventListener("click", async () => {
+      const curl = _latestMcpStatus?.clientSnippets?.restCurl;
+      if (!curl) return;
+      try {
+        const tok = await revealMcpToken("read_only");
+        copyTextWithToast(materializeSnippetText(curl, tok), kpPluginT("mcp.copiedRestToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-copy-token")?.addEventListener("click", async () => {
+      try {
+        const tok = await revealMcpToken("read_only");
+        copyTextWithToast(tok, kpPluginT("mcp.copiedTokenToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-copy-openapi")?.addEventListener("click", () => {
+      const spec = _latestMcpStatus?.clientSnippets?.openapiSpec;
+      if (!spec) return;
+      copyTextWithToast(JSON.stringify(spec, null, 2), kpPluginT("mcp.copiedOpenApiToast"));
+    });
+    document.getElementById("kp-mcp-copy-ai-prompt")?.addEventListener("click", () => {
+      const prompt = _latestMcpStatus?.clientSnippets?.aiPrompt;
+      if (!prompt) return;
+      copyTextWithToast(prompt, kpPluginT("mcp.copiedAiPromptToast"));
+    });
+    document.getElementById("kp-rest-api-enabled")?.addEventListener("change", async (e) => {
+      const next = e.target.checked;
+      e.target.disabled = true;
+      try {
+        const res = await requireBridgeIpc("updateMcpConfig").updateMcpConfig({ restApiEnabled: next });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(kpPluginT(next ? "mcp.restEnabledToast" : "mcp.restDisabledToast"), next ? "ok" : "info");
+      } catch (err) {
+        e.target.checked = !next;
+        showKpToast(String(err), "error");
+      } finally {
+        e.target.disabled = false;
+        await refreshMcpAndPolicyPanel();
+      }
+    });
+    document.getElementById("kp-mcp-r18-import-toggle")?.addEventListener("change", async (e) => {
+      const next = e.target.checked;
+      e.target.disabled = true;
+      try {
+        const res = await requireBridgeIpc("updateMcpConfig").updateMcpConfig({ r18ImportEnabled: next });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(kpPluginT(next ? "mcp.r18ImportOnToast" : "mcp.r18ImportOffToast"), "info");
+      } catch (err) {
+        e.target.checked = !next;
+        showKpToast(String(err), "error");
+      } finally {
+        e.target.disabled = false;
+        await refreshMcpAndPolicyPanel();
+      }
+    });
+    document.getElementById("kp-mcp-test-api")?.addEventListener("click", async () => {
+      const box = document.getElementById("kp-mcp-test-result");
+      if (!box) return;
+      box.style.display = "block";
+      box.textContent = kpPluginT("mcp.testRunning");
+      try {
+        const res = await requireBridgeIpc("testMcpRestStatus").testMcpRestStatus();
+        const d = await res.json();
+        if (!res.ok) {
+          box.textContent = kpPluginT("mcp.testHttpError", {
+            status: res.status,
+            error: d.error || kpPluginT("mcp.testConnectFailed"),
+          });
+        } else {
+          box.textContent = kpPluginT("mcp.testOk", {
+            version: d.version,
+            scope: d.tokenScope,
+            r18: d.allowSensitive ? kpPluginT("mcp.testAllowed") : kpPluginT("mcp.testBlocked"),
+            write: d.allowWrite ? kpPluginT("mcp.testAllowed") : kpPluginT("mcp.testReadOnly"),
+          });
+        }
+      } catch (err) {
+        box.textContent = kpPluginT("mcp.testNetError", { error: String(err) });
+      } finally {
+        await refreshMcpAndPolicyPanel();
+      }
+    });
+    document.getElementById("kp-mcp-origins-save")?.addEventListener("click", async () => {
+      const ta = document.getElementById("kp-mcp-origins-input");
+      if (!ta) return;
+      const origins = ta.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      try {
+        const res = await requireBridgeIpc("updateMcpConfig").updateMcpConfig({ allowedOrigins: origins });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(kpPluginT("mcp.originsSavedToast", { count: (d.allowedOrigins || []).length }), "ok");
+        await refreshMcpAndPolicyPanel();
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-keywords-save")?.addEventListener("click", async () => {
+      const inp = document.getElementById("kp-mcp-keywords-input");
+      if (!inp) return;
+      const kws = inp.value.split(/[,、\n]/).map((s) => s.trim()).filter(Boolean);
+      try {
+        const res = await requireBridgeIpc("updateMcpConfig").updateMcpConfig({ sensitiveKeywords: kws });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(kpPluginT("mcp.keywordsSavedToast", { count: (d.sensitiveKeywords || []).length }), "ok");
+        await refreshMcpAndPolicyPanel();
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-audit-refresh")?.addEventListener("click", () => {
+      refreshMcpAndPolicyPanel();
+    });
+    document.getElementById("kp-mcp-audit-clear")?.addEventListener("click", async () => {
+      try {
+        const res = await requireBridgeIpc("clearMcpAuditLog").clearMcpAuditLog();
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(kpPluginT("mcp.auditClearedToast"), "info");
+        await refreshMcpAndPolicyPanel();
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-kill-switch")?.addEventListener("click", async () => {
+      try {
+        const ipc = window.__KAP_BRIDGE_IPC__;
+        if (!ipc || typeof ipc.triggerMcpKillSwitch !== "function") {
+          throw new Error("Dedicated MCP kill-switch IPC unavailable");
+        }
+        const res = await ipc.triggerMcpKillSwitch(true);
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(kpPluginT("mcp.killSwitchDoneToast"), "info");
+        await refreshMcpAndPolicyPanel();
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-copy-local-token")?.addEventListener("click", async () => {
+      try {
+        const lt = await revealMcpToken("local_full");
+        copyTextWithToast(lt, kpPluginT("mcp.copiedLocalTokenToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-copy-local-rest")?.addEventListener("click", async () => {
+      const curl = _latestMcpStatus?.clientSnippets?.localFullRestCurl;
+      if (!curl) return;
+      try {
+        const lt = await revealMcpToken("local_full");
+        copyTextWithToast(materializeSnippetText(curl, lt), kpPluginT("mcp.copiedLocalRestToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+
+    document.getElementById("kp-mcp-allow-write")?.addEventListener("change", async (e) => {
+      const next = e.target.checked;
+      e.target.disabled = true;
+      try {
+        const res = await requireBridgeIpc("updateMcpConfig").updateMcpConfig({ allowWrite: next });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(
+          kpPluginT(next ? "mcp.allowWriteOnToast" : "mcp.allowWriteOffToast"),
+          next ? "ok" : "info"
+        );
+      } catch (err) {
+        e.target.checked = !next;
+        showKpToast(String(err), "error");
+      } finally {
+        e.target.disabled = false;
+        await refreshMcpAndPolicyPanel();
+      }
+    });
+    document.getElementById("kp-mcp-local-token-toggle")?.addEventListener("change", async (e) => {
+      const next = e.target.checked;
+      e.target.disabled = true;
+      try {
+        const payload = next
+          ? { enabled: true, acknowledgedWarning: true }
+          : { enabled: false, acknowledgedWarning: false };
+        const res = await requireBridgeIpc("manageMcpLocalToken").manageMcpLocalToken(payload);
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(
+          kpPluginT(next ? "mcp.localTokenOnToast" : "mcp.localTokenOffToast"),
+          next ? "ok" : "info"
+        );
+      } catch (err) {
+        e.target.checked = !next;
+        showKpToast(String(err), "error");
+      } finally {
+        e.target.disabled = false;
+        await refreshMcpAndPolicyPanel();
+      }
+    });
+    document.getElementById("kp-mcp-copy-local-http")?.addEventListener("click", async () => {
+      const snip = _latestMcpStatus?.clientSnippets?.localFullHttp;
+      if (!snip) return;
+      try {
+        const lt = await revealMcpToken("local_full");
+        copyTextWithToast(materializeSnippetText(JSON.stringify(snip, null, 2), lt), kpPluginT("mcp.copiedLocalHttpToast"));
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-rotate-local-token")?.addEventListener("click", async () => {
+      if (!confirm(kpPluginT("mcp.localTokenRotateConfirm"))) return;
+      try {
+        const res = await requireBridgeIpc("manageMcpLocalToken").manageMcpLocalToken({ rotate: true, acknowledgedWarning: true });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(kpPluginT("mcp.localTokenRotatedToast"), "ok");
+        await refreshMcpAndPolicyPanel();
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-mcp-rotate-token")?.addEventListener("click", async () => {
+      if (!confirm(kpPluginT("mcp.rotateTokenConfirm"))) return;
+      try {
+        const res = await requireBridgeIpc("rotateMcpToken").rotateMcpToken();
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(kpPluginT("mcp.rotatedTokenToast"), "ok");
+        await refreshMcpAndPolicyPanel();
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-native-policy-toggle")?.addEventListener("change", async (e) => {
+      const next = e.target.checked;
+      if (next && !confirm(kpPluginT("plugin.nativePolicyConfirm"))) {
+        e.target.checked = false;
+        return;
+      }
+      e.target.disabled = true;
+      try {
+        const res = await requireBridgeIpc("setNativePluginPolicy").setNativePluginPolicy(next);
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        showKpToast(
+          next ? "ネイティブプラグイン実行枠を有効にしました" : "ネイティブプラグイン実行枠を無効化し、全プロセスを停止しました",
+          next ? "ok" : "info"
+        );
+      } catch (err) {
+        e.target.checked = !next;
+        showKpToast(String(err), "error");
+      } finally {
+        e.target.disabled = false;
+        await refreshPluginsTab(false);
+      }
+    });
+  }
+
+  // plus/settings/migration.js
+  let _pendingMigrationBundle = null;
+  let _pendingMigrationPreview = null;
+  function renderMigrationPreview(lang = getActiveUiLang()) {
+    const txt = document.getElementById("kp-migration-preview-text");
+    if (!txt || !_pendingMigrationPreview) return;
+    const d = _pendingMigrationPreview;
+    const c = d.counts || {};
+    const fmtCount = (n) => extensionText("migrationPreviewCount", lang, { count: n || 0 });
+    const appendLabeledCount = (parent, labelKey, count, suffix = "") => {
+      parent.append(document.createTextNode(`${extensionText(labelKey, lang)}: `));
+      const b = document.createElement("b");
+      b.textContent = fmtCount(count);
+      parent.append(b);
+      if (suffix) parent.append(document.createTextNode(suffix));
+    };
+    txt.textContent = "";
+    const title = document.createElement("strong");
+    title.textContent = extensionText("migrationPreviewTitle", lang);
+    txt.append(
+      title,
+      document.createTextNode(` (${extensionText("migrationPreviewExportedAt", lang)}: ${String(d.exportedAt || "").slice(0, 19)})`),
+      document.createElement("br")
+    );
+    appendLabeledCount(txt, "migrationPreviewBoxes", c.boxes, " / ");
+    appendLabeledCount(
+      txt,
+      "migrationPreviewMatched",
+      c.assetBoxLinksMatched,
+      ` (${extensionText("migrationPreviewUnmatched", lang)}: ${fmtCount(c.assetBoxLinksUnmatched)}) / `
+    );
+    appendLabeledCount(txt, "migrationPreviewShared", c.sharedBoxItems, " / ");
+    appendLabeledCount(txt, "migrationPreviewOutfits", c.outfits, " / ");
+    appendLabeledCount(txt, "migrationPreviewPlugins", c.plugins);
+    if (d.securityNoteCode || d.securityNote) {
+      const noteMap = {
+        ja: "認証トークン・MCP/API有効化状態・ネイティブプラグイン許可は安全のため自動復元されません。",
+        en: "Auth tokens, MCP/API enabled states, and native plugin permissions are not auto-restored for security.",
+        ko: "인증 토큰, MCP/API 활성화 상태 및 네이티브 플러그인 허용 설정은 보안을 위해 자동 복원되지 않습니다.",
+        "zh-CN": "出于安全考虑，认证令牌、MCP/API 启用状态及原生插件权限不会自动恢复。",
+        "zh-TW": "基於安全考量，驗證權杖、MCP/API 啟用狀態及原生外掛權限不會自動還原。",
+      };
+      const noteText = d.securityNoteCode === "migration_security_note_excluded"
+        ? (noteMap[lang] || noteMap.en)
+        : d.securityNote;
+      txt.append(document.createElement("br"));
+      const note = document.createElement("span");
+      note.style.opacity = "0.8";
+      note.textContent = `※ ${noteText}`;
+      txt.append(note);
+    }
+  }
+
+  function bindMigration() {
+    // お引っ越し丸ごとバックアップ（設定・ボックス・コーデ・プラグイン設定）
+    document.getElementById("kp-migration-export-btn")?.addEventListener("click", async () => {
+      try {
+        const cprefs = loadSettings();
+        const res = await requireBridgeIpc("exportMigrationBundle").exportMigrationBundle(cprefs);
+        const d = await res.json();
+        if (!res.ok || !d.ok || !d.bundle) throw new Error(d.error || `HTTP ${res.status}`);
+        const blob = new Blob([JSON.stringify(d.bundle, null, 2)], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        const stamp = new Date().toISOString().slice(0, 10);
+        a.href = url;
+        a.download = `KonoAssetPlus_migration_${stamp}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        const c = d.preview?.counts || {};
+        showKpToast(`丸ごとバックアップを書き出しました（ボックス:${c.boxes || 0} / コーデ:${c.outfits || 0} / プラグイン:${c.plugins || 0}）`, "ok");
+      } catch (err) {
+        showKpToast(String(err), "error");
+      }
+    });
+    document.getElementById("kp-migration-file-input")?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = safeJsonParse(text);
+        const res = await _bridgeFetch(`${BRIDGE_URL}/api/migration/preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bundle: parsed }),
+        });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        _pendingMigrationBundle = parsed;
+        _pendingMigrationPreview = d;
+        const box = document.getElementById("kp-migration-preview-box");
+        renderMigrationPreview();
+        if (box) box.style.display = "flex";
+      } catch (err) {
+        _pendingMigrationBundle = null;
+        _pendingMigrationPreview = null;
+        showKpToast(`バックアップ読込エラー: ${String(err)}`, "error");
+      }
+    });
+    document.getElementById("kp-migration-cancel-btn")?.addEventListener("click", () => {
+      _pendingMigrationBundle = null;
+      _pendingMigrationPreview = null;
+      const box = document.getElementById("kp-migration-preview-box");
+      if (box) box.style.display = "none";
+    });
+    async function runMigrationImport(mode) {
+      if (!_pendingMigrationBundle) return;
+      if (
+        mode === "replace" &&
+        !confirm("上書き復元を実行しますか？\n現在のボックス・コーデ・プラグインKV設定がバックアップ内容で置き換わります（実行前に自動で安全バックアップを作成します）。")
+      ) {
+        return;
+      }
+      try {
+        const res = await requireBridgeIpc("importMigrationBundle").importMigrationBundle(_pendingMigrationBundle, mode);
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        if (d.clientPrefs && typeof d.clientPrefs === "object" && Object.keys(d.clientPrefs).length > 0) {
+          const mergedPrefs = { ...loadSettings(), ...d.clientPrefs };
+          if (saveSettings(mergedPrefs)) applyTheme(mergedPrefs);
+        }
+        _pendingMigrationBundle = null;
+        _pendingMigrationPreview = null;
+        const box = document.getElementById("kp-migration-preview-box");
+        if (box) box.style.display = "none";
+        const r = d.restored || {};
+        showKpToast(
+          `復元完了（${mode === "merge" ? "マージ" : "上書き"}）: ボックス${r.boxes || 0}件 / 紐付け${r.assetBoxLinks || 0}件 / コーデ${r.outfits || 0}件`,
+          "ok"
+        );
+        await refreshBridgeStatus();
+      } catch (err) {
+        showKpToast(`復元エラー: ${String(err)}`, "error");
+      }
+    }
+    document.getElementById("kp-migration-import-merge-btn")?.addEventListener("click", () => runMigrationImport("merge"));
+    document.getElementById("kp-migration-import-replace-btn")?.addEventListener("click", () => runMigrationImport("replace"));
+  }
+
+  // plus/settings/shortcuts.js
+  const APP_SHORTCUT_STORAGE_KEY = "konoasset_plus_app_shortcuts_v1";
+  const DEFAULT_APP_SHORTCUT_BINDINGS = Object.freeze({
+    search: "Ctrl+K",
+    searchAlt: "/",
+    openSettings: "Alt+P",
+    openDashboard: "Alt+D",
+    openPlugins: "Alt+L",
+    openHelp: "?",
+  });
+  const APP_SHORTCUT_ACTIONS = [
+    { id: "search", labelKey: "shortcutActionSearch" },
+    { id: "searchAlt", labelKey: "shortcutActionSearchAlt" },
+    { id: "openSettings", labelKey: "shortcutActionOpenSettings" },
+    { id: "openDashboard", labelKey: "shortcutActionOpenDashboard" },
+    { id: "openPlugins", labelKey: "shortcutActionOpenPlugins" },
+    { id: "openHelp", labelKey: "shortcutActionOpenHelp" },
+  ];
+
+  function normalizeAppShortcutKey(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    if (s === "+" || s === "?" || s === "/") return s;
+    const parts = s.split("+").map((p) => p.trim()).filter(Boolean);
+    if (!parts.length) return "";
+    const modAliases = {
+      ctrl: "Ctrl",
+      control: "Ctrl",
+      alt: "Alt",
+      option: "Alt",
+      shift: "Shift",
+      meta: "Meta",
+      cmd: "Meta",
+      win: "Meta",
+    };
+    const mods = [];
+    let mainKey = "";
+    for (const part of parts) {
+      const low = part.toLowerCase();
+      if (modAliases[low]) {
+        const canon = modAliases[low];
+        if (!mods.includes(canon)) mods.push(canon);
+      } else {
+        if (mainKey) return null;
+        if (part.length === 1) {
+          mainKey = /[a-z]/i.test(part) ? part.toUpperCase() : part;
+        } else if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(part)) {
+          mainKey = part.toUpperCase();
+        } else {
+          const special = {
+            esc: "Escape",
+            escape: "Escape",
+            space: "Space",
+            tab: "Tab",
+            enter: "Enter",
+            backspace: "Backspace",
+            delete: "Delete",
+            del: "Delete",
+            insert: "Insert",
+            ins: "Insert",
+            home: "Home",
+            end: "End",
+            pageup: "PageUp",
+            pagedown: "PageDown",
+            arrowup: "ArrowUp",
+            arrowdown: "ArrowDown",
+            arrowleft: "ArrowLeft",
+            arrowright: "ArrowRight",
+          };
+          mainKey = special[low] || part;
+        }
+      }
+    }
+    if (!mainKey) return null;
+    const order = { Ctrl: 0, Alt: 1, Shift: 2, Meta: 3 };
+    mods.sort((a, b) => (order[a] ?? 99) - (order[b] ?? 99));
+    return [...mods, mainKey].join("+");
+  }
+
+  function keyboardEventToShortcutString(e) {
+    const key = String(e.key || "");
+    if (!key || key === "Control" || key === "Shift" || key === "Alt" || key === "Meta" || key === "Unidentified") {
+      return null;
+    }
+    if (key === "?" && !e.ctrlKey && !e.altKey && !e.metaKey) return "?";
+    if (key === "/" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) return "/";
+    const mods = [];
+    if (e.ctrlKey) mods.push("Ctrl");
+    if (e.altKey) mods.push("Alt");
+    if (e.shiftKey && !(key.length === 1 && !/[a-z0-9]/i.test(key) && mods.length === 0)) {
+      mods.push("Shift");
+    }
+    if (e.metaKey) mods.push("Meta");
+    let main = key === " " ? "Space" : key;
+    if (main.length === 1 && /[a-z]/i.test(main)) main = main.toUpperCase();
+    return normalizeAppShortcutKey([...mods, main].join("+"));
+  }
+
+  function eventMatchesAppShortcut(e, binding, isTyping) {
+    const norm = normalizeAppShortcutKey(binding);
+    if (!norm) return false;
+    if (norm === "?" || norm === "/") {
+      if (isTyping) return false;
+      return e.key === norm && !e.ctrlKey && !e.altKey && !e.metaKey;
+    }
+    const parts = norm.split("+");
+    const main = parts[parts.length - 1];
+    const needCtrl = parts.includes("Ctrl");
+    const needAlt = parts.includes("Alt");
+    const needShift = parts.includes("Shift");
+    const needMeta = parts.includes("Meta");
+    const hasMod = needCtrl || needAlt || needMeta;
+    const isFnKey = /^F([1-9]|1[0-9]|2[0-4])$/i.test(main);
+    if (!hasMod && !isFnKey && isTyping) return false;
+
+    const evCtrl = Boolean(e.ctrlKey || (needCtrl && !needMeta && e.metaKey));
+    if (needCtrl !== evCtrl) return false;
+    if (needAlt !== Boolean(e.altKey)) return false;
+    if (needMeta && !e.metaKey) return false;
+    if (!needMeta && !needCtrl && e.metaKey) return false;
+    if (needShift !== Boolean(e.shiftKey)) return false;
+
+    const evKey = e.key === " " ? "Space" : String(e.key || "");
+    if (main.length === 1 && /[A-Z]/.test(main)) {
+      return evKey.toUpperCase() === main;
+    }
+    return evKey.toLowerCase() === main.toLowerCase();
+  }
+
+  function mergeAppShortcutBindings(raw) {
+    const out = { ...DEFAULT_APP_SHORTCUT_BINDINGS };
+    if (raw && typeof raw === "object") {
+      for (const act of APP_SHORTCUT_ACTIONS) {
+        if (Object.prototype.hasOwnProperty.call(raw, act.id) && raw[act.id] !== null && raw[act.id] !== undefined) {
+          const norm = normalizeAppShortcutKey(raw[act.id]);
+          if (norm !== null) out[act.id] = norm;
+        }
+      }
+    }
+    return out;
+  }
+
+  function loadLocalAppShortcuts() {
+    try {
+      const parsed = safeJsonParse(localStorage.getItem(APP_SHORTCUT_STORAGE_KEY) || "null");
+      if (parsed && typeof parsed === "object") {
+        return {
+          enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : true,
+          bindings: mergeAppShortcutBindings(parsed.bindings),
+          pending: parsed.pending ? {
+            ...(typeof parsed.pending.appShortcutsEnabled === "boolean" && { appShortcutsEnabled: parsed.enabled }),
+            ...(parsed.pending.resetAppShortcuts ? { resetAppShortcuts: true }
+              : parsed.pending.appShortcutBindings && { appShortcutBindings: mergeAppShortcutBindings(parsed.bindings) }),
+          } : null,
+        };
+      }
+    } catch {}
+    return { enabled: true, bindings: { ...DEFAULT_APP_SHORTCUT_BINDINGS } };
+  }
+
+  function saveLocalAppShortcuts(enabled, bindings, pending = null) {
+    try {
+      localStorage.setItem(
+        APP_SHORTCUT_STORAGE_KEY,
+        JSON.stringify({ enabled, bindings, pending })
+      );
+      return true;
+    } catch {
+      showKpToast(extensionText("shortcutLocalError"), "error");
+      return false;
+    }
+  }
+
+  const _initialLocalShortcuts = loadLocalAppShortcuts();
+  let pendingShortcuts = _initialLocalShortcuts.pending;
+  let lastShortcutError = "";
+  let shortcutWrite = Promise.resolve();
+  let _shortcutState = {
+    appShortcutsEnabled: _initialLocalShortcuts.enabled,
+    appShortcutBindings: _initialLocalShortcuts.bindings,
+    unityToggle: { enabled: true, hotkey: "F9", registered: false, registerError: null },
+  };
+  let _recordingShortcutAction = null;
+
+  function captureShortcutRecording(e) {
+    if (!_recordingShortcutAction || document.getElementById("kap-tutorial-modal")) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.key === "Escape") {
+      _recordingShortcutAction = null;
+      renderAppShortcutEditor();
+      return;
+    }
+    const recorded = keyboardEventToShortcutString(e);
+    if (!recorded) return;
+    if (isReservedShortcut(recorded)) {
+      if (!e.repeat) showKpToast(`${extensionText("shortcutConflict")} (${recorded})`, "error");
+      return;
+    }
+    const actId = _recordingShortcutAction;
+    _recordingShortcutAction = null;
+    const container = document.getElementById("kp-app-shortcuts-editor");
+    const inp = container?.querySelector(`input[data-kp-shortcut-action="${actId}"]`);
+    if (inp) inp.value = recorded;
+    const recBtn = container?.querySelector(`button[data-kp-shortcut-record="${actId}"]`);
+    if (recBtn) recBtn.textContent = extensionText("shortcutRecord");
+  }
+
+  function updateAppShortcutSummaryText() {
+    const summaryEl = document.getElementById("kp-app-shortcuts-summary");
+    if (!summaryEl) return;
+    const b = mergeAppShortcutBindings(_shortcutState.appShortcutBindings);
+    const disabledTxt = extensionText("shortcutDisabled");
+    const fmt = (v) => (v ? v : disabledTxt);
+    const searchTxt = [b.search, b.searchAlt].filter(Boolean).join(" / ") || disabledTxt;
+    summaryEl.textContent = extensionText("shortcutSummary", {
+      search: searchTxt,
+      settings: fmt(b.openSettings),
+      plugins: fmt(b.openPlugins),
+      help: fmt(b.openHelp),
+    });
+  }
+
+  // React のサイドバー、検索、新規アセットのキー判定に合わせる。
+  function isBaseShortcut(key, ctrl, meta) {
+    return (key === "b" && (ctrl || meta)) || (ctrl && (key === "f" || key === "n"));
+  }
+
+  function isReservedShortcut(binding) {
+    const parts = binding.split("+");
+    return !parts.includes("Shift") && isBaseShortcut(
+      parts.at(-1).toLowerCase(), parts.includes("Ctrl"), parts.includes("Meta")
+    );
+  }
+
+  function checkShortcutConflicts(bindings) {
+    const conflictEl = document.getElementById("kp-app-shortcuts-conflict");
+    const usedCount = new Map();
+    for (const act of APP_SHORTCUT_ACTIONS) {
+      const v = normalizeAppShortcutKey(bindings[act.id]);
+      if (v) usedCount.set(v, (usedCount.get(v) || 0) + 1);
+    }
+    const dups = Array.from(usedCount.keys()).filter(k => usedCount.get(k) > 1 || isReservedShortcut(k));
+    const warning = dups.length ? `${extensionText("shortcutConflict")} (${dups.join(", ")})` : "";
+    if (conflictEl) {
+      conflictEl.textContent = warning;
+      conflictEl.style.display = warning ? "block" : "none";
+    }
+    return warning;
+  }
+
+  function renderAppShortcutEditor() {
+    const container = document.getElementById("kp-app-shortcuts-editor");
+    if (!container) return;
+    const bindings = mergeAppShortcutBindings(_shortcutState.appShortcutBindings);
+    container.innerHTML = "";
+    checkShortcutConflicts(bindings);
+    for (const act of APP_SHORTCUT_ACTIONS) {
+      const row = document.createElement("div");
+      row.style.cssText =
+        "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--border,hsl(240 5.9% 90%));border-radius:8px;font-size:12px;";
+      const lbl = document.createElement("span");
+      lbl.style.cssText = "font-weight:500;min-width:170px;flex:1;";
+      lbl.textContent = extensionText(act.labelKey);
+
+      const right = document.createElement("div");
+      right.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
+
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "kp-input";
+      inp.dataset.kpShortcutAction = act.id;
+      inp.value = bindings[act.id] || "";
+      inp.placeholder = extensionText("shortcutPlaceholder");
+      inp.style.cssText = "width:128px;padding:4px 8px;font-size:12px;font-family:monospace;";
+
+      const recBtn = document.createElement("button");
+      recBtn.type = "button";
+      recBtn.className = "kp-btn sm secondary";
+      recBtn.dataset.kpShortcutRecord = act.id;
+      recBtn.textContent = extensionText(_recordingShortcutAction === act.id ? "shortcutRecording" : "shortcutRecord");
+      recBtn.onclick = () => {
+        if (_recordingShortcutAction === act.id) {
+          _recordingShortcutAction = null;
+          renderAppShortcutEditor();
+          return;
+        }
+        _recordingShortcutAction = act.id;
+        renderAppShortcutEditor();
+        const targetInp = container.querySelector(`input[data-kp-shortcut-action="${act.id}"]`);
+        if (targetInp) targetInp.focus();
+      };
+
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "kp-btn sm";
+      clearBtn.textContent = extensionText("shortcutClear");
+      clearBtn.onclick = () => {
+        _recordingShortcutAction = null;
+        inp.value = "";
+      };
+
+      const defBtn = document.createElement("button");
+      defBtn.type = "button";
+      defBtn.className = "kp-btn sm";
+      defBtn.textContent = extensionText("shortcutDefault");
+      defBtn.title = extensionText("shortcutDefaultTitle", { key: DEFAULT_APP_SHORTCUT_BINDINGS[act.id] });
+      defBtn.onclick = () => {
+        _recordingShortcutAction = null;
+        inp.value = DEFAULT_APP_SHORTCUT_BINDINGS[act.id];
+      };
+
+      right.append(inp, recBtn, clearBtn, defBtn);
+      row.append(lbl, right);
+      container.appendChild(row);
+    }
+    updateAppShortcutSummaryText();
+  }
+
+  function openShortcutHelpModal() {
+    const existing = document.getElementById("kp-shortcut-help-dialog");
+    if (existing) {
+      existing.remove();
+      return;
+    }
+    const dlg = document.createElement("div");
+    dlg.id = "kp-shortcut-help-dialog";
+    dlg.style.cssText =
+      "position:fixed;inset:0;z-index:2147483645;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:20px;";
+    const box = document.createElement("div");
+    box.className = "kp-card";
+    box.style.cssText =
+      "max-width:520px;width:100%;padding:20px;background:var(--background,#fff);color:var(--foreground,#111);border:1px solid var(--border,#ddd);border-radius:12px;display:flex;flex-direction:column;gap:12px;";
+
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;justify-content:space-between;align-items:center;";
+    const title = document.createElement("div");
+    title.className = "kp-card-title";
+    title.textContent = extensionText("shortcutHelpTitle");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "kp-btn sm secondary";
+    closeBtn.textContent = extensionText("close");
+    closeBtn.onclick = () => dlg.remove();
+    head.append(title, closeBtn);
+    box.appendChild(head);
+
+    const hk = (_shortcutState.unityToggle && _shortcutState.unityToggle.hotkey) || "F9";
+    const b = mergeAppShortcutBindings(_shortcutState.appShortcutBindings);
+    const disabledTxt = extensionText("shortcutDisabled");
+    const rows = [
+      [hk, extensionText("shortcutUnityRow")],
+      ...APP_SHORTCUT_ACTIONS.map((act) => [b[act.id] || disabledTxt, extensionText(act.labelKey)]),
+      ["Esc", extensionText("shortcutEscRow")],
+    ];
+    const table = document.createElement("div");
+    table.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+    for (const [keyText, descText] of rows) {
+      const r = document.createElement("div");
+      r.style.cssText =
+        "display:flex;justify-content:space-between;align-items:center;gap:12px;padding:7px 10px;border:1px solid var(--border,#e5e7eb);border-radius:8px;font-size:13px;";
+      const kbd = document.createElement("code");
+      kbd.style.cssText =
+        "padding:2px 8px;border-radius:6px;background:var(--muted,rgba(0,0,0,0.06));font-weight:700;white-space:nowrap;";
+      kbd.textContent = keyText;
+      const d = document.createElement("span");
+      d.textContent = descText;
+      r.append(d, kbd);
+      table.appendChild(r);
+    }
+    box.appendChild(table);
+    dlg.appendChild(box);
+    dlg.addEventListener("click", (e) => {
+      if (e.target === dlg) dlg.remove();
+    });
+    document.body.appendChild(dlg);
+  }
+
+  async function updateShortcuts(payload, localOnlyFallback = false) {
+    const tgApp = document.getElementById("kp-tg-app-shortcuts");
+    const patch = { ...pendingShortcuts, ...payload };
+    if (payload?.appShortcutBindings) delete patch.resetAppShortcuts;
+    if (payload?.resetAppShortcuts) delete patch.appShortcutBindings;
+    const saving = Boolean(payload || pendingShortcuts);
+    const epoch = bridgeEpoch;
+    try {
+      const signal = AbortSignal.timeout(4000);
+      let r;
+      try {
+        r = saving
+          ? await _bridgeFetch(`${BRIDGE_URL}/api/shortcuts/config`, {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(patch), signal,
+            })
+          : await _bridgeFetch(`${BRIDGE_URL}/api/shortcuts/status`, { signal });
+      } catch (err) {
+        if (!localOnlyFallback) throw err;
+        const enabled = patch.appShortcutsEnabled ?? _shortcutState.appShortcutsEnabled;
+        const bindings = patch.resetAppShortcuts ? { ...DEFAULT_APP_SHORTCUT_BINDINGS }
+          : patch.appShortcutBindings || _shortcutState.appShortcutBindings;
+        if (!saveLocalAppShortcuts(enabled, bindings, patch)) return;
+        pendingShortcuts = patch;
+        _shortcutState.appShortcutsEnabled = enabled;
+        _shortcutState.appShortcutBindings = bindings;
+        renderAppShortcutEditor();
+        showKpToast(extensionText("shortcutLocalSaved"), "ok");
+        return;
+      }
+      const data = await r.json();
+      if (!r.ok || (saving && !data.ok)) throw new Error(data.error || `HTTP ${r.status}`);
+      if (!saving && epoch !== bridgeEpoch) return;
+      lastShortcutError = "";
+      const enabled = Boolean(data.appShortcutsEnabled);
+      const bindings = mergeAppShortcutBindings(data.appShortcutBindings);
+      const saved = saveLocalAppShortcuts(enabled, bindings);
+      if (saved) pendingShortcuts = null;
+      _shortcutState = { ...data, appShortcutsEnabled: enabled, appShortcutBindings: bindings };
+      renderAppShortcutEditor();
+      if (_bridgeOnline) renderUnityShortcut(data.unityToggle || {});
+      if (payload && saved) showKpToast(extensionText("shortcutSaved"), "ok");
+    } catch (err) {
+      const message = `${extensionText("shortcutSaveError")} (${err.message || err})`;
+      if (saving && (payload || message !== lastShortcutError)) showKpToast(message, "error");
+      if (saving) lastShortcutError = message;
+      const tgUnity = document.getElementById("kp-tg-unity-hotkey");
+      if (tgUnity) tgUnity.checked = Boolean(_shortcutState.unityToggle?.enabled);
+    } finally {
+      if (tgApp) tgApp.checked = _shortcutState.appShortcutsEnabled;
+    }
+  }
+
+  function refreshShortcutStatus(payload, localOnlyFallback) {
+    const warning = payload?.appShortcutBindings && checkShortcutConflicts(payload.appShortcutBindings);
+    if (warning) {
+      showKpToast(warning, "error");
+      return;
+    }
+    shortcutWrite = shortcutWrite.then(() => updateShortcuts(payload, localOnlyFallback));
+    return shortcutWrite;
+  }
+
+  function renderUnityShortcut(ut) {
+    const badge = document.getElementById("kp-st-unity-hotkey");
+    const tgUnity = document.getElementById("kp-tg-unity-hotkey");
+    const inputHk = document.getElementById("kp-unity-hotkey-input");
+    const errEl = document.getElementById("kp-unity-hotkey-err");
+    if (tgUnity) {
+      tgUnity.disabled = false;
+      tgUnity.checked = Boolean(ut.enabled);
+    }
+    if (inputHk && document.activeElement !== inputHk) {
+      inputHk.value = ut.hotkey || "F9";
+    }
+    if (badge) {
+      if (!ut.enabled) {
+        badge.className = "kp-pill muted";
+        badge.textContent = "OFF";
+      } else if (ut.registerError) {
+        badge.className = "kp-pill warn";
+        badge.textContent = "登録エラー";
+      } else if (ut.registered) {
+        badge.className = "kp-pill ok";
+        badge.textContent = `有効 (${ut.hotkey || "F9"})`;
+      } else {
+        badge.className = "kp-pill ok";
+        badge.textContent = `設定済 (${ut.hotkey || "F9"})`;
+      }
+    }
+    if (errEl) {
+      errEl.textContent = ut.registerError || "";
+      errEl.style.display = ut.registerError ? "block" : "none";
+    }
+  }
+
+  // plus/settings/shortcut-controls.js
+  const saveShortcutCfg = (payload, { localOnlyFallback = false } = {}) =>
+    refreshShortcutStatus(payload, localOnlyFallback);
+
+  function bindShortcuts() {
+    const tgUnityHk = document.getElementById("kp-tg-unity-hotkey");
+    const inputUnityHk = document.getElementById("kp-unity-hotkey-input");
+    const presetUnityHk = document.getElementById("kp-unity-hotkey-preset");
+    const btnApplyHk = document.getElementById("kp-unity-hotkey-apply");
+    const btnTestHk = document.getElementById("kp-unity-hotkey-test");
+    const tgAppSc = document.getElementById("kp-tg-app-shortcuts");
+    const btnScHelp = document.getElementById("kp-open-shortcut-help");
+    const btnScSave = document.getElementById("kp-app-shortcuts-save");
+    const btnScReset = document.getElementById("kp-app-shortcuts-reset");
+    if (presetUnityHk && inputUnityHk) {
+      presetUnityHk.onchange = () => {
+        if (presetUnityHk.value) {
+          inputUnityHk.value = presetUnityHk.value;
+          presetUnityHk.value = "";
+        }
+      };
+    }
+    if (tgUnityHk) {
+      tgUnityHk.onchange = () => saveShortcutCfg({ unityToggleEnabled: tgUnityHk.checked });
+    }
+    if (btnApplyHk && inputUnityHk) {
+      btnApplyHk.onclick = () => saveShortcutCfg({
+        unityToggleEnabled: tgUnityHk ? tgUnityHk.checked : true,
+        unityToggleHotkey: inputUnityHk.value.trim(),
+      });
+    }
+    if (btnTestHk) {
+      btnTestHk.onclick = async () => {
+        try {
+          const r = await _bridgeFetch(`${BRIDGE_URL}/api/shortcuts/toggle-unity`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
+          const d = await r.json();
+          showKpToast(d.message || (d.ok ? "ウィンドウを切り替えました" : "切替先が見つかりませんでした"), d.ok ? "ok" : "warn");
+        } catch (err) {
+          showKpToast(`切替テスト失敗: ${err instanceof Error ? err.message : String(err)}`, "error");
+        }
+      };
+    }
+    if (tgAppSc) {
+      tgAppSc.onchange = () => saveShortcutCfg({ appShortcutsEnabled: tgAppSc.checked }, { localOnlyFallback: true });
+    }
+    if (btnScHelp) {
+      btnScHelp.onclick = () => openShortcutHelpModal();
+    }
+    if (btnScSave) {
+      btnScSave.onclick = () => {
+        _recordingShortcutAction = null;
+        const container = document.getElementById("kp-app-shortcuts-editor");
+        const nextBindings = {};
+        if (container) {
+          for (const act of APP_SHORTCUT_ACTIONS) {
+            const inp = container.querySelector(`input[data-kp-shortcut-action="${act.id}"]`);
+            if (!inp) continue;
+            const norm = normalizeAppShortcutKey(inp.value);
+            if (norm === null) {
+              showKpToast(`${extensionText("shortcutInvalid")} (${inp.value})`, "error");
+              return;
+            }
+            nextBindings[act.id] = norm;
+          }
+        }
+        saveShortcutCfg(
+          {
+            appShortcutsEnabled: tgAppSc ? tgAppSc.checked : true,
+            appShortcutBindings: nextBindings,
+          },
+          { localOnlyFallback: true }
+        );
+      };
+    }
+    if (btnScReset) {
+      btnScReset.onclick = () => {
+        _recordingShortcutAction = null;
+        saveShortcutCfg({ resetAppShortcuts: true }, { localOnlyFallback: true });
+      };
+    }
+
+    if (tgAppSc) tgAppSc.checked = _shortcutState.appShortcutsEnabled;
+  }
+
+  function bindWindowEvents() {
+    window.addEventListener("resize", () => syncEmbeddedLayout());
+    window.addEventListener("keydown", captureShortcutRecording, true);
+    window.addEventListener("keydown", (e) => {
+      if (document.getElementById("kap-tutorial-modal")) return;
+      if (isBaseShortcut(e.key, e.ctrlKey, e.metaKey)) return;
+
+      if (e.key === "Escape") {
+        const topDlg =
+          document.getElementById("kp-shortcut-help-dialog") ||
+          document.getElementById("kp-plugin-uninstall-dialog") ||
+          document.getElementById("kp-native-approve-dialog") ||
+          document.getElementById("kp-plugin-logs-dialog");
+        if (topDlg) {
+          topDlg.remove();
+          return;
+        }
+        if (_activePlusView && !findPreferenceSidebar()) closePlusViews();
+        return;
+      }
+      if (!_shortcutState.appShortcutsEnabled) return;
+      const ae = document.activeElement;
+      const isTyping =
+        ae &&
+        (ae.tagName === "INPUT" ||
+          ae.tagName === "TEXTAREA" ||
+          ae.tagName === "SELECT" ||
+          ae.isContentEditable);
+
+      const bindings = mergeAppShortcutBindings(_shortcutState.appShortcutBindings);
+      if (
+        eventMatchesAppShortcut(e, bindings.search, isTyping) ||
+        eventMatchesAppShortcut(e, bindings.searchAlt, isTyping)
+      ) {
+        const searchInput = document.querySelector(
+          'input[type="search"], input[placeholder*="検索"], input[placeholder*="Search"], input[placeholder*="search"]'
+        );
+        if (searchInput && typeof searchInput.focus === "function") {
+          e.preventDefault();
+          if (_activePlusView) closePlusViews();
+          searchInput.focus();
+          if (typeof searchInput.select === "function") searchInput.select();
+        }
+        return;
+      }
+      if (eventMatchesAppShortcut(e, bindings.openSettings, isTyping)) {
+        e.preventDefault();
+        openExtensionsModal("settings");
+        return;
+      }
+      if (eventMatchesAppShortcut(e, bindings.openDashboard, isTyping)) {
+        e.preventDefault();
+        openExtensionsModal("dashboard");
+        return;
+      }
+      if (eventMatchesAppShortcut(e, bindings.openPlugins, isTyping)) {
+        e.preventDefault();
+        openPluginsView();
+        return;
+      }
+      if (eventMatchesAppShortcut(e, bindings.openHelp, isTyping)) {
+        e.preventDefault();
+        openShortcutHelpModal();
+        return;
+      }
+    });
+  }
+
+  // plus/settings/io.js
+  function initExtSettingsIo(syncInputs, saveShortcutCfg) {
+    const EXT_IO_SCHEMA = "konoasset-plus-ext-settings";
+    const EXT_IO_MAX_BYTES = 512 * 1024;
+    // shared/bridge_security/config_keys.rs の USER_CONFIG_KEYS のみを入出力する。
+    const BRIDGE_BOOL_KEYS = [
+      "booth_auto_mode",
+      "booth_auto_register_purchased",
+      "booth_capture_unpurchased",
+      "auto_flush_on_exit",
+      "ui_lang_auto",
+    ];
+    const BRIDGE_STR_KEYS = ["ui_theme", "ui_lang"];
+
+    // config::language と同じく旧設定の地域コードや中国語の別名も受け付ける。
+    function isBridgeLanguage(text) {
+      const code = text.toLowerCase().replaceAll("_", "-");
+      if (["ja", "en", "ko"].includes(code.split("-")[0])) return true;
+      return ["zh", "zh-cn", "zh-sg", "zh-hans", "zh-tw", "zh-hk", "zh-mo", "zh-hant"].includes(code);
+    }
+
+    function pickBridgeSettings(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const settings = {};
+      for (const [key, value] of Object.entries(raw)) {
+        if (BRIDGE_BOOL_KEYS.includes(key) && typeof value === "boolean") {
+          settings[key] = value;
+        } else if (BRIDGE_STR_KEYS.includes(key) && typeof value === "string") {
+          const text = value.trim();
+          if (!text || value.length > 64) continue;
+          if (key === "ui_lang" && !isBridgeLanguage(text)) continue;
+          settings[key] = text;
+        } else if (key === "watch_extensions" && Array.isArray(value) && value.every((item) => typeof item === "string")) {
+          settings[key] = value;
+        } else if (key === "max_backups" && Number.isInteger(value) && value >= 1 && value <= 200) {
+          settings[key] = value;
+        }
+      }
+      return Object.keys(settings).length ? settings : null;
+    }
+
+    const btnExport = document.getElementById("kp-ext-io-export");
+    const btnImport = document.getElementById("kp-ext-io-import");
+    const fileInput = document.getElementById("kp-ext-io-file");
+    const previewBox = document.getElementById("kp-ext-io-preview");
+    const previewHead = document.getElementById("kp-ext-io-preview-head");
+    const previewDetails = document.getElementById("kp-ext-io-preview-details");
+    const rowUi = document.getElementById("kp-ext-io-row-ui");
+    const rowCss = document.getElementById("kp-ext-io-row-css");
+    const rowBridge = document.getElementById("kp-ext-io-row-bridge");
+    const rowPort = document.getElementById("kp-ext-io-row-port");
+    const chkUi = document.getElementById("kp-ext-io-chk-ui");
+    const chkCss = document.getElementById("kp-ext-io-chk-css");
+    const chkBridge = document.getElementById("kp-ext-io-chk-bridge");
+    const chkPort = document.getElementById("kp-ext-io-chk-port");
+    const lblUi = document.getElementById("kp-ext-io-lbl-ui");
+    const lblCss = document.getElementById("kp-ext-io-lbl-css");
+    const warnCss = document.getElementById("kp-ext-io-warn-css");
+    const lblBridge = document.getElementById("kp-ext-io-lbl-bridge");
+    const lblPort = document.getElementById("kp-ext-io-lbl-port");
+    const btnApply = document.getElementById("kp-ext-io-apply");
+    const btnCancel = document.getElementById("kp-ext-io-cancel");
+    const statusEl = document.getElementById("kp-ext-io-status");
+    if (!btnExport || !btnImport || !fileInput || !previewBox || !btnApply || !btnCancel) return;
+
+    let pendingImport = null;
+
+    function setIoStatus(text, tone) {
+      if (!statusEl) return;
+      statusEl.textContent = text || "";
+      statusEl.style.display = text ? "block" : "none";
+      statusEl.style.color =
+        tone === "error" ? "#dc2626" :
+        tone === "warn" ? "#d97706" :
+        tone === "ok" ? "#059669" : "";
+    }
+
+    function parseImportPayload(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      if (raw.schema !== EXT_IO_SCHEMA || raw.version !== 1) return null;
+
+      const result = {
+        exportedAt: typeof raw.exportedAt === "string" ? raw.exportedAt.slice(0, 32) : "",
+        uiSettings: null,
+        customCss: null,
+        bridgeSettings: pickBridgeSettings(raw.bridgeSettings),
+        bridgePort: null,
+      };
+
+      if (raw.uiSettings && typeof raw.uiSettings === "object" && !Array.isArray(raw.uiSettings)) {
+        const src = raw.uiSettings;
+        const ui = {};
+        if (typeof src.themeEnabled === "boolean") ui.themeEnabled = src.themeEnabled;
+        if (typeof src.preset === "string" && Object.prototype.hasOwnProperty.call(PRESETS, src.preset)) {
+          ui.preset = src.preset;
+        }
+        if (src.accentMode === "skyblue" || src.accentMode === "pink") {
+          ui.accentMode = src.accentMode;
+        }
+        if (src.uiLang === "auto" || EXTENSION_LANGS.includes(src.uiLang)) {
+          ui.uiLang = src.uiLang;
+        }
+        if (src.bgImageUrl !== undefined) {
+          const safeBg = sanitizeBgUrl(src.bgImageUrl);
+          if (safeBg !== null) ui.bgImageUrl = safeBg;
+        }
+        if (typeof src.bgOpacity === "number" && Number.isFinite(src.bgOpacity)) {
+          ui.bgOpacity = Math.max(0, Math.min(0.8, src.bgOpacity));
+        }
+        if (typeof src.bgBlur === "number" && Number.isFinite(src.bgBlur)) {
+          ui.bgBlur = Math.max(0, Math.min(24, Math.round(src.bgBlur)));
+        }
+        if (src.customCss !== undefined) {
+          const safeCss = sanitizeCss(src.customCss);
+          if (safeCss !== null && safeCss.trim().length > 0) result.customCss = safeCss;
+        }
+        if (typeof src.appShortcutsEnabled === "boolean") {
+          ui.appShortcutsEnabled = src.appShortcutsEnabled;
+        }
+        if (src.appShortcuts && typeof src.appShortcuts === "object" && !Array.isArray(src.appShortcuts)) {
+          const validIds = new Set(APP_SHORTCUT_ACTIONS.map((a) => a.id));
+          const sc = {};
+          for (const [k, v] of Object.entries(src.appShortcuts)) {
+            if (!validIds.has(k) || typeof v !== "string") continue;
+            const norm = normalizeAppShortcutKey(v);
+            if (norm !== null) sc[k] = norm;
+          }
+          if (Object.keys(sc).length > 0) ui.appShortcuts = sc;
+        }
+        if (Object.keys(ui).length > 0) result.uiSettings = ui;
+      }
+
+      if (isValidBridgePort(raw.bridgePort)) {
+        result.bridgePort = raw.bridgePort;
+      }
+
+      if (!result.uiSettings && result.customCss === null && !result.bridgeSettings && result.bridgePort === null) return null;
+      return result;
+    }
+
+    function closePreview() {
+      pendingImport = null;
+      previewBox.style.display = "none";
+      fileInput.value = "";
+    }
+
+    btnExport.addEventListener("click", async () => {
+      const s = loadSettings();
+      const uiSettings = {
+        themeEnabled: Boolean(s.themeEnabled),
+        preset: Object.prototype.hasOwnProperty.call(PRESETS, s.preset) ? s.preset : "default",
+        accentMode: s.accentMode === "pink" ? "pink" : "skyblue",
+        uiLang: s.uiLang === "auto" || EXTENSION_LANGS.includes(s.uiLang) ? s.uiLang : "auto",
+        bgImageUrl: sanitizeBgUrl(s.bgImageUrl) ?? "",
+        bgOpacity: typeof s.bgOpacity === "number" && Number.isFinite(s.bgOpacity) ? s.bgOpacity : DEFAULT_SETTINGS.bgOpacity,
+        bgBlur: typeof s.bgBlur === "number" && Number.isFinite(s.bgBlur) ? s.bgBlur : DEFAULT_SETTINGS.bgBlur,
+        customCss: sanitizeCss(s.customCss) ?? "",
+        appShortcutsEnabled: Boolean(_shortcutState.appShortcutsEnabled),
+        appShortcuts: mergeAppShortcutBindings(_shortcutState.appShortcutBindings),
+      };
+
+      let bridgeSettings = null;
+      try {
+        const r = await _bridgeFetch(`${BRIDGE_URL}/api/config`);
+        if (r.ok) bridgeSettings = pickBridgeSettings(await r.json());
+      } catch {
+        // Offline: export UI settings and port only.
+      }
+
+      const payload = {
+        schema: EXT_IO_SCHEMA,
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        uiSettings,
+        ...(bridgeSettings ? { bridgeSettings } : {}),
+        bridgePort: getBridgePort(),
+      };
+
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `konoasset-plus-ext-settings-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+      const msg = extensionText(bridgeSettings ? "extSettingsIoExportOk" : "extSettingsIoExportOffline");
+      setIoStatus(msg, bridgeSettings ? "ok" : "warn");
+      showKpToast(msg, bridgeSettings ? "ok" : "warn");
+    });
+
+    btnImport.addEventListener("click", () => {
+      fileInput.value = "";
+      fileInput.click();
+    });
+
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      if (file.size > EXT_IO_MAX_BYTES) {
+        const errMsg = extensionText("extSettingsIoErrSize");
+        setIoStatus(errMsg, "error");
+        showKpToast(errMsg, "error");
+        fileInput.value = "";
+        return;
+      }
+      try {
+        const text = (await file.text()).replace(/^\uFEFF/, "");
+        const parsed = parseImportPayload(safeJsonParse(text));
+        if (!parsed) {
+          const errMsg = extensionText("extSettingsIoErrFormat");
+          setIoStatus(errMsg, "error");
+          showKpToast(errMsg, "error");
+          fileInput.value = "";
+          return;
+        }
+        pendingImport = parsed;
+        if (previewHead) {
+          previewHead.textContent = extensionText("extSettingsIoPreviewHead", {
+            date: parsed.exportedAt ? parsed.exportedAt.replace("T", " ").slice(0, 19) : "-",
+          });
+        }
+        if (rowUi && chkUi && lblUi) {
+          const hasUi = Boolean(parsed.uiSettings);
+          rowUi.style.display = hasUi ? "flex" : "none";
+          chkUi.checked = hasUi;
+          lblUi.textContent = extensionText("extSettingsIoOptUi");
+        }
+        if (rowCss && chkCss && lblCss) {
+          const hasCss = typeof parsed.customCss === "string" && parsed.customCss.length > 0;
+          rowCss.style.display = hasCss ? "flex" : "none";
+          chkCss.checked = false;
+          lblCss.textContent = hasCss ? extensionText("extSettingsIoOptCss") : "";
+          if (warnCss) warnCss.textContent = hasCss ? extensionText("extSettingsIoWarnCss") : "";
+        }
+        if (rowBridge && chkBridge && lblBridge) {
+          const hasBr = Boolean(parsed.bridgeSettings);
+          rowBridge.style.display = hasBr ? "flex" : "none";
+          chkBridge.checked = hasBr;
+          lblBridge.textContent = extensionText("extSettingsIoOptBridge");
+        }
+        if (rowPort && chkPort && lblPort) {
+          const hasPort = parsed.bridgePort !== null;
+          rowPort.style.display = hasPort ? "flex" : "none";
+          chkPort.checked = false;
+          lblPort.textContent = hasPort
+            ? extensionText("extSettingsIoOptPort", { port: parsed.bridgePort })
+            : "";
+        }
+        if (previewDetails) {
+          const lines = [];
+          if (parsed.uiSettings) {
+            lines.push(`UI: ${Object.keys(parsed.uiSettings).join(", ")}`);
+          }
+          if (typeof parsed.customCss === "string" && parsed.customCss.length > 0) {
+            lines.push(`Custom CSS: ${parsed.customCss.length} chars (opt-in)`);
+          }
+          if (parsed.bridgeSettings) {
+            lines.push(`Bridge: ${Object.keys(parsed.bridgeSettings).join(", ")}`);
+          }
+          if (parsed.bridgePort !== null) {
+            lines.push(`Port: ${parsed.bridgePort}`);
+          }
+          previewDetails.textContent = lines.join("\n");
+        }
+        previewBox.style.display = "block";
+        setIoStatus("", "muted");
+      } catch {
+        const errMsg = extensionText("extSettingsIoErrFormat");
+        setIoStatus(errMsg, "error");
+        showKpToast(errMsg, "error");
+        fileInput.value = "";
+      }
+    });
+
+    btnCancel.addEventListener("click", closePreview);
+
+    btnApply.addEventListener("click", async () => {
+      if (!pendingImport) return;
+      const applyUi = Boolean(chkUi && chkUi.checked && pendingImport.uiSettings);
+      const applyCss = Boolean(chkCss && chkCss.checked && typeof pendingImport.customCss === "string" && pendingImport.customCss.length > 0);
+      const applyBridge = Boolean(chkBridge && chkBridge.checked && pendingImport.bridgeSettings);
+      const applyPort = Boolean(chkPort && chkPort.checked && pendingImport.bridgePort !== null);
+      if (!applyUi && !applyCss && !applyBridge && !applyPort) {
+        const msg = extensionText("extSettingsIoNoSelection");
+        setIoStatus(msg, "warn");
+        showKpToast(msg, "warn");
+        return;
+      }
+
+      btnApply.disabled = true;
+      let partialSkipped = false;
+      try {
+        if (applyUi || applyCss) {
+          const merged = Object.assign({}, loadSettings());
+          if (applyUi) {
+            const ui = pendingImport.uiSettings;
+            for (const k of ["themeEnabled", "preset", "accentMode", "uiLang", "bgImageUrl", "bgOpacity", "bgBlur"]) {
+              if (Object.prototype.hasOwnProperty.call(ui, k) && ui[k] !== undefined) merged[k] = ui[k];
+            }
+          }
+          if (applyCss) {
+            const safeCss = sanitizeCss(pendingImport.customCss);
+            if (safeCss !== null) merged.customCss = safeCss;
+          }
+          const next = sanitizeUiSettings(merged);
+          if (saveSettings(next)) {
+            syncInputs(next);
+            applyTheme(next);
+            updateThemeBadge(next);
+            applyExtensionLanguage(next);
+            publishLanguages(next);
+          }
+          if (applyUi && (pendingImport.uiSettings.appShortcutsEnabled !== undefined || pendingImport.uiSettings.appShortcuts)) {
+            await saveShortcutCfg(
+              {
+                ...(pendingImport.uiSettings.appShortcutsEnabled !== undefined ? { appShortcutsEnabled: pendingImport.uiSettings.appShortcutsEnabled } : {}),
+                ...(pendingImport.uiSettings.appShortcuts ? { appShortcutBindings: pendingImport.uiSettings.appShortcuts } : {}),
+              },
+              { localOnlyFallback: true }
+            );
+          }
+        }
+
+        if (applyBridge) {
+          try {
+            const r = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(pendingImport.bridgeSettings),
+            });
+            if (!r.ok) partialSkipped = true;
+          } catch {
+            partialSkipped = true;
+          }
+        }
+
+        if (applyPort && pendingImport.bridgePort !== getBridgePort()) {
+          const ipc = window.__KAP_BRIDGE_IPC__;
+          if (ipc && typeof ipc.setPort === "function") {
+            try {
+              const res = await ipc.setPort(pendingImport.bridgePort);
+              if (!res || !res.ok) partialSkipped = true;
+            } catch {
+              partialSkipped = true;
+            }
+          } else {
+            partialSkipped = true;
+          }
+        }
+
+        await refreshBridgeStatus();
+        const msg = extensionText(partialSkipped ? "extSettingsIoApplyPartial" : "extSettingsIoApplyOk");
+        setIoStatus(msg, partialSkipped ? "warn" : "ok");
+        showKpToast(msg, partialSkipped ? "warn" : "ok");
+        closePreview();
+      } finally {
+        btnApply.disabled = false;
+      }
+    });
+  }
+
+  // plus/settings/updater.js
+  function bindUpdater() {
+    if (window.__kpPlusUpdaterBound) return;
+    const cardEl = document.getElementById("kp-plus-updater-card");
+    const modeSelect = document.getElementById("kp-plus-updater-mode");
+    const checkBtn = document.getElementById("kp-plus-updater-check");
+    const statusEl = document.getElementById("kp-plus-updater-status");
+    if (!modeSelect || !checkBtn || !statusEl) return;
+    window.__kpPlusUpdaterBound = true;
+
+    let busy = false;
+    let updaterConfigured = false;
+    let lastStatusState = null;
+
+    function toModeValue(autoUpdate, updateChannel) {
+      if (autoUpdate === false) return "Disabled";
+      return updateChannel === "PreRelease" ? "PreRelease" : "Stable";
+    }
+
+    function updateCheckButtonState() {
+      if (cardEl) {
+        cardEl.dataset.updaterConfigured = updaterConfigured ? "true" : "false";
+      }
+      if (!updaterConfigured) {
+        modeSelect.value = "Disabled";
+        modeSelect.disabled = true;
+        checkBtn.disabled = true;
+        return;
+      }
+      modeSelect.disabled = busy;
+      checkBtn.disabled = busy || modeSelect.value === "Disabled";
+    }
+
+    function renderStatus(lang = getActiveUiLang()) {
+      if (!lastStatusState) {
+        statusEl.textContent = "";
+        statusEl.style.display = "none";
+        statusEl.style.color = "";
+        return;
+      }
+      const { key, vars, tone } = lastStatusState;
+      statusEl.textContent = extensionText(key, lang, vars || null);
+      statusEl.style.display = "inline";
+      statusEl.style.color =
+        tone === "error" ? "#dc2626" :
+        tone === "warn" ? "#d97706" :
+        tone === "ok" ? "#059669" : "";
+    }
+
+    function setStatus(key, vars, tone) {
+      lastStatusState = key ? { key, vars: vars || null, tone: tone || "muted" } : null;
+      renderStatus();
+    }
+
+    window.__kpRenderPlusUpdaterStatus = renderStatus;
+    updateCheckButtonState();
+
+    async function syncUpdaterStatus() {
+      const ipc = window.__KAP_UPDATER_IPC__;
+      if (!ipc || typeof ipc.getStatus !== "function") {
+        updaterConfigured = false;
+        setStatus("plusUpdaterNotConfigured", { current: "" }, "warn");
+        updateCheckButtonState();
+        return;
+      }
+      try {
+        const st = await ipc.getStatus();
+        updaterConfigured = Boolean(st && st.configured);
+        const nextMode = updaterConfigured ? toModeValue(st?.autoUpdate, st?.updateChannel) : "Disabled";
+        if (modeSelect.value !== nextMode) {
+          modeSelect.value = nextMode;
+        }
+        if (!updaterConfigured) {
+          setStatus("plusUpdaterNotConfigured", { current: st?.currentVersion || "" }, "warn");
+        } else if (st && st.updateAvailable && st.availableVersion) {
+          setStatus("plusUpdaterUpdateAvailable", { current: st.currentVersion || "", latest: st.availableVersion }, "ok");
+        } else if (nextMode === "Disabled") {
+          setStatus("plusUpdaterDisabled", null, "muted");
+        }
+      } catch {
+        // Keep existing UI state on transient startup race
+      } finally {
+        updateCheckButtonState();
+      }
+    }
+
+    modeSelect.addEventListener("change", async () => {
+      if (!updaterConfigured) {
+        updateCheckButtonState();
+        return;
+      }
+      const nextMode = modeSelect.value;
+      if (nextMode !== "Stable" && nextMode !== "PreRelease" && nextMode !== "Disabled") return;
+      const ipc = window.__KAP_UPDATER_IPC__;
+      if (!ipc || typeof ipc.setMode !== "function") {
+        setStatus("plusUpdaterUnavailable", null, "error");
+        return;
+      }
+      busy = true;
+      updateCheckButtonState();
+      try {
+        const st = await ipc.setMode(nextMode);
+        updaterConfigured = Boolean(st && st.configured);
+        if (!updaterConfigured) {
+          setStatus("plusUpdaterNotConfigured", { current: st?.currentVersion || "" }, "warn");
+        } else if (nextMode === "Disabled") {
+          setStatus("plusUpdaterDisabled", null, "muted");
+        } else if (lastStatusState?.key === "plusUpdaterDisabled") {
+          setStatus(null, null, "muted");
+        }
+      } catch (err) {
+        setStatus("plusUpdaterError", { error: String(err?.message || err) }, "error");
+        await syncUpdaterStatus();
+      } finally {
+        busy = false;
+        updateCheckButtonState();
+      }
+    });
+
+    checkBtn.addEventListener("click", async () => {
+      if (busy || !updaterConfigured) return;
+      const ipc = window.__KAP_UPDATER_IPC__;
+      if (!ipc || typeof ipc.checkNow !== "function") {
+        setStatus("plusUpdaterUnavailable", null, "error");
+        return;
+      }
+      busy = true;
+      updateCheckButtonState();
+      setStatus("plusUpdaterChecking", null, "muted");
+      try {
+        const res = await ipc.checkNow();
+        if (!res || typeof res !== "object") {
+          setStatus("plusUpdaterError", { error: "Invalid response" }, "error");
+        } else if (res.status === "upToDate") {
+          setStatus("plusUpdaterUpToDate", { current: res.currentVersion || "" }, "ok");
+        } else if (res.status === "updateAvailable") {
+          setStatus("plusUpdaterUpdateAvailable", { current: res.currentVersion || "", latest: res.latestVersion || "" }, "ok");
+        } else if (res.status === "notConfigured") {
+          updaterConfigured = false;
+          setStatus("plusUpdaterNotConfigured", { current: res.currentVersion || "" }, "warn");
+        } else if (res.status === "disabled") {
+          setStatus("plusUpdaterDisabled", null, "muted");
+        } else if (res.status === "alreadyChecking") {
+          setStatus("plusUpdaterAlreadyChecking", null, "muted");
+        } else {
+          setStatus("plusUpdaterError", { error: res.message || "Unknown error" }, "error");
+        }
+      } catch (err) {
+        setStatus("plusUpdaterError", { error: String(err?.message || err) }, "error");
+      } finally {
+        busy = false;
+        updateCheckButtonState();
+      }
+    });
+
+    window.addEventListener("kap:updater-pref-changed", (ev) => {
+      const detail = ev?.detail;
+      if (!detail || typeof detail !== "object") return;
+      const nextMode = updaterConfigured ? toModeValue(detail.autoUpdate, detail.updateChannel) : "Disabled";
+      if (modeSelect.value !== nextMode) {
+        modeSelect.value = nextMode;
+      }
+      if (updaterConfigured && nextMode === "Disabled") {
+        setStatus("plusUpdaterDisabled", null, "muted");
+      } else if (lastStatusState?.key === "plusUpdaterDisabled" && nextMode !== "Disabled") {
+        setStatus(null, null, "muted");
+      }
+      updateCheckButtonState();
+    });
+
+    void syncUpdaterStatus();
+    setTimeout(() => { void syncUpdaterStatus(); }, 800);
+  }
+
+  // plus/ui/sidebar.js
   function injectSettingsMenuItem() {
     if (document.getElementById("kp-settings-nav-btn")) return;
     const found = findSidebarAnchor();
@@ -5317,6 +7205,65 @@
     }
   }
 
+  function observeUI() {
+    // L-02: Single debounced MutationObserver with retained handles and pagehide cleanup
+    let timer = null;
+    let themeRafId = null;
+    let domObserver = null;
+    let themeObserver = null;
+    const onMutate = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        injectSettingsMenuItem();
+        applyBrandElements();
+      }, 250);
+    };
+    const root = document.getElementById("root");
+    if (root) {
+      domObserver = new MutationObserver(records => {
+        if (_activePlusView && records.some(r => r.removedNodes.length > 0) && !document.querySelector("[data-preference-tab]")) {
+          closePlusViews();
+        }
+        if (timer || document.getElementById("kp-settings-nav-btn")) return;
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType === 1 && (node.matches("[data-preference-tab]") || node.querySelector("[data-preference-tab]"))) {
+              onMutate();
+              return;
+            }
+          }
+        }
+      });
+      domObserver.observe(root, {childList:true, subtree:true});
+    }
+
+    // Dedicated rAF-debounced attribute observer for dark/light mode changes
+    themeObserver = new MutationObserver(() => {
+      if (themeRafId !== null) return;
+      themeRafId = requestAnimationFrame(() => {
+        themeRafId = null;
+        syncThemeToBridge(loadSettings());
+      });
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    });
+
+    window.addEventListener("pagehide", () => {
+      if (domObserver) { domObserver.disconnect(); domObserver = null; }
+      if (themeObserver) { themeObserver.disconnect(); themeObserver = null; }
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (themeRafId !== null) { cancelAnimationFrame(themeRafId); themeRafId = null; }
+    }, { once: true });
+
+    injectSettingsMenuItem();
+    applyBrandElements();
+    setTimeout(() => syncThemeToBridge(loadSettings()), 600);
+  }
+
+  // plus/ui/tutorial.js
   function openTutorial() {
     const prev = document.getElementById("kap-tutorial-modal");
     if (prev) {
@@ -5330,7 +7277,6 @@
     let highlightTimer, positionTimer, navigationTimer;
 
     const curSettings = loadSettings();
-    const supported = ["ja", "en", "ko", "zh-CN", "zh-TW"];
     let tutLang = resolveUiLang(curSettings);
     let dict = { ...(TUTORIAL_FALLBACK_LOCALES[tutLang] || TUTORIAL_FALLBACK_LOCALES.ja) };
 
@@ -5355,11 +7301,11 @@
           s = s.replaceAll(`{${k}}`, String(v));
         }
       }
-      return s;
+      return s.replaceAll("{port}", String(getBridgePort()));
     };
 
     const loadTutLocale = async (lang) => {
-      const next = supported.includes(lang) ? lang : "ja";
+      const next = EXTENSION_LANGS.includes(lang) ? lang : "ja";
       tutLang = next;
       dict = { ...(TUTORIAL_FALLBACK_LOCALES[next] || TUTORIAL_FALLBACK_LOCALES.ja) };
       try {
@@ -5529,15 +7475,12 @@
         if (f && f.contentWindow) {
           const sendNav = () => {
             try {
-              f.contentWindow.postMessage(
-                {
-                  type: "kap-tutorial-navigate",
-                  group: cfg.dash.group,
-                  tab: cfg.dash.tab,
-                  highlight: cfg.dash.highlight,
-                },
-                BRIDGE_URL
-              );
+              postMessageToBridgeIframe(f, {
+                type: "kap-tutorial-navigate",
+                group: cfg.dash.group,
+                tab: cfg.dash.tab,
+                highlight: cfg.dash.highlight,
+              });
             } catch {
               // Ignore offline iframe errors
             }
@@ -5628,125 +7571,7 @@
   }
   window.openKonoAssetsPlusTutorial = openTutorial;
 
-  async function refreshBridgeStatus(poll = false) {
-    if (poll && bridgeChecking) return;
-    const badgeBridge = document.getElementById("kp-st-bridge");
-    const badgeWatch = document.getElementById("kp-st-watch");
-    const badgeUnity = document.getElementById("kp-st-unity");
-    const badgeData = document.getElementById("kp-st-data");
-    const badgeAuto = document.getElementById("kp-st-auto");
-    const badgeAutoReg = document.getElementById("kp-st-autoreg");
-    const badgeUnp = document.getElementById("kp-st-unpurchased");
-    const tgAuto = document.getElementById("kp-tg-auto");
-    const tgAutoReg = document.getElementById("kp-tg-autoreg");
-    const tgUnp = document.getElementById("kp-tg-unpurchased");
-    const msg = document.getElementById("kp-status-msg");
-    if (!badgeBridge) return;
-
-    const request = ++bridgeRequest;
-    bridgeChecking = true;
-    const environment = document.getElementById("kp-environment");
-    try {
-      const signal = AbortSignal.timeout(4000);
-      if (poll && _bridgeOnline) {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/config?view=connection`, { signal });
-        if (!res.ok) throw new Error(String(res.status));
-        const config = await res.json();
-        if (request !== bridgeRequest) return;
-        environment.textContent = config.environment + (config.targetMatch ? "" : " · LOCKED");
-        trackBridgeTarget(config);
-        if (pendingShortcuts) refreshShortcutStatus();
-        if (modalEl?.classList?.contains("open")) refreshExtensionSetupInfo();
-        return;
-      }
-      const [hRes, cRes] = await Promise.all([
-        _bridgeFetch(`${BRIDGE_URL}/api/health`, { signal }),
-        _bridgeFetch(`${BRIDGE_URL}/api/config`, { signal }),
-      ]);
-      if (!hRes.ok || !cRes.ok) throw new Error("Bridge unavailable");
-      const h = await hRes.json();
-      if (h.ok !== true) throw new Error("Bridge unavailable");
-      const c = await cRes.json();
-      if (request !== bridgeRequest) return;
-      environment.textContent = c.environment + (c.targetMatch ? "" : " · LOCKED");
-      trackBridgeTarget(c);
-
-      badgeBridge.className = "kp-pill ok";
-      badgeBridge.textContent = `${extensionText("connected")} (v${h.version || "1.0.0"})`;
-      tgAuto.disabled = false;
-      tgAutoReg.disabled = false;
-      if (tgUnp) tgUnp.disabled = false;
-      tgAuto.checked = Boolean(c.booth_auto_mode);
-      tgAutoReg.checked = Boolean(c.booth_auto_register_purchased);
-      if (tgUnp) tgUnp.checked = Boolean(c.booth_capture_unpurchased);
-      badgeAuto.className = c.booth_auto_mode ? "kp-pill ok" : "kp-pill muted";
-      badgeAuto.textContent = extensionText(c.booth_auto_mode ? "on" : "off");
-      badgeAutoReg.className = c.booth_auto_register_purchased ? "kp-pill ok" : "kp-pill muted";
-      badgeAutoReg.textContent = extensionText(c.booth_auto_register_purchased ? "on" : "off");
-      if (badgeUnp) {
-        badgeUnp.className = c.booth_capture_unpurchased ? "kp-pill warn" : "kp-pill muted";
-        badgeUnp.textContent = extensionText(c.booth_capture_unpurchased ? "on" : "off");
-      }
-
-      const wCount = (c.watch_dirs || []).length;
-      badgeWatch.className = wCount ? "kp-pill ok" : "kp-pill warn";
-      badgeWatch.textContent = wCount ? `${extensionText("folders")}: ${wCount}` : extensionText("unset");
-
-      const uCount = (c.unity_projects || []).length;
-      badgeUnity.className = uCount ? "kp-pill ok" : "kp-pill warn";
-      badgeUnity.textContent = uCount ? `${extensionText("projects")}: ${uCount}` : extensionText("unset");
-
-      const hasData = Boolean(c.konoasset_data_dir && c.targetMatch);
-      badgeData.className = hasData ? "kp-pill ok" : "kp-pill warn";
-      badgeData.textContent = extensionText(hasData ? "configured" : "unset");
-      _bridgeStatusBaseText = hasData
-        ? `${extensionText("linked")}: ${c.konoasset_data_dir}`
-        : extensionText("setFolder");
-      if (!_bridgeOnline) {
-        const frame = document.getElementById("kp-iframe");
-        if (frame?.dataset.loaded) frame.src = frame.src;
-        setPluginBridgeControlsState(true);
-        updateDashboardOfflineGuide(true);
-        renderBridgeStatusMessage();
-        syncThemeToBridge(loadSettings());
-        for (const id of frames.keys()) unloadPlugin(id);
-        if (_activePlusView?.type === "plugins") refreshPluginsTab(false);
-        else loadEnabledPlugins().catch(() => { /* Retry when the plugin view opens. */ });
-        window.dispatchEvent(new CustomEvent("kap:bridge-online"));
-      } else {
-        renderBridgeStatusMessage();
-      }
-      refreshShortcutStatus();
-      if (modalEl?.classList?.contains("open")) refreshExtensionSetupInfo();
-    } catch {
-      if (request !== bridgeRequest) return;
-      const wasOnline = _bridgeOnline;
-      _latestExtensionSetup = null;
-      renderExtensionSetupCard(null);
-      environment.textContent = "Plus · OFFLINE";
-      setPluginBridgeControlsState(false);
-      updateDashboardOfflineGuide(false);
-      badgeBridge.className = "kp-pill warn";
-      badgeBridge.textContent = extensionText("stopped");
-      [badgeAuto, badgeAutoReg, badgeUnp, badgeWatch, badgeUnity, badgeData].filter(Boolean).forEach((b) => {
-        b.className = "kp-pill muted";
-        b.textContent = extensionText("offline");
-      });
-      tgAuto.disabled = true;
-      tgAutoReg.disabled = true;
-      if (tgUnp) tgUnp.disabled = true;
-      _bridgeStatusBaseText = "";
-      _langSyncRetryKey = "";
-      _langSyncUnsynced = false;
-      _langSyncNotified = false;
-      delete msg.dataset.kpLangUnsynced;
-      msg.textContent = extensionText("offlineHelp");
-      if (wasOnline) window.dispatchEvent(new CustomEvent("kap:bridge-offline"));
-    } finally {
-      if (request === bridgeRequest) bridgeChecking = false;
-    }
-  }
-
+  // plus/ui/extensions.js
   function renderExtensionSetupCard(info, lang = getActiveUiLang()) {
     const badge = document.getElementById("kp-st-browser-ext");
     const pathEl = document.getElementById("kp-ext-dir-path");
@@ -5838,11 +7663,7 @@
       return;
     }
     try {
-      const res = await _bridgeFetch(`${BRIDGE_URL}/api/extension/open-folder`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
+      const res = await requireBridgeIpc("openExtensionFolder").openExtensionFolder();
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok !== true) {
         throw new Error(data.error || `HTTP ${res.status}`);
@@ -5859,11 +7680,7 @@
       return;
     }
     try {
-      const res = await _bridgeFetch(`${BRIDGE_URL}/api/extension/open-guide`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lang }),
-      });
+      const res = await requireBridgeIpc("openExtensionGuide").openExtensionGuide(lang);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok !== true) {
         throw new Error(data.error || `HTTP ${res.status}`);
@@ -5871,26 +7688,6 @@
       showKpToast(extensionText("browserExtOpenedGuide", lang), "ok");
     } catch (err) {
       showKpToast(extensionText("browserExtActionFailed", lang, { error: String(err?.message || err) }), "error");
-    }
-  }
-
-  function updateThemeBadge(s) {
-    const b = document.getElementById("kp-st-theme");
-    const tg = document.getElementById("kp-tg-theme");
-    if (!b || !tg) return;
-    tg.checked = Boolean(s.themeEnabled);
-    if (s.themeEnabled && s.preset === "default" && !s.customCss && !s.bgImageUrl) {
-      b.className = "kp-pill ok";
-      b.textContent = extensionText("default");
-    } else if (s.themeEnabled && s.preset !== "original_pink") {
-      b.className = "kp-pill ok";
-      b.textContent = `${extensionText("configured")} (${presetLabel(s.preset)})`;
-    } else if (s.themeEnabled && (s.customCss || s.bgImageUrl)) {
-      b.className = "kp-pill ok";
-      b.textContent = `${extensionText("configured")} (${extensionText("customCss")})`;
-    } else {
-      b.className = "kp-pill muted";
-      b.textContent = extensionText("original_pink");
     }
   }
 
@@ -5903,8 +7700,9 @@
       iframe.style.display = "block";
       const pane = document.getElementById("kp-pane-dashboard");
       if (pane && pane.style.display !== "none" && !iframe.dataset.loaded) {
-        iframe.src = `${BRIDGE_URL}/?lang=${getActiveUiLang()}`;
-        iframe.dataset.loaded = "1";
+        if (setVerifiedBridgeIframeSrc(iframe, `/?lang=${encodeURIComponent(getActiveUiLang())}`)) {
+          iframe.dataset.loaded = "1";
+        }
       }
     } else {
       iframe.style.display = "none";
@@ -5927,8 +7725,7 @@
       updateDashboardOfflineGuide(_bridgeOnline);
       if (_bridgeOnline) {
         const f = document.getElementById("kp-iframe");
-        if (!f.dataset.loaded) {
-          f.src = `${BRIDGE_URL}/?lang=${getActiveUiLang()}`;
+        if (!f.dataset.loaded && setVerifiedBridgeIframeSrc(f, `/?lang=${encodeURIComponent(getActiveUiLang())}`)) {
           f.dataset.loaded = "1";
         }
       }
@@ -5948,20 +7745,42 @@
     refreshBridgeStatus();
   }
 
-  function mountUI() {
-    const settings = loadSettings();
-    if (new URLSearchParams(location.search).has("resetcss")) {
-      settings.customCss = "";
-      saveSettings(settings);
+  function bindNavigation() {
+    document.querySelectorAll(".kp-tab-btn").forEach((b) => {
+      b.addEventListener("click", () => switchKpTab(b.dataset.kptab));
+    });
+    ["kp-open-dash-shortcut", "kp-go-dash-1", "kp-go-dash-2", "kp-go-dash-3"].forEach((id) => {
+      document.getElementById(id).onclick = () => switchKpTab("dashboard");
+    });
+    document.getElementById("kp-ext-copy-path")?.addEventListener("click", () => handleCopyExtensionPath());
+    document.getElementById("kp-ext-open-folder")?.addEventListener("click", () => handleOpenExtensionFolder());
+    document.getElementById("kp-ext-copy-url")?.addEventListener("click", () => handleCopyExtensionsUrl());
+    document.getElementById("kp-ext-open-guide")?.addEventListener("click", () => handleOpenExtensionGuide());
+    document.getElementById("kap-open-tut-btn").onclick = openTutorial;
+    document.getElementById("kp-refresh-status").onclick = async () => {
+      const epoch = bridgeEpoch;
+      await refreshBridgeStatus();
+      const f = document.getElementById("kp-iframe");
+      if (_bridgeOnline && epoch === bridgeEpoch && f.dataset.loaded) f.src = buildVerifiedBridgeUrl(`/?lang=${encodeURIComponent(getActiveUiLang())}`);
+    };
+    document.getElementById("kp-close").onclick = closePlusViews;
+    for (const overlay of [modalEl, pluginsModal, pluginDetailModal]) {
+      overlay.addEventListener("click", (e) => {
+        if (e.target === overlay && !overlay.classList.contains("kp-embedded")) closePlusViews();
+      });
     }
-    const environment = document.createElement("small");
-    environment.id = "kp-environment";
-    environment.textContent = "Plus · ?";
-    environment.style.cssText = "position:fixed;bottom:4px;right:10px;z-index:2147483101;pointer-events:none;font:11px system-ui;color:var(--muted-foreground,#71717a);opacity:0.45;";
-    document.body.append(environment);
-    applyTheme(settings);
-    probeCustomIcon();
+    document.addEventListener("click", (e) => {
+      if (!_activePlusView) return;
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest("[data-preference-tab]") || target.closest('[data-sidebar="header"] button')) {
+        closePlusViews();
+      }
+    }, true);
+  }
 
+  // plus/ui/styles.js
+  function installStyles() {
     const uiStyle = ensureStyleEl("kp-ui-base-style");
     uiStyle.textContent = `
       .kp-overlay {
@@ -6421,7 +8240,10 @@
         box-shadow: 0 1px 2px rgba(0,0,0,0.04);
       }
     `;
+  }
 
+  // plus/ui/settings-modal.js
+  function createSettingsModal() {
     modalEl = document.createElement("div");
     modalEl.className = "kp-overlay";
     modalEl.id = "kp-extensions-modal";
@@ -6459,7 +8281,7 @@
               <div id="kp-bridge-port-box" style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--border,rgba(128,128,128,0.2));">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <label for="kp-bridge-port-input" class="kp-setting-desc" style="margin:0;font-weight:600;"><span data-kp-label="bridgePortLabel"></span></label>
-                  <input id="kp-bridge-port-input" type="number" min="1024" max="65535" step="1" style="width:96px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 85%));background:var(--background,#fff);color:inherit;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;" />
+                  <input id="kp-bridge-port-input" type="number" step="1" style="width:96px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,hsl(240 5.9% 85%));background:var(--background,#fff);color:inherit;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;" />
                   <button type="button" class="kp-btn sm primary" id="kp-bridge-port-apply"><span data-kp-label="bridgePortApply"></span></button>
                   <button type="button" class="kp-btn sm" id="kp-bridge-port-reset"><span data-kp-label="bridgePortReset"></span></button>
                 </div>
@@ -6640,6 +8462,13 @@
                     <input type="checkbox" id="kp-ext-io-chk-ui" checked />
                     <span id="kp-ext-io-lbl-ui"></span>
                   </label>
+                  <label id="kp-ext-io-row-css" style="display:none;align-items:flex-start;gap:6px;cursor:pointer;">
+                    <input type="checkbox" id="kp-ext-io-chk-css" style="margin-top:2px;" />
+                    <span>
+                      <span id="kp-ext-io-lbl-css"></span>
+                      <span id="kp-ext-io-warn-css" style="display:block;font-size:11px;color:#d97706;margin-top:2px;"></span>
+                    </span>
+                  </label>
                   <label id="kp-ext-io-row-bridge" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
                     <input type="checkbox" id="kp-ext-io-chk-bridge" checked />
                     <span id="kp-ext-io-lbl-bridge"></span>
@@ -6683,7 +8512,8 @@
           </div>
           <div style="margin-bottom:18px;">
             <label class="kp-label"><span data-kp-label="background"></span></label>
-            <input id="kp-bg-url" class="kp-input" placeholder="https://example.com/wallpaper.jpg" />
+            <input id="kp-bg-url" class="kp-input" placeholder="data:image/png;base64,..." />
+            <div id="kp-bg-url-error" role="alert" style="display:none;margin-top:6px;font-size:12px;color:#dc2626;"></div>
           </div>
           <div style="display:flex;gap:16px;margin-bottom:18px;">
             <div style="flex:1;">
@@ -6734,7 +8564,10 @@
     const initialBridgePort = getBridgePort();
     modalEl.querySelector("#kp-status-msg").textContent = extensionText("checking");
     modalEl.querySelector("#kp-st-bridge").textContent = extensionText("pending");
-    modalEl.querySelector("#kp-bridge-port-input").value = String(initialBridgePort);
+    const portInput = modalEl.querySelector("#kp-bridge-port-input");
+    portInput.min = String(MIN_BRIDGE_PORT);
+    portInput.max = String(MAX_BRIDGE_PORT);
+    portInput.value = String(initialBridgePort);
     const extHintEl = modalEl.querySelector("#kp-bridge-port-ext-hint");
     extHintEl.style.display = initialBridgePort !== DEFAULT_BRIDGE_PORT ? "block" : "none";
     extHintEl.textContent = extensionText("bridgePortExtSyncHint", { port: initialBridgePort });
@@ -6748,7 +8581,10 @@
       opt.textContent = presetLabel(k);
       presetSelectEl.appendChild(opt);
     }
+  }
 
+  // plus/ui/plugins-modal.js
+  function createPluginModals() {
     pluginsModal = document.createElement("div");
     pluginsModal.className = "kp-overlay";
     pluginsModal.id = "kp-plugins-modal";
@@ -6863,11 +8699,10 @@
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <strong style="font-size:12.5px;" data-kp-plugin-i18n="mcp.r18AccessTitle"></strong>
-                        <span id="kp-mcp-r18-badge" class="kp-pill ok"></span>
+                        <span id="kp-mcp-r18-badge" class="kp-pill ok" data-kp-plugin-i18n="mcp.r18BadgeSafe"></span>
                       </div>
-                      <label class="kp-switch"><input type="checkbox" id="kp-mcp-r18-toggle" /><span class="kp-slider"></span></label>
                     </div>
-                    <div id="kp-mcp-r18-hint" class="kp-setting-desc" style="margin:0;font-size:11.5px;line-height:1.5;"></div>
+                    <div id="kp-mcp-r18-hint" data-kp-plugin-i18n="mcp.r18LockedSafeMode" class="kp-setting-desc" style="margin:0;font-size:11.5px;line-height:1.5;"></div>
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px dashed var(--border,hsl(240 5.9% 90%));">
                       <div>
                         <div style="font-size:12px;font-weight:600;" data-kp-plugin-i18n="mcp.allowWriteTitle"></div>
@@ -6992,1789 +8827,42 @@
     pluginFramesLayer = document.getElementById("kp-plugin-frames-layer");
     document.getElementById("kp-plugin-detail-back").onclick = openPluginsView;
     document.getElementById("kp-plugin-detail-close").onclick = closePlusViews;
+  }
 
-    const elPreset = document.getElementById("kp-preset");
-    const elBgUrl = document.getElementById("kp-bg-url");
-    const elBgOp = document.getElementById("kp-bg-op");
-    const elBgBlur = document.getElementById("kp-bg-blur");
-    const elOpVal = document.getElementById("kp-op-val");
-    const elBlurVal = document.getElementById("kp-blur-val");
-    const elCss = document.getElementById("kp-custom-css");
-    const tgTheme = document.getElementById("kp-tg-theme");
-
-    function syncInputs(s) {
-      elPreset.value = s.preset || "default";
-      elBgUrl.value = s.bgImageUrl || "";
-      elBgOp.value = String(s.bgOpacity ?? 0.25);
-      elBgBlur.value = String(s.bgBlur ?? 6);
-      elOpVal.textContent = elBgOp.value;
-      elBlurVal.textContent = elBgBlur.value;
-      elCss.value = s.customCss || "";
-      updateThemeBadge(s);
+  // plus/startup.js
+  function mountUI() {
+    const settings = loadSettings();
+    if (new URLSearchParams(location.search).has("resetcss")) {
+      settings.customCss = "";
+      saveSettings(settings);
     }
+    const environment = document.createElement("small");
+    environment.id = "kp-environment";
+    environment.textContent = "Plus · ?";
+    environment.style.cssText = "position:fixed;bottom:4px;right:10px;z-index:2147483101;pointer-events:none;font:11px system-ui;color:var(--muted-foreground,#71717a);opacity:0.45;";
+    document.body.append(environment);
+    applyTheme(settings);
+    probeCustomIcon();
+    installStyles();
+    createSettingsModal();
+    createPluginModals();
 
-    function readInputs(forceEnable) {
-      let preset = elPreset.value;
-      const bgImageUrl = elBgUrl.value.trim();
-      const customCss = elCss.value;
-      if (forceEnable === true && preset === "original_pink" && !bgImageUrl && !customCss.trim()) {
-        preset = "default";
-        elPreset.value = "default";
-      }
-      const accentMode = preset === "default" ? "skyblue" : "pink";
-      const enabled =
-        forceEnable !== undefined
-          ? forceEnable
-          : preset !== "original_pink" || Boolean(bgImageUrl) || Boolean(customCss.trim());
-      return Object.assign(loadSettings(), {
-        themeEnabled: enabled,
-        preset,
-        accentMode,
-        bgImageUrl,
-        bgOpacity: Number(elBgOp.value),
-        bgBlur: Number(elBgBlur.value),
-        customCss,
-      });
-    }
+    const syncInputs = bindThemeControls(settings);
+    bindDashboardEvents(settings);
+    bindMcpControls();
+    bindMigration();
+    bindPluginInstall();
+    bindBridgePortControls();
+    bindNavigation();
+    bindShortcuts();
+    initExtSettingsIo(syncInputs, saveShortcutCfg);
+    bindUpdater();
+    bindWindowEvents();
 
-    syncInputs(settings);
-
-    const liveUpdate = (forceEnable) => {
-      const s = readInputs(forceEnable);
-      elOpVal.textContent = String(s.bgOpacity);
-      elBlurVal.textContent = String(s.bgBlur);
-      if (!saveSettings(s)) return false;
-      applyTheme(s);
-      updateThemeBadge(s);
-      return true;
-    };
-
-    document.getElementById("kp-css-reset").onclick = () => { elCss.value = ""; liveUpdate(); };
-    [elPreset, elBgUrl, elBgOp, elBgBlur, elCss].forEach((el) => el.addEventListener("input", () => liveUpdate()));
-    elPreset.addEventListener("change", () => liveUpdate());
-    tgTheme.addEventListener("change", () => liveUpdate(tgTheme.checked));
-
-    for (const [id, key] of [
-      ["kp-tg-auto", "booth_auto_mode"],
-      ["kp-tg-autoreg", "booth_auto_register_purchased"],
-      ["kp-tg-unpurchased", "booth_capture_unpurchased"],
-    ]) {
-      const input = document.getElementById(id);
-      input?.addEventListener("change", async () => {
-        const next = input.checked;
-        input.disabled = true;
-        try {
-          const res = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ [key]: next }),
-          });
-          if (!res.ok) throw new Error(String(res.status));
-        } catch (err) {
-          input.checked = !next;
-          showKpToast(String(err), "error");
-        } finally {
-          input.disabled = false;
-          await refreshBridgeStatus();
-        }
-      });
-    }
-
-    const elLang = document.getElementById("kp-ui-lang");
-    applyExtensionLanguage(settings);
-    publishLanguages(settings);
-    loadAppLanguages();
-    document.getElementById("kp-iframe").addEventListener("load", () => {
-      syncThemeToBridge(loadSettings());
-    });
-    window.addEventListener("focus", async () => {
-      await configWrite;
-      if (!_lastSyncedLang) return syncThemeToBridge(loadSettings());
-      const pending = configWrite;
-      try {
-        const response = await _bridgeFetch(`${BRIDGE_URL}/api/config`);
-        if (!response.ok) return;
-        const { ui_lang, ui_lang_auto } = await response.json();
-        if (!ui_lang_auto && pending === configWrite && EXTENSION_LANGS.includes(ui_lang) && ui_lang !== getActiveUiLang()) {
-          changeLanguage(ui_lang);
-        }
-      } catch { /* Offline: keep the local choice. */ }
-    });
-    window.addEventListener("message", (event) => {
-      if (event.origin !== BRIDGE_URL || event.source !== document.getElementById("kp-iframe").contentWindow) return;
-      if (event.data?.type === "kap-dashboard-language" && EXTENSION_LANGS.includes(event.data.lang)) {
-        changeLanguage(event.data.lang);
-      }
-    });
-    elLang.addEventListener("change", () => changeLanguage(elLang.value));
-    document.getElementById("kp-dash-retry")?.addEventListener("click", () => refreshBridgeStatus());
-    document.getElementById("kp-dash-open-tutorial")?.addEventListener("click", () => {
-      openTutorial();
-    });
-    document.getElementById("kp-mcp-enabled")?.addEventListener("change", async (e) => {
-      const next = e.target.checked;
-      e.target.disabled = true;
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/config`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: next }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(kpPluginT(next ? "mcp.enabledToast" : "mcp.disabledToast"), next ? "ok" : "info");
-      } catch (err) {
-        e.target.checked = !next;
-        showKpToast(String(err), "error");
-      } finally {
-        e.target.disabled = false;
-        await refreshMcpAndPolicyPanel();
-      }
-    });
-    const REDACTED_TOKEN_PLACEHOLDER = "<REVEAL_OR_ROTATE_TOKEN>";
-    async function revealMcpToken(kind) {
-      const path = kind === "local_full" ? "/api/mcp/local-token/reveal" : "/api/mcp/token/reveal";
-      const res = await _bridgeFetch(`${BRIDGE_URL}${path}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const d = await res.json();
-      if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-      const tok = kind === "local_full" ? String(d.localFullToken || "") : String(d.token || "");
-      if (!tok) throw new Error("Token is not available");
-      return tok;
-    }
-    function materializeSnippetText(raw, token) {
-      return String(raw).split(REDACTED_TOKEN_PLACEHOLDER).join(token);
-    }
-    document.getElementById("kp-mcp-copy-http")?.addEventListener("click", async () => {
-      const snip = _latestMcpStatus?.clientSnippets?.streamableHttp;
-      if (!snip) return;
-      try {
-        const tok = await revealMcpToken("read_only");
-        copyTextWithToast(materializeSnippetText(JSON.stringify(snip, null, 2), tok), kpPluginT("mcp.copiedHttpToast"));
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-copy-stdio")?.addEventListener("click", async () => {
-      const snip = _latestMcpStatus?.clientSnippets?.stdioBridge;
-      if (!snip) return;
-      try {
-        const tok = await revealMcpToken("read_only");
-        copyTextWithToast(materializeSnippetText(JSON.stringify(snip, null, 2), tok), kpPluginT("mcp.copiedStdioToast"));
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-copy-rest")?.addEventListener("click", async () => {
-      const curl = _latestMcpStatus?.clientSnippets?.restCurl;
-      if (!curl) return;
-      try {
-        const tok = await revealMcpToken("read_only");
-        copyTextWithToast(materializeSnippetText(curl, tok), kpPluginT("mcp.copiedRestToast"));
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-copy-token")?.addEventListener("click", async () => {
-      try {
-        const tok = await revealMcpToken("read_only");
-        copyTextWithToast(tok, kpPluginT("mcp.copiedTokenToast"));
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-copy-openapi")?.addEventListener("click", () => {
-      const spec = _latestMcpStatus?.clientSnippets?.openapiSpec;
-      if (!spec) return;
-      copyTextWithToast(JSON.stringify(spec, null, 2), kpPluginT("mcp.copiedOpenApiToast"));
-    });
-    document.getElementById("kp-mcp-copy-ai-prompt")?.addEventListener("click", () => {
-      const prompt = _latestMcpStatus?.clientSnippets?.aiPrompt;
-      if (!prompt) return;
-      copyTextWithToast(prompt, kpPluginT("mcp.copiedAiPromptToast"));
-    });
-    document.getElementById("kp-rest-api-enabled")?.addEventListener("change", async (e) => {
-      const next = e.target.checked;
-      e.target.disabled = true;
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/config`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ restApiEnabled: next }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(kpPluginT(next ? "mcp.restEnabledToast" : "mcp.restDisabledToast"), next ? "ok" : "info");
-      } catch (err) {
-        e.target.checked = !next;
-        showKpToast(String(err), "error");
-      } finally {
-        e.target.disabled = false;
-        await refreshMcpAndPolicyPanel();
-      }
-    });
-    document.getElementById("kp-mcp-r18-import-toggle")?.addEventListener("change", async (e) => {
-      const next = e.target.checked;
-      e.target.disabled = true;
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/config`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ r18ImportEnabled: next }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(kpPluginT(next ? "mcp.r18ImportOnToast" : "mcp.r18ImportOffToast"), "info");
-      } catch (err) {
-        e.target.checked = !next;
-        showKpToast(String(err), "error");
-      } finally {
-        e.target.disabled = false;
-        await refreshMcpAndPolicyPanel();
-      }
-    });
-    document.getElementById("kp-mcp-test-api")?.addEventListener("click", async () => {
-      const box = document.getElementById("kp-mcp-test-result");
-      const base = _latestMcpStatus?.restApiBase || `${BRIDGE_URL}/api/v1`;
-      if (!box) return;
-      box.style.display = "block";
-      box.textContent = kpPluginT("mcp.testRunning");
-      try {
-        const tok = await revealMcpToken("read_only");
-        const res = await fetch(`${base}/status`, {
-          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-          cache: "no-store",
-        });
-        const d = await res.json();
-        if (!res.ok) {
-          box.textContent = kpPluginT("mcp.testHttpError", {
-            status: res.status,
-            error: d.error || kpPluginT("mcp.testConnectFailed"),
-          });
-        } else {
-          box.textContent = kpPluginT("mcp.testOk", {
-            version: d.version,
-            scope: d.tokenScope,
-            r18: d.allowSensitive ? kpPluginT("mcp.testAllowed") : kpPluginT("mcp.testBlocked"),
-            write: d.allowWrite ? kpPluginT("mcp.testAllowed") : kpPluginT("mcp.testReadOnly"),
-          });
-        }
-      } catch (err) {
-        box.textContent = kpPluginT("mcp.testNetError", { error: String(err) });
-      } finally {
-        await refreshMcpAndPolicyPanel();
-      }
-    });
-    document.getElementById("kp-mcp-origins-save")?.addEventListener("click", async () => {
-      const ta = document.getElementById("kp-mcp-origins-input");
-      if (!ta) return;
-      const origins = ta.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/config`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ allowedOrigins: origins }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(kpPluginT("mcp.originsSavedToast", { count: (d.allowedOrigins || []).length }), "ok");
-        await refreshMcpAndPolicyPanel();
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-keywords-save")?.addEventListener("click", async () => {
-      const inp = document.getElementById("kp-mcp-keywords-input");
-      if (!inp) return;
-      const kws = inp.value.split(/[,、\n]/).map((s) => s.trim()).filter(Boolean);
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/config`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sensitiveKeywords: kws }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(kpPluginT("mcp.keywordsSavedToast", { count: (d.sensitiveKeywords || []).length }), "ok");
-        await refreshMcpAndPolicyPanel();
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-audit-refresh")?.addEventListener("click", () => {
-      refreshMcpAndPolicyPanel();
-    });
-    document.getElementById("kp-mcp-audit-clear")?.addEventListener("click", async () => {
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/audit/clear`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: "{}",
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(kpPluginT("mcp.auditClearedToast"), "info");
-        await refreshMcpAndPolicyPanel();
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-kill-switch")?.addEventListener("click", async () => {
-      if (!confirm(kpPluginT("mcp.killSwitchConfirm"))) return;
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/kill-switch`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ rotateTokens: true }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(kpPluginT("mcp.killSwitchDoneToast"), "info");
-        await refreshMcpAndPolicyPanel();
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-copy-local-token")?.addEventListener("click", async () => {
-      try {
-        const lt = await revealMcpToken("local_full");
-        copyTextWithToast(lt, kpPluginT("mcp.copiedLocalTokenToast"));
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-copy-local-rest")?.addEventListener("click", async () => {
-      const curl = _latestMcpStatus?.clientSnippets?.localFullRestCurl;
-      if (!curl) return;
-      try {
-        const lt = await revealMcpToken("local_full");
-        copyTextWithToast(materializeSnippetText(curl, lt), kpPluginT("mcp.copiedLocalRestToast"));
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-
-    // お引っ越し丸ごとバックアップ（設定・ボックス・コーデ・プラグイン設定）
-    document.getElementById("kp-migration-export-btn")?.addEventListener("click", async () => {
-      try {
-        const cprefs = loadSettings();
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/migration/export`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ clientPrefs: cprefs }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok || !d.bundle) throw new Error(d.error || `HTTP ${res.status}`);
-        const blob = new Blob([JSON.stringify(d.bundle, null, 2)], { type: "application/json;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        const stamp = new Date().toISOString().slice(0, 10);
-        a.href = url;
-        a.download = `KonoAssetPlus_migration_${stamp}.json`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        const c = d.preview?.counts || {};
-        showKpToast(`丸ごとバックアップを書き出しました（ボックス:${c.boxes || 0} / コーデ:${c.outfits || 0} / プラグイン:${c.plugins || 0}）`, "ok");
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-migration-file-input")?.addEventListener("change", async (e) => {
-      const file = e.target.files?.[0];
-      e.target.value = "";
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const parsed = JSON.parse(text);
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/migration/preview`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ bundle: parsed }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        _pendingMigrationBundle = parsed;
-        _pendingMigrationPreview = d;
-        const box = document.getElementById("kp-migration-preview-box");
-        renderMigrationPreview();
-        if (box) box.style.display = "flex";
-      } catch (err) {
-        _pendingMigrationBundle = null;
-        _pendingMigrationPreview = null;
-        showKpToast(`バックアップ読込エラー: ${String(err)}`, "error");
-      }
-    });
-    document.getElementById("kp-migration-cancel-btn")?.addEventListener("click", () => {
-      _pendingMigrationBundle = null;
-      _pendingMigrationPreview = null;
-      const box = document.getElementById("kp-migration-preview-box");
-      if (box) box.style.display = "none";
-    });
-    async function runMigrationImport(mode) {
-      if (!_pendingMigrationBundle) return;
-      if (
-        mode === "replace" &&
-        !confirm("上書き復元を実行しますか？\n現在のボックス・コーデ・プラグインKV設定がバックアップ内容で置き換わります（実行前に自動で安全バックアップを作成します）。")
-      ) {
-        return;
-      }
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/migration/import`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ bundle: _pendingMigrationBundle, mode }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        if (d.clientPrefs && typeof d.clientPrefs === "object" && Object.keys(d.clientPrefs).length > 0) {
-          const mergedPrefs = { ...loadSettings(), ...d.clientPrefs };
-          if (saveSettings(mergedPrefs)) applyTheme(mergedPrefs);
-        }
-        _pendingMigrationBundle = null;
-        _pendingMigrationPreview = null;
-        const box = document.getElementById("kp-migration-preview-box");
-        if (box) box.style.display = "none";
-        const r = d.restored || {};
-        showKpToast(
-          `復元完了（${mode === "merge" ? "マージ" : "上書き"}）: ボックス${r.boxes || 0}件 / 紐付け${r.assetBoxLinks || 0}件 / コーデ${r.outfits || 0}件`,
-          "ok"
-        );
-        await refreshBridgeStatus();
-      } catch (err) {
-        showKpToast(`復元エラー: ${String(err)}`, "error");
-      }
-    }
-    document.getElementById("kp-migration-import-merge-btn")?.addEventListener("click", () => runMigrationImport("merge"));
-    document.getElementById("kp-migration-import-replace-btn")?.addEventListener("click", () => runMigrationImport("replace"));
-    document.getElementById("kp-mcp-allow-write")?.addEventListener("change", async (e) => {
-      const next = e.target.checked;
-      e.target.disabled = true;
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/config`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ allowWrite: next }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(
-          kpPluginT(next ? "mcp.allowWriteOnToast" : "mcp.allowWriteOffToast"),
-          next ? "ok" : "info"
-        );
-      } catch (err) {
-        e.target.checked = !next;
-        showKpToast(String(err), "error");
-      } finally {
-        e.target.disabled = false;
-        await refreshMcpAndPolicyPanel();
-      }
-    });
-    function openMcpR18WarningModal(onChosen) {
-      document.getElementById("kp-mcp-r18-modal")?.remove();
-      const dlg = document.createElement("div");
-      dlg.id = "kp-mcp-r18-modal";
-      dlg.style.cssText =
-        "position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,0.58);display:flex;align-items:center;justify-content:center;padding:20px;";
-      const card = document.createElement("div");
-      card.className = "kp-card";
-      card.style.cssText =
-        "max-width:520px;width:100%;padding:20px;background:var(--background,#fff);color:var(--foreground,#111);border:1px solid var(--border,#ddd);border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,0.3);display:flex;flex-direction:column;gap:12px;";
-      const titleDiv = document.createElement("div");
-      titleDiv.className = "kp-page-title";
-      titleDiv.style.fontSize = "16px";
-      titleDiv.textContent = kpPluginT("mcp.r18ModalTitle");
-      const warnBox = document.createElement("div");
-      warnBox.style.cssText = "padding:10px 12px;border-radius:8px;border:1px solid rgba(225,29,72,0.45);background:rgba(225,29,72,0.08);font-size:12.5px;line-height:1.55;display:flex;flex-direction:column;gap:4px;";
-      for (const k of ["mcp.r18ModalWarn1", "mcp.r18ModalWarn2", "mcp.r18ModalWarn3"]) {
-        const p = document.createElement("div");
-        p.textContent = kpPluginT(k);
-        warnBox.appendChild(p);
-      }
-      const persistLabel = document.createElement("label");
-      persistLabel.style.cssText = "display:flex;align-items:flex-start;gap:8px;font-size:12px;cursor:pointer;padding:8px 10px;border-radius:8px;border:1px solid var(--border,#ddd);";
-      const persistChk = document.createElement("input");
-      persistChk.type = "checkbox";
-      persistChk.id = "kp-r18-persist-check";
-      persistChk.style.marginTop = "2px";
-      const persistText = document.createElement("span");
-      persistText.textContent = kpPluginT("mcp.r18ModalPersistLabel");
-      persistLabel.append(persistChk, persistText);
-      const btnRow = document.createElement("div");
-      btnRow.style.cssText = "display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;";
-      const cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "kp-btn sm secondary";
-      cancelBtn.id = "kp-r18-cancel";
-      cancelBtn.textContent = kpPluginT("mcp.r18ModalCancel");
-      const confirmBtn = document.createElement("button");
-      confirmBtn.type = "button";
-      confirmBtn.className = "kp-btn sm primary";
-      confirmBtn.id = "kp-r18-confirm";
-      confirmBtn.textContent = kpPluginT("mcp.r18ModalConfirm");
-      btnRow.append(cancelBtn, confirmBtn);
-      card.append(titleDiv, warnBox, persistLabel, btnRow);
-      dlg.appendChild(card);
-      document.body.appendChild(dlg);
-      cancelBtn.onclick = () => {
-        dlg.remove();
-        onChosen(null);
-      };
-      confirmBtn.onclick = () => {
-        const persist = Boolean(persistChk.checked);
-        dlg.remove();
-        onChosen(persist ? "persistent" : "session");
-      };
-    }
-    document.getElementById("kp-mcp-r18-toggle")?.addEventListener("change", async (e) => {
-      const wantOn = e.target.checked;
-      if (!wantOn) {
-        e.target.disabled = true;
-        try {
-          const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/r18`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ mode: "off" }),
-          });
-          const d = await res.json();
-          if (!res.ok || !d.ok) {
-            const msg = d.errorCode === "mcp_r18_locked_safe_mode" ? kpPluginT("mcp.r18LockedSafeMode") : (d.error || `HTTP ${res.status}`);
-            throw new Error(msg);
-          }
-          showKpToast(kpPluginT("mcp.r18OffToast"), "ok");
-        } catch (err) {
-          e.target.checked = true;
-          showKpToast(String(err), "error");
-        } finally {
-          e.target.disabled = false;
-          await refreshMcpAndPolicyPanel();
-        }
-        return;
-      }
-      e.target.checked = false;
-      openMcpR18WarningModal(async (chosenMode) => {
-        if (!chosenMode) return;
-        e.target.disabled = true;
-        try {
-          const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/r18`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ mode: chosenMode, acknowledgedWarning: true }),
-          });
-          const d = await res.json();
-          if (!res.ok || !d.ok) {
-            const msg = d.errorCode === "mcp_r18_locked_safe_mode" ? kpPluginT("mcp.r18LockedSafeMode") : (d.error || `HTTP ${res.status}`);
-            throw new Error(msg);
-          }
-          showKpToast(
-            kpPluginT(chosenMode === "persistent" ? "mcp.r18PersistentToast" : "mcp.r18SessionToast"),
-            "info"
-          );
-        } catch (err) {
-          showKpToast(String(err), "error");
-        } finally {
-          e.target.disabled = false;
-          await refreshMcpAndPolicyPanel();
-        }
-      });
-    });
-    document.getElementById("kp-mcp-local-token-toggle")?.addEventListener("change", async (e) => {
-      const next = e.target.checked;
-      e.target.disabled = true;
-      try {
-        let approvalToken = null;
-        if (next) {
-          const bridgeIpc = window.__KAP_BRIDGE_IPC__;
-          if (!bridgeIpc || typeof bridgeIpc.approveLocalFullToken !== "function") {
-            throw new Error("local_full token activation requires Tauri native confirmation.");
-          }
-          approvalToken = await bridgeIpc.approveLocalFullToken();
-          if (!approvalToken) {
-            e.target.checked = false;
-            return;
-          }
-        }
-        const payload = next
-          ? { enabled: true, acknowledgedWarning: true, approvalToken }
-          : { enabled: false, acknowledgedWarning: false };
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/local-token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(
-          kpPluginT(next ? "mcp.localTokenOnToast" : "mcp.localTokenOffToast"),
-          next ? "ok" : "info"
-        );
-      } catch (err) {
-        e.target.checked = !next;
-        showKpToast(String(err), "error");
-      } finally {
-        e.target.disabled = false;
-        await refreshMcpAndPolicyPanel();
-      }
-    });
-    document.getElementById("kp-mcp-copy-local-http")?.addEventListener("click", async () => {
-      const snip = _latestMcpStatus?.clientSnippets?.localFullHttp;
-      if (!snip) return;
-      try {
-        const lt = await revealMcpToken("local_full");
-        copyTextWithToast(materializeSnippetText(JSON.stringify(snip, null, 2), lt), kpPluginT("mcp.copiedLocalHttpToast"));
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-rotate-local-token")?.addEventListener("click", async () => {
-      if (!confirm(kpPluginT("mcp.localTokenRotateConfirm"))) return;
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/local-token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ rotate: true, acknowledgedWarning: true }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(kpPluginT("mcp.localTokenRotatedToast"), "ok");
-        await refreshMcpAndPolicyPanel();
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-mcp-rotate-token")?.addEventListener("click", async () => {
-      if (!confirm(kpPluginT("mcp.rotateTokenConfirm"))) return;
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/mcp/token/rotate`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: "{}",
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(kpPluginT("mcp.rotatedTokenToast"), "ok");
-        await refreshMcpAndPolicyPanel();
-      } catch (err) {
-        showKpToast(String(err), "error");
-      }
-    });
-    document.getElementById("kp-native-policy-toggle")?.addEventListener("change", async (e) => {
-      const next = e.target.checked;
-      if (next && !confirm(kpPluginT("plugin.nativePolicyConfirm"))) {
-        e.target.checked = false;
-        return;
-      }
-      e.target.disabled = true;
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/native-policy`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ allowNativePlugins: next }),
-        });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        showKpToast(
-          next ? "ネイティブプラグイン実行枠を有効にしました" : "ネイティブプラグイン実行枠を無効化し、全プロセスを停止しました",
-          next ? "ok" : "info"
-        );
-      } catch (err) {
-        e.target.checked = !next;
-        showKpToast(String(err), "error");
-      } finally {
-        e.target.disabled = false;
-        await refreshPluginsTab(false);
-      }
-    });
-    document.getElementById("kp-plugins-rescan")?.addEventListener("click", () => refreshPluginsTab(true));
-    document.getElementById("kp-plugins-open-folder")?.addEventListener("click", async () => {
-      try {
-        const res = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/open-folder`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-        const d = await res.json();
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-      } catch (err) {
-        showKpToast(kpPluginT("plugin.openFolderFailed", { error: err instanceof Error ? err.message : String(err) }), "error");
-      }
-    });
-    const arrayBufferToBase64 = (buf) => {
-      const bytes = new Uint8Array(buf);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-      }
-      return btoa(bin);
-    };
-    const zipInput = document.getElementById("kp-plugins-zip-input");
-    const folderInput = document.getElementById("kp-plugins-folder-input");
-    document.getElementById("kp-plugins-install-zip")?.addEventListener("click", () => zipInput?.click());
-    document.getElementById("kp-plugins-install-folder")?.addEventListener("click", () => folderInput?.click());
-    const DEVELOPER_PLUGIN_GUIDE = [
-      "# KonoAsset+Plus プラグイン開発者向けガイド（手書き開発 / AI生成 両対応）",
-      "- 基本構成: manifest.json, renderer.js, style.css（通常 Sandbox は静的ファイルのみ・外部CDN禁止）",
-      "- manifest.json 必須項目: id（^[a-z0-9][a-z0-9_-]{1,48}$）, name, version",
-      "- 配布時の推奨項目: author（作者名）, homepage（GitHub または BOOTH の https:// リンク）",
-      "  ※ author や GitHub/BOOTH リンクが無くても動作しますが、UI上で「信頼性低め」として注意表示されます",
-      "- 許可拡張子 (Sandbox): .js, .css, .png, .jpg, .jpeg, .webp, .svg, .json",
-      "- 公開API (renderer.js へ引数 api で注入): api.toast(msg, tone), api.i18n.getLang(), api.i18n.onLangChange(cb), api.storage.get/set, api.ui.registerSettingsPanel({id, title, render}), api.assets.list(), api.dispose(callback)",
-      "- セキュリティ: DOM は textContent を使用し XSS を防ぐこと（innerHTML に未信頼データを入れない）",
-      "- 補足（AIへ作成を依頼する場合）: 作りたい機能 → （ここに要望を記載）",
-    ].join("\n");
-    document.getElementById("kp-plugins-copy-ai-guide")?.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(DEVELOPER_PLUGIN_GUIDE);
-        showKpToast(kpPluginT("plugin.copyAiGuideDone"), "ok");
-      } catch {
-        showKpToast(kpPluginT("plugin.copyAiGuideFailed"), "error");
-      }
-    });
-    zipInput?.addEventListener("change", async (e) => {
-      const file = e.target.files?.[0];
-      e.target.value = "";
-      if (!file) return;
-      try {
-        const zipBase64 = arrayBufferToBase64(await file.arrayBuffer());
-        const send = (overwrite) => _bridgeFetch(`${BRIDGE_URL}/api/plugins/install/zip`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ zipBase64, overwrite }),
-        });
-        let res = await send(false);
-        let d = await res.json();
-        if (res.status === 409 && d.conflict) {
-          if (!confirm(kpPluginT("plugin.overwriteConfirm", { name: file.name }))) return;
-          res = await send(true);
-          d = await res.json();
-        }
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        const isLowTrust = d.provenance?.level === "low_trust";
-        showKpToast(
-          kpPluginT(isLowTrust ? "plugin.installDoneLowTrust" : "plugin.installDone", { name: d.name || d.id }),
-          isLowTrust ? "warn" : "ok"
-        );
-        await refreshPluginsTab(false);
-      } catch (err) {
-        showKpToast(kpPluginT("plugin.installFailed", { error: err instanceof Error ? err.message : String(err) }), "error");
-      }
-    });
-    folderInput?.addEventListener("change", async (e) => {
-      const rawFiles = Array.from(e.target.files || []);
-      e.target.value = "";
-      if (!rawFiles.length) return;
-      try {
-        const files = await Promise.all(
-          rawFiles.map(async (f) => ({
-            path: f.webkitRelativePath || f.name,
-            contentBase64: arrayBufferToBase64(await f.arrayBuffer()),
-          }))
-        );
-        const send = (overwrite) => _bridgeFetch(`${BRIDGE_URL}/api/plugins/install/files`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ files, overwrite }),
-        });
-        let res = await send(false);
-        let d = await res.json();
-        if (res.status === 409 && d.conflict) {
-          const rootName = (rawFiles[0].webkitRelativePath || rawFiles[0].name).split("/")[0];
-          if (!confirm(kpPluginT("plugin.overwriteConfirm", { name: rootName }))) return;
-          res = await send(true);
-          d = await res.json();
-        }
-        if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
-        const isLowTrust = d.provenance?.level === "low_trust";
-        showKpToast(
-          kpPluginT(isLowTrust ? "plugin.installDoneLowTrust" : "plugin.installDone", { name: d.name || d.id }),
-          isLowTrust ? "warn" : "ok"
-        );
-        await refreshPluginsTab(false);
-      } catch (err) {
-        showKpToast(kpPluginT("plugin.installFailed", { error: err instanceof Error ? err.message : String(err) }), "error");
-      }
-    });
-
-    document.querySelectorAll(".kp-tab-btn").forEach((b) => {
-      b.addEventListener("click", () => switchKpTab(b.dataset.kptab));
-    });
-    ["kp-open-dash-shortcut", "kp-go-dash-1", "kp-go-dash-2", "kp-go-dash-3"].forEach((id) => {
-      document.getElementById(id).onclick = () => switchKpTab("dashboard");
-    });
-    (() => {
-      const portInput = document.getElementById("kp-bridge-port-input");
-      const applyBtn = document.getElementById("kp-bridge-port-apply");
-      const resetBtn = document.getElementById("kp-bridge-port-reset");
-      const feedbackEl = document.getElementById("kp-bridge-port-feedback");
-      const suggestBtn = document.getElementById("kp-bridge-port-suggest");
-      const extHintEl = document.getElementById("kp-bridge-port-ext-hint");
-      if (!portInput || !applyBtn || !resetBtn || !feedbackEl || !suggestBtn || !extHintEl) return;
-
-      let checkTimer = null;
-      let checkSeq = 0;
-      let suggestedPortVal = null;
-      let busy = false;
-
-      function updateExtHint(port) {
-        const show = port !== DEFAULT_BRIDGE_PORT;
-        extHintEl.style.display = show ? "block" : "none";
-        if (show) extHintEl.textContent = extensionText("bridgePortExtSyncHint", { port });
-      }
-
-      function setFeedback(text, tone, suggested = null) {
-        feedbackEl.textContent = text || "";
-        feedbackEl.style.display = text ? "inline" : "none";
-        feedbackEl.style.color =
-          tone === "error" ? "#dc2626" :
-          tone === "warn" ? "#d97706" :
-          tone === "ok" ? "#059669" : "";
-        suggestedPortVal = suggested;
-        if (suggested) {
-          suggestBtn.textContent = extensionText("bridgePortSuggest", { port: suggested });
-          suggestBtn.style.display = "inline-flex";
-        } else {
-          suggestBtn.style.display = "none";
-        }
-      }
-
-      async function runPortCheck(rawVal) {
-        const parsed = Number(rawVal);
-        if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
-          setFeedback(extensionText("bridgePortInvalidRange"), "error", null);
-          applyBtn.disabled = true;
-          return;
-        }
-        if (parsed === RESERVED_TEST_PORT) {
-          setFeedback(extensionText("bridgePortReserved"), "error", 18323);
-          applyBtn.disabled = true;
-          return;
-        }
-        const ipc = window.__KAP_BRIDGE_IPC__;
-        if (!ipc || typeof ipc.checkPort !== "function") {
-          setFeedback("", "muted", null);
-          applyBtn.disabled = busy;
-          return;
-        }
-        const seq = ++checkSeq;
-        setFeedback(extensionText("bridgePortChecking"), "muted", null);
-        try {
-          const res = await ipc.checkPort(parsed);
-          if (seq !== checkSeq) return;
-          if (res.state === "occupiedByOther") {
-            setFeedback(extensionText("bridgePortConflict", { port: parsed }), "warn", res.suggestedPort || null);
-            applyBtn.disabled = true;
-          } else if (res.state === "reservedTestPort") {
-            setFeedback(extensionText("bridgePortReserved"), "error", res.suggestedPort || 18323);
-            applyBtn.disabled = true;
-          } else if (res.state === "invalidRange") {
-            setFeedback(extensionText("bridgePortInvalidRange"), "error", null);
-            applyBtn.disabled = true;
-          } else if (res.state === "occupiedByBridge") {
-            setFeedback(extensionText("bridgePortInUseBridge", { port: parsed }), "ok", null);
-            applyBtn.disabled = busy;
-          } else {
-            setFeedback(extensionText("bridgePortFree", { port: parsed }), "ok", null);
-            applyBtn.disabled = busy;
-          }
-        } catch {
-          if (seq !== checkSeq) return;
-          setFeedback("", "muted", null);
-          applyBtn.disabled = busy;
-        }
-      }
-
-      portInput.addEventListener("input", () => {
-        if (checkTimer) clearTimeout(checkTimer);
-        checkTimer = setTimeout(() => { void runPortCheck(portInput.value); }, 300);
-      });
-
-      suggestBtn.addEventListener("click", () => {
-        if (!suggestedPortVal) return;
-        portInput.value = String(suggestedPortVal);
-        void runPortCheck(portInput.value);
-      });
-
-      resetBtn.addEventListener("click", () => {
-        portInput.value = String(DEFAULT_BRIDGE_PORT);
-        void runPortCheck(portInput.value);
-      });
-
-      applyBtn.addEventListener("click", async () => {
-        if (busy) return;
-        const parsed = Number(portInput.value);
-        if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
-          setFeedback(extensionText("bridgePortInvalidRange"), "error", null);
-          return;
-        }
-        if (parsed === RESERVED_TEST_PORT) {
-          setFeedback(extensionText("bridgePortReserved"), "error", 18323);
-          return;
-        }
-        const ipc = window.__KAP_BRIDGE_IPC__;
-        if (!ipc || typeof ipc.setPort !== "function") return;
-        busy = true;
-        applyBtn.disabled = true;
-        resetBtn.disabled = true;
-        setFeedback(extensionText("bridgePortRestarting", { port: parsed }), "muted", null);
-        try {
-          const res = await ipc.setPort(parsed);
-          if (res.ok) {
-            syncBridgeEndpointFromGlobals(res.port);
-            portInput.value = String(res.port);
-            updateExtHint(res.port);
-            if (res.errorCode === "EXTERNAL_BRIDGE_RUNNING") {
-              setFeedback(extensionText("bridgePortExternalNotice", { port: res.port }), "warn", null);
-            } else {
-              setFeedback(extensionText("bridgePortSaved", { port: res.port }), "ok", null);
-              showKpToast(extensionText("bridgePortSaved", { port: res.port }), "ok");
-            }
-            await refreshBridgeStatus();
-          } else {
-            portInput.value = String(res.previousPort);
-            updateExtHint(res.previousPort);
-            if (res.errorCode === "PORT_IN_USE" || res.errorCode === "ADDR_IN_USE") {
-              setFeedback(extensionText("bridgePortConflict", { port: parsed }), "warn", res.suggestedPort || null);
-            } else {
-              setFeedback(extensionText("bridgePortFailed", { port: res.previousPort }), "error", res.suggestedPort || null);
-            }
-          }
-        } catch {
-          setFeedback(extensionText("bridgePortFailed", { port: getBridgePort() }), "error", null);
-        } finally {
-          busy = false;
-          applyBtn.disabled = false;
-          resetBtn.disabled = false;
-        }
-      });
-
-      window.addEventListener("kap:bridge-url-changed", (ev) => {
-        const p = ev && ev.detail && Number(ev.detail.port);
-        if (Number.isInteger(p) && p >= 1024 && p <= 65535) {
-          if (document.activeElement !== portInput) portInput.value = String(p);
-          updateExtHint(p);
-        }
-      });
-
-      updateExtHint(getBridgePort());
-    })();
-    document.getElementById("kp-ext-copy-path")?.addEventListener("click", () => handleCopyExtensionPath());
-    document.getElementById("kp-ext-open-folder")?.addEventListener("click", () => handleOpenExtensionFolder());
-    document.getElementById("kp-ext-copy-url")?.addEventListener("click", () => handleCopyExtensionsUrl());
-    document.getElementById("kp-ext-open-guide")?.addEventListener("click", () => handleOpenExtensionGuide());
-    document.getElementById("kap-open-tut-btn").onclick = openTutorial;
-    document.getElementById("kp-refresh-status").onclick = async () => {
-      const epoch = bridgeEpoch;
-      await refreshBridgeStatus();
-      const f = document.getElementById("kp-iframe");
-      if (_bridgeOnline && epoch === bridgeEpoch && f.dataset.loaded) f.src = `${BRIDGE_URL}/?lang=${getActiveUiLang()}`;
-    };
-    document.getElementById("kp-close").onclick = closePlusViews;
-    document.getElementById("kp-theme-save").onclick = () => {
-      if (!liveUpdate()) return;
-      if (!modalEl.classList.contains("kp-embedded")) closePlusViews();
-    };
-    document.getElementById("kp-theme-reset").onclick = () => {
-      const { onboardingDone, uiLang } = loadSettings();
-      const def = { ...DEFAULT_SETTINGS, onboardingDone, uiLang };
-      if (!saveSettings(def)) return;
-      syncInputs(def);
-      applyTheme(def);
-    };
-    for (const overlay of [modalEl, pluginsModal, pluginDetailModal]) {
-      overlay.addEventListener("click", (e) => {
-        if (e.target === overlay && !overlay.classList.contains("kp-embedded")) closePlusViews();
-      });
-    }
-    document.addEventListener("click", (e) => {
-      if (!_activePlusView) return;
-      const target = e.target;
-      if (!(target instanceof Element)) return;
-      if (target.closest("[data-preference-tab]") || target.closest('[data-sidebar="header"] button')) {
-        closePlusViews();
-      }
-    }, true);
-    const btnBundledAll = document.getElementById("kp-bundled-install-all");
-    if (btnBundledAll) {
-      btnBundledAll.onclick = async () => {
-        if (!_bridgeOnline) {
-          showKpToast("ローカルブリッジ未接続のため導入できません。接続後に再試行してください。", "warn");
-          return;
-        }
-        btnBundledAll.disabled = true;
-        try {
-          const r = await _bridgeFetch(`${BRIDGE_URL}/api/plugins/bundled/install`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ overwrite: true }),
-          });
-          const d = await r.json();
-          if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
-          showKpToast(`公式プラグインまとめセットを導入/更新しました（${d.installedCount || 0} 件）`, "ok");
-          await refreshPluginsTab(false);
-        } catch (err) {
-          const rawErr = err instanceof Error ? err.message : String(err);
-          const friendly = /failed to fetch/i.test(rawErr)
-            ? "ローカルブリッジ未接続のため導入できません。接続後に再試行してください。"
-            : `まとめセット導入失敗: ${rawErr}`;
-          showKpToast(friendly, "error");
-        } finally {
-          btnBundledAll.disabled = !_bridgeOnline;
-        }
-      };
-    }
-
-    const saveShortcutCfg = (payload, { localOnlyFallback = false } = {}) =>
-      refreshShortcutStatus(payload, localOnlyFallback);
-    const tgUnityHk = document.getElementById("kp-tg-unity-hotkey");
-    const inputUnityHk = document.getElementById("kp-unity-hotkey-input");
-    const presetUnityHk = document.getElementById("kp-unity-hotkey-preset");
-    const btnApplyHk = document.getElementById("kp-unity-hotkey-apply");
-    const btnTestHk = document.getElementById("kp-unity-hotkey-test");
-    const tgAppSc = document.getElementById("kp-tg-app-shortcuts");
-    const btnScHelp = document.getElementById("kp-open-shortcut-help");
-    const btnScSave = document.getElementById("kp-app-shortcuts-save");
-    const btnScReset = document.getElementById("kp-app-shortcuts-reset");
-    if (presetUnityHk && inputUnityHk) {
-      presetUnityHk.onchange = () => {
-        if (presetUnityHk.value) {
-          inputUnityHk.value = presetUnityHk.value;
-          presetUnityHk.value = "";
-        }
-      };
-    }
-    if (tgUnityHk) {
-      tgUnityHk.onchange = () => saveShortcutCfg({ unityToggleEnabled: tgUnityHk.checked });
-    }
-    if (btnApplyHk && inputUnityHk) {
-      btnApplyHk.onclick = () => saveShortcutCfg({
-        unityToggleEnabled: tgUnityHk ? tgUnityHk.checked : true,
-        unityToggleHotkey: inputUnityHk.value.trim(),
-      });
-    }
-    if (btnTestHk) {
-      btnTestHk.onclick = async () => {
-        try {
-          const r = await _bridgeFetch(`${BRIDGE_URL}/api/shortcuts/toggle-unity`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: "{}",
-          });
-          const d = await r.json();
-          showKpToast(d.message || (d.ok ? "ウィンドウを切り替えました" : "切替先が見つかりませんでした"), d.ok ? "ok" : "warn");
-        } catch (err) {
-          showKpToast(`切替テスト失敗: ${err instanceof Error ? err.message : String(err)}`, "error");
-        }
-      };
-    }
-    if (tgAppSc) {
-      tgAppSc.onchange = () => saveShortcutCfg({ appShortcutsEnabled: tgAppSc.checked }, { localOnlyFallback: true });
-    }
-    if (btnScHelp) {
-      btnScHelp.onclick = () => openShortcutHelpModal();
-    }
-    if (btnScSave) {
-      btnScSave.onclick = () => {
-        _recordingShortcutAction = null;
-        const container = document.getElementById("kp-app-shortcuts-editor");
-        const nextBindings = {};
-        if (container) {
-          for (const act of APP_SHORTCUT_ACTIONS) {
-            const inp = container.querySelector(`input[data-kp-shortcut-action="${act.id}"]`);
-            if (!inp) continue;
-            const norm = normalizeAppShortcutKey(inp.value);
-            if (norm === null) {
-              showKpToast(`${extensionText("shortcutInvalid")} (${inp.value})`, "error");
-              return;
-            }
-            nextBindings[act.id] = norm;
-          }
-        }
-        saveShortcutCfg(
-          {
-            appShortcutsEnabled: tgAppSc ? tgAppSc.checked : true,
-            appShortcutBindings: nextBindings,
-          },
-          { localOnlyFallback: true }
-        );
-      };
-    }
-    if (btnScReset) {
-      btnScReset.onclick = () => {
-        _recordingShortcutAction = null;
-        saveShortcutCfg({ resetAppShortcuts: true }, { localOnlyFallback: true });
-      };
-    }
-
-    (function initExtSettingsIo() {
-      const EXT_IO_SCHEMA = "konoasset-plus-ext-settings";
-      const EXT_IO_MAX_BYTES = 512 * 1024;
-      const BRIDGE_BOOL_KEYS = [
-        "booth_auto_mode",
-        "booth_auto_register_purchased",
-        "booth_capture_unpurchased",
-        "auto_flush_on_exit",
-        "allow_write_while_running",
-        "unity_hotkey_enabled",
-      ];
-      const BRIDGE_STR_KEYS = ["ui_theme", "ui_lang", "unity_hotkey"];
-
-      const btnExport = document.getElementById("kp-ext-io-export");
-      const btnImport = document.getElementById("kp-ext-io-import");
-      const fileInput = document.getElementById("kp-ext-io-file");
-      const previewBox = document.getElementById("kp-ext-io-preview");
-      const previewHead = document.getElementById("kp-ext-io-preview-head");
-      const previewDetails = document.getElementById("kp-ext-io-preview-details");
-      const rowUi = document.getElementById("kp-ext-io-row-ui");
-      const rowBridge = document.getElementById("kp-ext-io-row-bridge");
-      const rowPort = document.getElementById("kp-ext-io-row-port");
-      const chkUi = document.getElementById("kp-ext-io-chk-ui");
-      const chkBridge = document.getElementById("kp-ext-io-chk-bridge");
-      const chkPort = document.getElementById("kp-ext-io-chk-port");
-      const lblUi = document.getElementById("kp-ext-io-lbl-ui");
-      const lblBridge = document.getElementById("kp-ext-io-lbl-bridge");
-      const lblPort = document.getElementById("kp-ext-io-lbl-port");
-      const btnApply = document.getElementById("kp-ext-io-apply");
-      const btnCancel = document.getElementById("kp-ext-io-cancel");
-      const statusEl = document.getElementById("kp-ext-io-status");
-      if (!btnExport || !btnImport || !fileInput || !previewBox || !btnApply || !btnCancel) return;
-
-      let pendingImport = null;
-
-      function setIoStatus(text, tone) {
-        if (!statusEl) return;
-        statusEl.textContent = text || "";
-        statusEl.style.display = text ? "block" : "none";
-        statusEl.style.color =
-          tone === "error" ? "#dc2626" :
-          tone === "warn" ? "#d97706" :
-          tone === "ok" ? "#059669" : "";
-      }
-
-
-
-      function parseImportPayload(raw) {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-        if (raw.schema !== EXT_IO_SCHEMA || raw.version !== 1) return null;
-
-        const result = {
-          exportedAt: typeof raw.exportedAt === "string" ? raw.exportedAt.slice(0, 32) : "",
-          uiSettings: null,
-          bridgeSettings: null,
-          bridgePort: null,
-        };
-
-        if (raw.uiSettings && typeof raw.uiSettings === "object" && !Array.isArray(raw.uiSettings)) {
-          const src = raw.uiSettings;
-          const ui = {};
-          if (typeof src.themeEnabled === "boolean") ui.themeEnabled = src.themeEnabled;
-          if (typeof src.preset === "string" && Object.prototype.hasOwnProperty.call(PRESETS, src.preset)) {
-            ui.preset = src.preset;
-          }
-          if (src.accentMode === "skyblue" || src.accentMode === "pink") {
-            ui.accentMode = src.accentMode;
-          }
-          if (src.uiLang === "auto" || EXTENSION_LANGS.includes(src.uiLang)) {
-            ui.uiLang = src.uiLang;
-          }
-          if (src.bgImageUrl !== undefined) {
-            const safeBg = sanitizeBgUrl(src.bgImageUrl);
-            if (safeBg !== null) ui.bgImageUrl = safeBg;
-          }
-          if (typeof src.bgOpacity === "number" && Number.isFinite(src.bgOpacity)) {
-            ui.bgOpacity = Math.max(0, Math.min(0.8, src.bgOpacity));
-          }
-          if (typeof src.bgBlur === "number" && Number.isFinite(src.bgBlur)) {
-            ui.bgBlur = Math.max(0, Math.min(24, Math.round(src.bgBlur)));
-          }
-          if (src.customCss !== undefined) {
-            const safeCss = sanitizeCss(src.customCss);
-            if (safeCss !== null) ui.customCss = safeCss;
-          }
-          if (typeof src.appShortcutsEnabled === "boolean") {
-            ui.appShortcutsEnabled = src.appShortcutsEnabled;
-          }
-          if (src.appShortcuts && typeof src.appShortcuts === "object" && !Array.isArray(src.appShortcuts)) {
-            const validIds = new Set(APP_SHORTCUT_ACTIONS.map((a) => a.id));
-            const sc = {};
-            for (const [k, v] of Object.entries(src.appShortcuts)) {
-              if (!validIds.has(k) || typeof v !== "string") continue;
-              const norm = normalizeAppShortcutKey(v);
-              if (norm !== null) sc[k] = norm;
-            }
-            if (Object.keys(sc).length > 0) ui.appShortcuts = sc;
-          }
-          if (Object.keys(ui).length > 0) result.uiSettings = ui;
-        }
-
-        if (raw.bridgeSettings && typeof raw.bridgeSettings === "object" && !Array.isArray(raw.bridgeSettings)) {
-          const src = raw.bridgeSettings;
-          const br = {};
-          for (const k of BRIDGE_BOOL_KEYS) {
-            if (typeof src[k] === "boolean") br[k] = src[k];
-          }
-          for (const k of BRIDGE_STR_KEYS) {
-            if (typeof src[k] === "string" && src[k].trim().length > 0 && src[k].length <= 64) {
-              br[k] = src[k].trim();
-            }
-          }
-          if (Object.keys(br).length > 0) result.bridgeSettings = br;
-        }
-
-        if (Number.isInteger(raw.bridgePort) && raw.bridgePort >= 1024 && raw.bridgePort <= 65535 && raw.bridgePort !== RESERVED_TEST_PORT) {
-          result.bridgePort = raw.bridgePort;
-        }
-
-        if (!result.uiSettings && !result.bridgeSettings && result.bridgePort === null) return null;
-        return result;
-      }
-
-      function closePreview() {
-        pendingImport = null;
-        previewBox.style.display = "none";
-        fileInput.value = "";
-      }
-
-      btnExport.addEventListener("click", async () => {
-        const s = loadSettings();
-        const uiSettings = {
-          themeEnabled: Boolean(s.themeEnabled),
-          preset: Object.prototype.hasOwnProperty.call(PRESETS, s.preset) ? s.preset : "default",
-          accentMode: s.accentMode === "pink" ? "pink" : "skyblue",
-          uiLang: s.uiLang === "auto" || EXTENSION_LANGS.includes(s.uiLang) ? s.uiLang : "auto",
-          bgImageUrl: sanitizeBgUrl(s.bgImageUrl) ?? "",
-          bgOpacity: typeof s.bgOpacity === "number" && Number.isFinite(s.bgOpacity) ? s.bgOpacity : DEFAULT_SETTINGS.bgOpacity,
-          bgBlur: typeof s.bgBlur === "number" && Number.isFinite(s.bgBlur) ? s.bgBlur : DEFAULT_SETTINGS.bgBlur,
-          customCss: sanitizeCss(s.customCss) ?? "",
-          appShortcutsEnabled: Boolean(_shortcutState.appShortcutsEnabled),
-          appShortcuts: mergeAppShortcutBindings(_shortcutState.appShortcutBindings),
-        };
-
-        let bridgeSettings = null;
-        try {
-          const r = await _bridgeFetch(`${BRIDGE_URL}/api/config`);
-          if (r.ok) {
-            const cfg = await r.json();
-            const picked = {};
-            for (const k of BRIDGE_BOOL_KEYS) {
-              if (typeof cfg[k] === "boolean") picked[k] = cfg[k];
-            }
-            for (const k of BRIDGE_STR_KEYS) {
-              if (typeof cfg[k] === "string" && cfg[k].trim()) picked[k] = cfg[k].trim();
-            }
-            if (Object.keys(picked).length > 0) bridgeSettings = picked;
-          }
-        } catch {
-          // Offline: export UI settings and port only.
-        }
-
-        const payload = {
-          schema: EXT_IO_SCHEMA,
-          version: 1,
-          exportedAt: new Date().toISOString(),
-          uiSettings,
-          ...(bridgeSettings ? { bridgeSettings } : {}),
-          bridgePort: getBridgePort(),
-        };
-
-        const now = new Date();
-        const pad = (n) => String(n).padStart(2, "0");
-        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `konoasset-plus-ext-settings-${stamp}.json`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-        const msg = extensionText(bridgeSettings ? "extSettingsIoExportOk" : "extSettingsIoExportOffline");
-        setIoStatus(msg, bridgeSettings ? "ok" : "warn");
-        showKpToast(msg, bridgeSettings ? "ok" : "warn");
-      });
-
-      btnImport.addEventListener("click", () => {
-        fileInput.value = "";
-        fileInput.click();
-      });
-
-      fileInput.addEventListener("change", async () => {
-        const file = fileInput.files && fileInput.files[0];
-        if (!file) return;
-        if (file.size > EXT_IO_MAX_BYTES) {
-          const errMsg = extensionText("extSettingsIoErrSize");
-          setIoStatus(errMsg, "error");
-          showKpToast(errMsg, "error");
-          fileInput.value = "";
-          return;
-        }
-        try {
-          const text = (await file.text()).replace(/^\uFEFF/, "");
-          const parsed = parseImportPayload(JSON.parse(text));
-          if (!parsed) {
-            const errMsg = extensionText("extSettingsIoErrFormat");
-            setIoStatus(errMsg, "error");
-            showKpToast(errMsg, "error");
-            fileInput.value = "";
-            return;
-          }
-          pendingImport = parsed;
-          if (previewHead) {
-            previewHead.textContent = extensionText("extSettingsIoPreviewHead", {
-              date: parsed.exportedAt ? parsed.exportedAt.replace("T", " ").slice(0, 19) : "-",
-            });
-          }
-          if (rowUi && chkUi && lblUi) {
-            const hasUi = Boolean(parsed.uiSettings);
-            rowUi.style.display = hasUi ? "flex" : "none";
-            chkUi.checked = hasUi;
-            lblUi.textContent = extensionText("extSettingsIoOptUi");
-          }
-          if (rowBridge && chkBridge && lblBridge) {
-            const hasBr = Boolean(parsed.bridgeSettings);
-            rowBridge.style.display = hasBr ? "flex" : "none";
-            chkBridge.checked = hasBr;
-            lblBridge.textContent = extensionText("extSettingsIoOptBridge");
-          }
-          if (rowPort && chkPort && lblPort) {
-            const hasPort = parsed.bridgePort !== null;
-            rowPort.style.display = hasPort ? "flex" : "none";
-            chkPort.checked = false;
-            lblPort.textContent = hasPort
-              ? extensionText("extSettingsIoOptPort", { port: parsed.bridgePort })
-              : "";
-          }
-          if (previewDetails) {
-            const lines = [];
-            if (parsed.uiSettings) {
-              lines.push(`UI: ${Object.keys(parsed.uiSettings).join(", ")}`);
-            }
-            if (parsed.bridgeSettings) {
-              lines.push(`Bridge: ${Object.keys(parsed.bridgeSettings).join(", ")}`);
-            }
-            if (parsed.bridgePort !== null) {
-              lines.push(`Port: ${parsed.bridgePort}`);
-            }
-            previewDetails.textContent = lines.join("\n");
-          }
-          previewBox.style.display = "block";
-          setIoStatus("", "muted");
-        } catch {
-          const errMsg = extensionText("extSettingsIoErrFormat");
-          setIoStatus(errMsg, "error");
-          showKpToast(errMsg, "error");
-          fileInput.value = "";
-        }
-      });
-
-      btnCancel.addEventListener("click", closePreview);
-
-      btnApply.addEventListener("click", async () => {
-        if (!pendingImport) return;
-        const applyUi = Boolean(chkUi && chkUi.checked && pendingImport.uiSettings);
-        const applyBridge = Boolean(chkBridge && chkBridge.checked && pendingImport.bridgeSettings);
-        const applyPort = Boolean(chkPort && chkPort.checked && pendingImport.bridgePort !== null);
-        if (!applyUi && !applyBridge && !applyPort) {
-          const msg = extensionText("extSettingsIoNoSelection");
-          setIoStatus(msg, "warn");
-          showKpToast(msg, "warn");
-          return;
-        }
-
-        btnApply.disabled = true;
-        let partialSkipped = false;
-        try {
-          if (applyUi) {
-            const ui = pendingImport.uiSettings;
-            const merged = Object.assign({}, loadSettings());
-            for (const k of ["themeEnabled", "preset", "accentMode", "uiLang", "bgImageUrl", "bgOpacity", "bgBlur", "customCss"]) {
-              if (Object.prototype.hasOwnProperty.call(ui, k) && ui[k] !== undefined) merged[k] = ui[k];
-            }
-            const next = sanitizeUiSettings(merged);
-            if (saveSettings(next)) {
-              syncInputs(next);
-              applyTheme(next);
-              updateThemeBadge(next);
-              applyExtensionLanguage(next);
-              publishLanguages(next);
-            }
-            if (ui.appShortcutsEnabled !== undefined || ui.appShortcuts) {
-              await saveShortcutCfg(
-                {
-                  ...(ui.appShortcutsEnabled !== undefined ? { appShortcutsEnabled: ui.appShortcutsEnabled } : {}),
-                  ...(ui.appShortcuts ? { appShortcutBindings: ui.appShortcuts } : {}),
-                },
-                { localOnlyFallback: true }
-              );
-            }
-          }
-
-          if (applyBridge) {
-            try {
-              const r = await _bridgeFetch(`${BRIDGE_URL}/api/config`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(pendingImport.bridgeSettings),
-              });
-              if (!r.ok) partialSkipped = true;
-            } catch {
-              partialSkipped = true;
-            }
-          }
-
-          if (applyPort && pendingImport.bridgePort !== getBridgePort()) {
-            const ipc = window.__KAP_BRIDGE_IPC__;
-            if (ipc && typeof ipc.setPort === "function") {
-              try {
-                const res = await ipc.setPort(pendingImport.bridgePort);
-                if (!res || !res.ok) partialSkipped = true;
-              } catch {
-                partialSkipped = true;
-              }
-            } else {
-              partialSkipped = true;
-            }
-          }
-
-          await refreshBridgeStatus();
-          const msg = extensionText(partialSkipped ? "extSettingsIoApplyPartial" : "extSettingsIoApplyOk");
-          setIoStatus(msg, partialSkipped ? "warn" : "ok");
-          showKpToast(msg, partialSkipped ? "warn" : "ok");
-          closePreview();
-        } finally {
-          btnApply.disabled = false;
-        }
-      });
-    })();
-
-    (() => {
-      if (window.__kpPlusUpdaterBound) return;
-      const modeSelect = document.getElementById("kp-plus-updater-mode");
-      const checkBtn = document.getElementById("kp-plus-updater-check");
-      const statusEl = document.getElementById("kp-plus-updater-status");
-      if (!modeSelect || !checkBtn || !statusEl) return;
-      window.__kpPlusUpdaterBound = true;
-
-      let busy = false;
-      let updaterConfigured = false;
-      let lastStatusState = null;
-
-      function toModeValue(autoUpdate, updateChannel) {
-        if (autoUpdate === false) return "Disabled";
-        return updateChannel === "PreRelease" ? "PreRelease" : "Stable";
-      }
-
-      function updateCheckButtonState() {
-        checkBtn.disabled = busy || (updaterConfigured && modeSelect.value === "Disabled");
-      }
-
-      function renderStatus(lang = getActiveUiLang()) {
-        if (!lastStatusState) {
-          statusEl.textContent = "";
-          statusEl.style.display = "none";
-          statusEl.style.color = "";
-          return;
-        }
-        const { key, vars, tone } = lastStatusState;
-        statusEl.textContent = extensionText(key, lang, vars || null);
-        statusEl.style.display = "inline";
-        statusEl.style.color =
-          tone === "error" ? "#dc2626" :
-          tone === "warn" ? "#d97706" :
-          tone === "ok" ? "#059669" : "";
-      }
-
-      function setStatus(key, vars, tone) {
-        lastStatusState = key ? { key, vars: vars || null, tone: tone || "muted" } : null;
-        renderStatus();
-      }
-
-      window.__kpRenderPlusUpdaterStatus = renderStatus;
-
-      async function syncUpdaterStatus() {
-        const ipc = window.__KAP_UPDATER_IPC__;
-        if (!ipc || typeof ipc.getStatus !== "function") {
-          updateCheckButtonState();
-          return;
-        }
-        try {
-          const st = await ipc.getStatus();
-          updaterConfigured = Boolean(st && st.configured);
-          const nextMode = toModeValue(st?.autoUpdate, st?.updateChannel);
-          if (modeSelect.value !== nextMode) {
-            modeSelect.value = nextMode;
-          }
-          if (!updaterConfigured) {
-            setStatus("plusUpdaterNotConfigured", { current: st?.currentVersion || "" }, "warn");
-          } else if (st && st.updateAvailable && st.availableVersion) {
-            setStatus("plusUpdaterUpdateAvailable", { current: st.currentVersion || "", latest: st.availableVersion }, "ok");
-          } else if (nextMode === "Disabled") {
-            setStatus("plusUpdaterDisabled", null, "muted");
-          }
-        } catch {
-          // Keep existing UI state on transient startup race
-        } finally {
-          updateCheckButtonState();
-        }
-      }
-
-      modeSelect.addEventListener("change", async () => {
-        const nextMode = modeSelect.value;
-        if (nextMode !== "Stable" && nextMode !== "PreRelease" && nextMode !== "Disabled") return;
-        const ipc = window.__KAP_UPDATER_IPC__;
-        if (!ipc || typeof ipc.setMode !== "function") {
-          setStatus("plusUpdaterUnavailable", null, "error");
-          return;
-        }
-        modeSelect.disabled = true;
-        try {
-          const st = await ipc.setMode(nextMode);
-          updaterConfigured = Boolean(st && st.configured);
-          if (updaterConfigured && nextMode === "Disabled") {
-            setStatus("plusUpdaterDisabled", null, "muted");
-          } else if (lastStatusState?.key === "plusUpdaterDisabled") {
-            setStatus(null, null, "muted");
-          }
-        } catch (err) {
-          setStatus("plusUpdaterError", { error: String(err?.message || err) }, "error");
-          await syncUpdaterStatus();
-        } finally {
-          modeSelect.disabled = false;
-          updateCheckButtonState();
-        }
-      });
-
-      checkBtn.addEventListener("click", async () => {
-        if (busy) return;
-        const ipc = window.__KAP_UPDATER_IPC__;
-        if (!ipc || typeof ipc.checkNow !== "function") {
-          setStatus("plusUpdaterUnavailable", null, "error");
-          return;
-        }
-        busy = true;
-        updateCheckButtonState();
-        setStatus("plusUpdaterChecking", null, "muted");
-        try {
-          const res = await ipc.checkNow();
-          if (!res || typeof res !== "object") {
-            setStatus("plusUpdaterError", { error: "Invalid response" }, "error");
-          } else if (res.status === "upToDate") {
-            setStatus("plusUpdaterUpToDate", { current: res.currentVersion || "" }, "ok");
-          } else if (res.status === "updateAvailable") {
-            setStatus("plusUpdaterUpdateAvailable", { current: res.currentVersion || "", latest: res.latestVersion || "" }, "ok");
-          } else if (res.status === "notConfigured") {
-            updaterConfigured = false;
-            setStatus("plusUpdaterNotConfigured", { current: res.currentVersion || "" }, "warn");
-          } else if (res.status === "disabled") {
-            setStatus("plusUpdaterDisabled", null, "muted");
-          } else if (res.status === "alreadyChecking") {
-            setStatus("plusUpdaterAlreadyChecking", null, "muted");
-          } else {
-            setStatus("plusUpdaterError", { error: res.message || "Unknown error" }, "error");
-          }
-        } catch (err) {
-          setStatus("plusUpdaterError", { error: String(err?.message || err) }, "error");
-        } finally {
-          busy = false;
-          updateCheckButtonState();
-        }
-      });
-
-      window.addEventListener("kap:updater-pref-changed", (ev) => {
-        const detail = ev?.detail;
-        if (!detail || typeof detail !== "object") return;
-        const nextMode = toModeValue(detail.autoUpdate, detail.updateChannel);
-        if (modeSelect.value !== nextMode) {
-          modeSelect.value = nextMode;
-        }
-        if (updaterConfigured && nextMode === "Disabled") {
-          setStatus("plusUpdaterDisabled", null, "muted");
-        } else if (lastStatusState?.key === "plusUpdaterDisabled" && nextMode !== "Disabled") {
-          setStatus(null, null, "muted");
-        }
-        updateCheckButtonState();
-      });
-
-      void syncUpdaterStatus();
-      setTimeout(() => { void syncUpdaterStatus(); }, 800);
-    })();
-
-    window.addEventListener("resize", () => syncEmbeddedLayout());
-    window.addEventListener("keydown", captureShortcutRecording, true);
-    window.addEventListener("keydown", (e) => {
-      if (document.getElementById("kap-tutorial-modal")) return;
-      if (isBaseShortcut(e.key, e.ctrlKey, e.metaKey)) return;
-
-      if (e.key === "Escape") {
-        const topDlg =
-          document.getElementById("kp-shortcut-help-dialog") ||
-          document.getElementById("kp-plugin-uninstall-dialog") ||
-          document.getElementById("kp-native-approve-dialog") ||
-          document.getElementById("kp-plugin-logs-dialog");
-        if (topDlg) {
-          topDlg.remove();
-          return;
-        }
-        if (_activePlusView && !findPreferenceSidebar()) closePlusViews();
-        return;
-      }
-      if (!_shortcutState.appShortcutsEnabled) return;
-      const ae = document.activeElement;
-      const isTyping =
-        ae &&
-        (ae.tagName === "INPUT" ||
-          ae.tagName === "TEXTAREA" ||
-          ae.tagName === "SELECT" ||
-          ae.isContentEditable);
-
-      const bindings = mergeAppShortcutBindings(_shortcutState.appShortcutBindings);
-      if (
-        eventMatchesAppShortcut(e, bindings.search, isTyping) ||
-        eventMatchesAppShortcut(e, bindings.searchAlt, isTyping)
-      ) {
-        const searchInput = document.querySelector(
-          'input[type="search"], input[placeholder*="検索"], input[placeholder*="Search"], input[placeholder*="search"]'
-        );
-        if (searchInput && typeof searchInput.focus === "function") {
-          e.preventDefault();
-          if (_activePlusView) closePlusViews();
-          searchInput.focus();
-          if (typeof searchInput.select === "function") searchInput.select();
-        }
-        return;
-      }
-      if (eventMatchesAppShortcut(e, bindings.openSettings, isTyping)) {
-        e.preventDefault();
-        openExtensionsModal("settings");
-        return;
-      }
-      if (eventMatchesAppShortcut(e, bindings.openDashboard, isTyping)) {
-        e.preventDefault();
-        openExtensionsModal("dashboard");
-        return;
-      }
-      if (eventMatchesAppShortcut(e, bindings.openPlugins, isTyping)) {
-        e.preventDefault();
-        openPluginsView();
-        return;
-      }
-      if (eventMatchesAppShortcut(e, bindings.openHelp, isTyping)) {
-        e.preventDefault();
-        openShortcutHelpModal();
-        return;
-      }
-    });
     renderAppShortcutEditor();
     setPluginBridgeControlsState(false);
-    if (tgAppSc) tgAppSc.checked = _shortcutState.appShortcutsEnabled;
-
-    // L-02: Single debounced MutationObserver with retained handles and pagehide cleanup
-    let timer = null;
-    let themeRafId = null;
-    let domObserver = null;
-    let themeObserver = null;
-    const onMutate = () => {
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        injectSettingsMenuItem();
-        applyBrandElements();
-      }, 250);
-    };
-    const root = document.getElementById("root");
-    if (root) {
-      domObserver = new MutationObserver(records => {
-        if (_activePlusView && records.some(r => r.removedNodes.length > 0) && !document.querySelector("[data-preference-tab]")) {
-          closePlusViews();
-        }
-        if (timer || document.getElementById("kp-settings-nav-btn")) return;
-        for (const record of records) {
-          for (const node of record.addedNodes) {
-            if (node.nodeType === 1 && (node.matches("[data-preference-tab]") || node.querySelector("[data-preference-tab]"))) {
-              onMutate();
-              return;
-            }
-          }
-        }
-      });
-      domObserver.observe(root, {childList:true, subtree:true});
-    }
-
-    // Dedicated rAF-debounced attribute observer for dark/light mode changes
-    themeObserver = new MutationObserver(() => {
-      if (themeRafId !== null) return;
-      themeRafId = requestAnimationFrame(() => {
-        themeRafId = null;
-        syncThemeToBridge(loadSettings());
-      });
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class", "data-theme"],
-    });
-
-    window.addEventListener("pagehide", () => {
-      if (domObserver) { domObserver.disconnect(); domObserver = null; }
-      if (themeObserver) { themeObserver.disconnect(); themeObserver = null; }
-      if (timer) { clearTimeout(timer); timer = null; }
-      if (themeRafId !== null) { cancelAnimationFrame(themeRafId); themeRafId = null; }
-    }, { once: true });
-
-    injectSettingsMenuItem();
-    applyBrandElements();
-    setTimeout(() => syncThemeToBridge(loadSettings()), 600);
-    let retry = 5000;
-    let reconnectTimer = null;
-    let reconnectInFlight = false;
-    let pendingReconnect = false;
-    function scheduleReconnect(delay) {
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-      if (document.hidden) return;
-      reconnectTimer = setTimeout(reconnect, delay);
-    }
-    async function reconnect() {
-      reconnectTimer = null;
-      if (document.hidden) return;
-      if (reconnectInFlight) {
-        pendingReconnect = true;
-        return;
-      }
-      reconnectInFlight = true;
-      try {
-        await refreshBridgeStatus(true);
-      } finally {
-        reconnectInFlight = false;
-        if (pendingReconnect && !document.hidden) {
-          pendingReconnect = false;
-          retry = 5000;
-          scheduleReconnect(0);
-        } else {
-          pendingReconnect = false;
-          const nextDelay = _bridgeOnline ? 5000 : retry;
-          retry = _bridgeOnline ? 5000 : Math.min(60000, retry * 2);
-          scheduleReconnect(nextDelay);
-        }
-      }
-    }
-    if (typeof document.addEventListener === "function") {
-      document.addEventListener("visibilitychange", () => {
-        if (document.hidden) {
-          if (reconnectTimer) {
-            clearTimeout(reconnectTimer);
-            reconnectTimer = null;
-          }
-        } else {
-          retry = 5000;
-          if (reconnectInFlight) {
-            pendingReconnect = true;
-          } else {
-            scheduleReconnect(0);
-          }
-        }
-      });
-    }
-    scheduleReconnect(800);
+    observeUI();
+    startBridgePolling();
   }
 
   if (document.readyState === "loading") {
