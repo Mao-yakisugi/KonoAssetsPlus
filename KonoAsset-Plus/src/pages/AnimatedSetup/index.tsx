@@ -20,20 +20,31 @@ export const AnimatedSetupPage: FC = () => {
       <div className="flex items-center gap-4">
         <img
           src="/logo.png"
-          alt="KonoAsset Logo"
+          alt="KonoAsset+Plus Logo"
           className="size-20 select-none"
           style={{
             animation: 'slide-in-bottom 0.7s cubic-bezier(0.4, 0, 0.2, 1) both',
           }}
         />
-        <h1
-          className="text-5xl text-foreground/80 dark:text-foreground"
-          style={{
-            animation:
-              'slide-in-right 0.7s cubic-bezier(0.4, 0, 0.2, 1) 0.6s both',
-          }}
-        >
-          KonoAsset
+        <h1 className="text-5xl text-foreground/80 dark:text-foreground flex items-baseline">
+          <span
+            className="inline-block"
+            style={{
+              animation:
+                'slide-in-right 0.7s cubic-bezier(0.4, 0, 0.2, 1) 0.6s both',
+            }}
+          >
+            KonoAsset
+          </span>
+          <span
+            className="inline-block text-primary font-semibold"
+            style={{
+              animation:
+                'fade-in-plus 0.6s cubic-bezier(0.4, 0, 0.2, 1) 1.3s both',
+            }}
+          >
+            +Plus
+          </span>
         </h1>
       </div>
       <div

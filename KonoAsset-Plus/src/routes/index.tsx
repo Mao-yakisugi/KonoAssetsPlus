@@ -5,6 +5,11 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/')({
   loader: async () => {
+    const loadStatus = await commands.getLoadStatus()
+    if (!loadStatus.success) {
+      return loadStatus
+    }
+
     const result = await commands.requireInitialSetup()
     if (result.status === 'ok' && result.data) {
       throw redirect({
@@ -12,7 +17,7 @@ export const Route = createFileRoute('/')({
       })
     }
 
-    return await commands.getLoadStatus()
+    return loadStatus
   },
   gcTime: 0,
   component: RouteComponent,

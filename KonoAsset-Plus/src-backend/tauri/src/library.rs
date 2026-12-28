@@ -97,6 +97,14 @@ fn copy_tree(source: &Path, target: &Path, locale: &str) -> Result<(), String> {
 const ID_FILE: &str = ".konoasset-plus.uuid";
 const STATE: &str = "library-selection.json";
 
+pub fn is_cancelled_error(err: &str) -> bool {
+    matches!(err.trim(), "キャンセル" | "Cancel" | "취소" | "取消")
+}
+
+fn has_original_library(source: &Path) -> bool {
+    source.join("metadata").is_dir()
+}
+
 fn labels(lang: &str) -> [&'static str; 4] {
     let lang = lang.to_ascii_lowercase();
     if lang.starts_with("ja") {
@@ -549,7 +557,7 @@ fn select_path(
     let shared = same_library(&current, &source);
     let mut target = current.clone();
     let mut sharing = shared;
-    if shared || (first && source.is_dir() && !is_private(local, &default)) {
+    if shared || (first && has_original_library(&source) && !is_private(local, &default)) {
         let src = if shared { &current } else { &source };
         if !src.is_dir() {
             return Err("本家の保存先に接続できません".into());
@@ -829,5 +837,46 @@ mod tests {
             backup_path(&local, &data).unwrap()
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn orphan_original_dir_without_metadata_starts_standalone_private() {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("dev.konoasset.app");
+        let local = root.path().join("dev.konoassets.plus.app");
+        let data = root.path().join("KonoAsset");
+        let private = root.path().join("KonoAssetPlus");
+        fs::create_dir_all(&original).unwrap();
+        fs::create_dir_all(&local).unwrap();
+        // 本家アンインストール後に images のみ残り metadata が無い残骸フォルダを模擬
+        fs::create_dir_all(data.join("images")).unwrap();
+        let prefs = serde_json::json!({"data":{"dataDirPath":data}});
+        fs::write(original.join("preference.json"), prefs.to_string()).unwrap();
+        // リセット前の古い共有状態が残っていても上書きされること
+        fs::write(
+            local.join(STATE),
+            serde_json::json!({"path":data,"shared":true,"uuid":null}).to_string(),
+        )
+        .unwrap();
+
+        let selected = select_path(&local, private.clone(), |_, _| {
+            panic!("should not prompt for orphan original dir without metadata")
+        })
+        .unwrap();
+        assert_eq!(selected, private);
+        assert!(is_private(&local, &private));
+        let state: serde_json::Value =
+            serde_json::from_slice(&fs::read(local.join(STATE)).unwrap()).unwrap();
+        assert_eq!(state["shared"], false);
+        assert_eq!(state["path"], serde_json::json!(private));
+    }
+
+    #[test]
+    fn recognizes_localized_cancel_errors() {
+        for msg in ["キャンセル", "Cancel", "취소", "取消", " キャンセル "] {
+            assert!(is_cancelled_error(msg), "expected cancel for {msg:?}");
+        }
+        assert!(!is_cancelled_error("保存先に接続できません"));
+        assert!(!is_cancelled_error(""));
     }
 }

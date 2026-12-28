@@ -262,6 +262,15 @@ pub fn run() {
             let pref_store = match load_preference_store(app.handle(), &app_local_data_dir) {
                 Ok(pref_store) => pref_store,
                 Err(err) => {
+                    if library::is_cancelled_error(&err) {
+                        log::info!(
+                            "Startup cancelled by user during library selection; exiting cleanly."
+                        );
+                        #[cfg(all(windows, not(feature = "e2e")))]
+                        local_bridge::shutdown_managed_bridge();
+                        app.handle().exit(0);
+                        return Ok(());
+                    }
                     log::error!("{}", err);
                     if let Err(tray_err) = tray::setup_tray(
                         app.handle(),

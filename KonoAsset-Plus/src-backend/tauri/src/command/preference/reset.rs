@@ -31,18 +31,19 @@ pub async fn reset_application(
             log::error!("{}", err);
             err
         })?;
-        let preference_path = app_local_data_dir.join("preference.json");
+        for filename in ["preference.json", "library-selection.json", "private-library.txt"] {
+            let file_path = app_local_data_dir.join(filename);
+            if file_path.exists() {
+                let result = modify_guard::delete_recursive_completely(
+                    &file_path,
+                    &DeletionGuard::new(&app_local_data_dir),
+                )
+                .await;
 
-        if preference_path.exists() {
-            let result = modify_guard::delete_recursive_completely(
-                &preference_path,
-                &DeletionGuard::new(&app_local_data_dir),
-            )
-            .await;
-
-            if let Err(e) = result {
-                log::error!("Failed to delete preferences.json: {}", e);
-                return Err(e.to_string());
+                if let Err(e) = result {
+                    log::error!("Failed to delete {}: {}", filename, e);
+                    return Err(e.to_string());
+                }
             }
         }
 
