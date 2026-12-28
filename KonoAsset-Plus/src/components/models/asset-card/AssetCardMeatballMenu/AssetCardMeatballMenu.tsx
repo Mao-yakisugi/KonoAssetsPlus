@@ -17,6 +17,7 @@ export const AssetCardMeatballMenu: FC<Props> = ({
 }) => {
   const {
     boothUrl,
+    openBoothPage,
     executeAssetDeletion,
     openDataManagementDialog,
     useTrashBin,
@@ -29,6 +30,7 @@ export const AssetCardMeatballMenu: FC<Props> = ({
     <InternalAssetCardMeatballMenu
       className={className}
       boothUrl={boothUrl ?? undefined}
+      onOpenBooth={openBoothPage}
       openEditAssetDialog={openEditAssetDialog}
       openDataManagementDialog={openDataManagementDialog}
       executeAssetDeletion={executeAssetDeletion}

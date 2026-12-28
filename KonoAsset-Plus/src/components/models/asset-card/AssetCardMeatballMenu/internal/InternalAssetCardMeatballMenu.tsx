@@ -38,6 +38,7 @@ import { useInternalAssetCardMeatballMenu } from './hook'
 type Props = {
   className?: string
   boothUrl?: string
+  onOpenBooth?: () => Promise<void> | void
   openEditAssetDialog: () => void
   openDataManagementDialog: () => void
   executeAssetDeletion: () => Promise<void>
@@ -47,6 +48,7 @@ type Props = {
 export const InternalAssetCardMeatballMenu: FC<Props> = ({
   className,
   boothUrl,
+  onOpenBooth,
   openEditAssetDialog,
   openDataManagementDialog,
   executeAssetDeletion,
@@ -61,7 +63,18 @@ export const InternalAssetCardMeatballMenu: FC<Props> = ({
     onDeleteConfirmButtonClick,
   } = useInternalAssetCardMeatballMenu({ executeAssetDeletion })
 
-  const hasBoothUrl = boothUrl !== undefined
+  const hasBoothUrl = boothUrl !== undefined || onOpenBooth !== undefined
+
+  const handleOpenBooth = () => {
+    if (!hasBoothUrl) return
+    if (onOpenBooth) {
+      void onOpenBooth()
+      return
+    }
+    if (boothUrl) {
+      window.open(boothUrl, '_blank', 'noopener,noreferrer')
+    }
+  }
 
   return (
     <DropdownMenu>
@@ -77,13 +90,16 @@ export const InternalAssetCardMeatballMenu: FC<Props> = ({
       <DropdownMenuContent align="end">
         <TooltipProvider>
           <Tooltip>
-            <TooltipTrigger className="w-full" data-testid="booth-url-tooltip">
-              <DropdownMenuItem asChild disabled={!hasBoothUrl}>
-                <a href={boothUrl} target="_blank" rel="noopener noreferrer">
+            <TooltipTrigger asChild>
+              <span className="block w-full" data-testid="booth-url-tooltip">
+                <DropdownMenuItem
+                  disabled={!hasBoothUrl}
+                  onSelect={handleOpenBooth}
+                >
                   <ExternalLink className="text-card-foreground/40" />
                   {t('assetcard:more-button:open-booth')}
-                </a>
-              </DropdownMenuItem>
+                </DropdownMenuItem>
+              </span>
             </TooltipTrigger>
             <TooltipContent className={cn(hasBoothUrl && 'hidden')}>
               <p>{t('assetcard:more-button:open-booth:error-text')}</p>

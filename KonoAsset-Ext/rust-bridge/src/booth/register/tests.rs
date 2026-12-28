@@ -1,6 +1,8 @@
 use super::super::*;
 use super::backfill::backfill_thumbnails_with;
-use super::media::{thumbnail_candidates_from_booth_json, unchanged_image};
+use super::media::{
+    is_low_res_booth_thumbnail, thumbnail_candidates_from_booth_json, unchanged_image,
+};
 use super::*;
 use crate::boxes::R18;
 use sha2::{Digest, Sha256};
@@ -110,8 +112,8 @@ fn is_valid_image_file_rejects_traversal_and_empty_files() -> Result<()> {
 }
 
 #[test]
-fn thumbnail_candidates_prefer_resized_then_original() {
-    let resized = format!("https://{}/c/620x620/item.jpg", "booth.pximg.net");
+fn thumbnail_candidates_prefer_original_then_resized() {
+    let resized = format!("https://{}/c/72x72/item.jpg", "booth.pximg.net");
     let original = format!("https://{}/item.jpg", "booth.pximg.net");
     let raw = json!({
         "images": [
@@ -123,8 +125,102 @@ fn thumbnail_candidates_prefer_resized_then_original() {
     });
     assert_eq!(
         thumbnail_candidates_from_booth_json(&raw),
-        vec![resized, original]
+        vec![original, resized]
     );
+    assert!(is_low_res_booth_thumbnail(
+        "https://booth.pximg.net/c/72x72/base/i/1/a.jpg"
+    ));
+    assert!(is_low_res_booth_thumbnail(
+        "https://booth.pximg.net/c/128x128_a2/base/i/1/a.jpg"
+    ));
+    assert!(!is_low_res_booth_thumbnail(
+        "https://booth.pximg.net/c/620x620/base/i/1/a.jpg"
+    ));
+    assert!(!is_low_res_booth_thumbnail(
+        "https://booth.pximg.net/base/i/1/a.jpg"
+    ));
+}
+
+#[test]
+fn auto_capture_prefers_official_metadata_over_bad_extension_values() -> Result<()> {
+    use std::sync::{Arc, Mutex};
+
+    let _lock = crate::config::TEST_ROOT_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir()?;
+    let _guard = TestRootGuard(std::env::var_os("KONOASSET_TEST_ROOT"));
+    unsafe {
+        std::env::set_var("KONOASSET_TEST_ROOT", dir.path());
+    }
+    let lib = dir.path().join("test_konoasset_data");
+    let plugin = dir.path().join("plugin_data_test");
+    fs::create_dir_all(lib.join("metadata"))?;
+    fs::create_dir_all(lib.join("images"))?;
+    fs::create_dir_all(&plugin)?;
+    let cfg_path = dir.path().join("config.json");
+    fs::write(
+        &cfg_path,
+        serde_json::to_vec_pretty(&json!({
+            "konoasset_data_dir": lib,
+            "plugin_data_dir": plugin,
+            "port": 18322,
+            "allow_write_while_running": true,
+            "watch_dirs": [],
+            "unity_projects": []
+        }))?,
+    )?;
+    let app: crate::App = Arc::new(Mutex::new(Context::open(cfg_path)?));
+
+    let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    jpg.resize(256, 0x77);
+    let mut fetched_thumb_urls = Vec::new();
+    let orig_url = "https://booth.pximg.net/base/i/991001/original.jpg".to_string();
+    let orig_url_meta = orig_url.clone();
+
+    let res = crawl::capture_unlocked_with(
+        &app,
+        &json!({
+            "items": [{
+                "boothItemId": 991001,
+                "url": "https://shop.booth.pm/items/991001",
+                "title": "¥ 3,000",
+                "creator": "ポストする",
+                "thumbnailUrl": "https://booth.pximg.net/c/72x72/base/i/991001/tiny.jpg",
+                "source": "orders_scan",
+                "purchased": true
+            }],
+            "autoRegisterPurchased": true,
+            "allowIfRunning": true
+        }),
+        move |id| {
+            Ok(json!({
+                "boothItemId": id,
+                "title": "公式タイトル商品",
+                "creator": "公式ショップ名",
+                "categoryHint": "衣装",
+                "tags": ["VRChat", "衣装"],
+                "shopItemUrl": format!("https://official.booth.pm/items/{id}"),
+                "price": "¥ 3,000",
+                "description": "公式説明",
+                "thumbnailUrl": orig_url_meta,
+                "isAdult": false
+            }))
+        },
+        |_bid, primary| {
+            fetched_thumb_urls.push(primary.to_string());
+            Some(("jpg", jpg.clone()))
+        },
+    )?;
+
+    assert_eq!(res["capturedCount"], 1);
+    assert_eq!(res["items"][0]["title"], "公式タイトル商品");
+    assert_eq!(res["items"][0]["creator"], "公式ショップ名");
+    assert_eq!(res["items"][0]["thumbnail_url"], orig_url);
+    assert_eq!(res["autoRegistered"]["registeredCount"], 1);
+    assert_eq!(res["autoRegistered"]["added"][0]["name"], "公式タイトル商品");
+    assert_eq!(fetched_thumb_urls, vec![orig_url]);
+    Ok(())
 }
 
 struct TestRootGuard(Option<std::ffi::OsString>);

@@ -375,19 +375,31 @@
     return normalizeThumbnailUrl(first);
   }
 
-  function scoreThumbnailCandidate(url, el) {
+  function isLowResBoothThumbnailUrl(url) {
+    if (!url || typeof url !== "string") return false;
+    const m = url.match(/\/c\/(\d+)x(\d+)(?:_[a-z0-9]+)?\//i);
+    if (!m) return false;
+    const w = Number(m[1]);
+    const h = Number(m[2]);
+    return Number.isFinite(w) && Number.isFinite(h) && Math.max(w, h) < 200;
+  }
+
+  function scoreThumbnailCandidate(url, el, allowLowRes = false) {
     if (!url) return -1;
+    if (!allowLowRes && isLowResBoothThumbnailUrl(url)) return -1;
     let score = 0;
     if (url.includes("booth.pximg.net")) score += 10;
     else if (url.includes("booth.pm")) score += 4;
     const cls = `${el?.className || ""} ${url}`.toLowerCase();
     if (/(avatar|shop[_-]?icon|user[_-]?icon|circle)/.test(cls)) score -= 20;
-    if (/\/c\/\d+x\d+\//.test(url)) score += 2;
+    if (isLowResBoothThumbnailUrl(url)) score -= 6;
+    else if (/\/c\/\d+x\d+\//.test(url)) score += 2;
     return score;
   }
 
-  function extractCardThumbnailUrl(card) {
+  function extractCardThumbnailUrl(card, options = {}) {
     if (!card) return "";
+    const allowLowRes = Boolean(options.allowLowRes);
     let bestUrl = "";
     let bestScore = -1;
 
@@ -403,7 +415,7 @@
       for (const raw of rawCandidates) {
         const url = normalizeThumbnailUrl(raw);
         if (!url) continue;
-        const score = scoreThumbnailCandidate(url, img);
+        const score = scoreThumbnailCandidate(url, img, allowLowRes);
         if (score > bestScore) {
           bestScore = score;
           bestUrl = url;
@@ -415,7 +427,7 @@
     for (const node of [card, ...card.querySelectorAll('[style*="background-image"]')]) {
       const url = extractUrlFromStyle(node.getAttribute?.("style") || "");
       if (!url) continue;
-      const score = scoreThumbnailCandidate(url, node);
+      const score = scoreThumbnailCandidate(url, node, allowLowRes);
       if (score > bestScore) {
         bestScore = score;
         bestUrl = url;
@@ -431,11 +443,17 @@
     /キャンセル|返金済|返金完了|支払い待ち|支払待ち|未払い|決済待ち|cancelled|canceled|refunded|awaiting payment/i;
   const ORDER_COMPLETED_RE =
     /支払済|支払い済|支払完了|支払い完了|発送済|発送完了|取引完了|入金済|入金完了|購入完了|受け取り完了|受取完了|payment complete|paid|shipped|delivered|completed/i;
+  const PRICE_ONLY_RE =
+    /^(?:[¥￥$€£]\s*\d[\d,]*(?:\s*(?:円|JPY|USD))?|\d[\d,]*\s*(?:円|JPY|USD))$/i;
+  const UI_NOISE_TEXT_RE =
+    /^(?:無料|free|ダウンロード|download|ポストする|post|ツイート|tweet|シェア|share|詳細を見る|詳細|注文詳細|領収書|購入済み|purchased|ギフト|gift|ショップを見る|ショップへ|メッセージ|お問い合わせ|boost|ブースト|スキ!?|スキ済み)$/i;
+  const ORDER_META_LINE_RE =
+    /^(?:注文日時|注文番号|お支払い|支払方法|合計|小計|送料|order\s*date|order\s*#?|payment|total)\s*[:：]?/i;
   const EXCLUDED_ANCESTOR_SEL =
     'nav, header, aside, footer, .recommendations, .related-items, [class*="recommend"]';
   const CARD_ANCESTOR_SEL =
     "li, article, tr, .order, .order-item, .library-item, .gift, .sheet";
-  const ORDER_CACHE_KEY = "booth_order_items_cache_v1";
+  const ORDER_CACHE_KEY = "booth_order_items_cache_v2";
   const ORDER_CACHE_MAX_ENTRIES = 500;
   const ORDER_FETCH_DELAY_MS = 250;
   const MAX_ORDERS_PER_SCAN = 40;
@@ -443,6 +461,54 @@
   function getNodeText(el) {
     if (!el) return "";
     return String(el.innerText || el.textContent || "");
+  }
+
+  function isInvalidTitleText(raw) {
+    const text = String(raw || "").replace(/\s+/g, " ").trim();
+    if (text.length < 2) return true;
+    if (PRICE_ONLY_RE.test(text)) return true;
+    if (UI_NOISE_TEXT_RE.test(text)) return true;
+    if (ORDER_COMPLETED_RE.test(text) && text.length <= 24) return true;
+    if (ORDER_CANCELLED_RE.test(text) && text.length <= 24) return true;
+    if (ORDER_META_LINE_RE.test(text)) return true;
+    if (/^\d{4}\/\d{2}\/\d{2}/.test(text)) return true;
+    if (text.includes("ダウンロード") && text.length <= 24) return true;
+    return false;
+  }
+
+  function extractShopCreatorFromCard(card, origin = location.origin) {
+    if (!card || typeof card.querySelectorAll !== "function") return "";
+    for (const a of Array.from(card.querySelectorAll("a[href]"))) {
+      const rawHref = a.getAttribute?.("href") || a.href || "";
+      if (!rawHref) continue;
+      let parsed;
+      try {
+        parsed = new URL(rawHref, origin);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") continue;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        !host.endsWith(".booth.pm") ||
+        host === "accounts.booth.pm" ||
+        host === "manage.booth.pm" ||
+        host === "booth.pm"
+      ) {
+        continue;
+      }
+      if (
+        parsed.pathname.includes("/items/") ||
+        parsed.pathname.includes("/orders/") ||
+        parsed.pathname.includes("/downloadables/")
+      ) {
+        continue;
+      }
+      const label = getNodeText(a).replace(/\s+/g, " ").trim();
+      if (!label || UI_NOISE_TEXT_RE.test(label) || PRICE_ONLY_RE.test(label)) continue;
+      return label.slice(0, 120);
+    }
+    return "";
   }
 
   function isOrderDetailPath(pathname) {
@@ -480,27 +546,28 @@
 
   function extractFallbackTitleFromCard(card) {
     if (!card) return "";
-    const heading = card.querySelector(
-      'h2, h3, .font-bold, .item-name, [class*="caption1"], [class*="title"]'
+    const headings = Array.from(
+      card.querySelectorAll?.(
+        'h2, h3, .item-name, [class*="item-name"], [class*="caption1"], [class*="title"]'
+      ) || []
     );
-    const headingText = heading ? getNodeText(heading).trim() : "";
-    if (headingText && headingText.length >= 2 && !ORDER_COMPLETED_RE.test(headingText)) {
-      return headingText.slice(0, 200);
+    for (const heading of headings) {
+      const headingText = getNodeText(heading).replace(/\s+/g, " ").trim();
+      if (!isInvalidTitleText(headingText)) {
+        return headingText.slice(0, 200);
+      }
     }
     const lines = getNodeText(card)
       .split(/\r?\n/)
       .map((s) => s.trim())
-      .filter((s) => s.length >= 2)
-      .filter((s) => !ORDER_COMPLETED_RE.test(s))
-      .filter((s) => !ORDER_CANCELLED_RE.test(s))
-      .filter((s) => !/^(?:注文日時|注文番号|order\s*date|order\s*#?)\s*[:：]?/i.test(s))
-      .filter((s) => !/^\d{4}\/\d{2}\/\d{2}/.test(s));
+      .filter((s) => !isInvalidTitleText(s));
     return (lines[0] || "").slice(0, 200);
   }
 
   function extractItemsFromRoot(root, options = {}) {
     if (!root || typeof root.querySelectorAll !== "function") return [];
     const pathname = String(options.pathname ?? location.pathname ?? "");
+    const origin = String(options.origin ?? location.origin ?? "https://accounts.booth.pm");
     const allowFallbackScope = options.allowFallbackScope !== false;
     const isOrdersPage = pathname.includes("/orders");
     const isDetailPage = isOrderDetailPath(pathname);
@@ -524,6 +591,7 @@
         ORDER_COMPLETED_RE.test(pageText));
 
     const map = new Map();
+    const anchorTitleIds = new Set();
     links.forEach((a) => {
       const href = a.href || a.getAttribute?.("href") || "";
       const m = href.match(ITEM_URL_RE);
@@ -540,15 +608,13 @@
         if (!cardCompleted && !pageCompleted) return;
       }
 
-      const rawTitle = (a.textContent || "").trim();
-      const title =
-        rawTitle && rawTitle.length >= 2 && !rawTitle.includes("ダウンロード")
-          ? rawTitle
-          : card.querySelector?.('h2, h3, .font-bold, .item-name, [class*="caption1"]')?.textContent?.trim() ||
-            "";
+      const rawTitle = (a.textContent || "").replace(/\s+/g, " ").trim();
+      const hasValidAnchorTitle = !isInvalidTitleText(rawTitle);
+      const title = hasValidAnchorTitle
+        ? rawTitle.slice(0, 200)
+        : extractFallbackTitleFromCard(card);
 
-      const shopLink = card.querySelector?.('a[href*=".booth.pm"]:not([href*="/items/"])');
-      const creator = shopLink?.textContent?.trim() || "";
+      const creator = extractShopCreatorFromCard(card, origin);
       const thumbnailUrl = extractCardThumbnailUrl(card);
       const normalizedUrl = href.startsWith("http")
         ? href.split("?")[0]
@@ -556,13 +622,19 @@
 
       const prev = map.get(bid);
       if (prev) {
-        if (!prev.title && title) prev.title = title;
+        if (hasValidAnchorTitle && (!anchorTitleIds.has(bid) || !prev.title)) {
+          prev.title = title;
+          anchorTitleIds.add(bid);
+        } else if (!prev.title && title) {
+          prev.title = title;
+        }
         if (!prev.creator && creator) prev.creator = creator;
         if (!prev.thumbnailUrl && thumbnailUrl) prev.thumbnailUrl = thumbnailUrl;
         if (!prev.url && normalizedUrl) prev.url = normalizedUrl;
         return;
       }
 
+      if (hasValidAnchorTitle) anchorTitleIds.add(bid);
       map.set(bid, {
         boothItemId: bid,
         url: normalizedUrl,
@@ -615,8 +687,9 @@
       if (!hasDownload && !ORDER_COMPLETED_RE.test(cardText)) continue;
 
       seen.add(orderId);
-      const thumbnailUrl = extractCardThumbnailUrl(card);
-      const thumbMatch = thumbnailUrl.match(THUMB_ITEM_ID_RE);
+      const rawThumbnailUrl = extractCardThumbnailUrl(card, { allowLowRes: true });
+      const thumbnailUrl = isLowResBoothThumbnailUrl(rawThumbnailUrl) ? "" : rawThumbnailUrl;
+      const thumbMatch = rawThumbnailUrl.match(THUMB_ITEM_ID_RE);
       const fallbackItemId = thumbMatch ? Number(thumbMatch[1]) : null;
       const fallbackTitle = extractFallbackTitleFromCard(card);
       cards.push({
@@ -1003,8 +1076,13 @@
       resolveOrderCards,
       mergeItemsById,
       extractFallbackTitleFromCard,
+      extractShopCreatorFromCard,
+      extractCardThumbnailUrl,
+      isInvalidTitleText,
+      isLowResBoothThumbnailUrl,
       isOrderDetailPath,
       isOrdersListPath,
+      ORDER_CACHE_KEY,
       ORDER_CANCELLED_RE,
       ORDER_COMPLETED_RE,
     };

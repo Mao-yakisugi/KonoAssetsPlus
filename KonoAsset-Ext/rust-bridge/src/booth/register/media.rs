@@ -106,6 +106,27 @@ pub(crate) fn is_valid_image_file(images_dir: &Path, filename: &str) -> bool {
     }
 }
 
+/// BOOTH CDN のリサイズURL（`/c/72x72/...` や `/c/128x128_a2/...`）が極小サムネイルかを判定する。
+pub(crate) fn is_low_res_booth_thumbnail(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let Some(pos) = lower.find("/c/") else {
+        return false;
+    };
+    let rest = &lower[pos + 3..];
+    let Some(end) = rest.find('/') else {
+        return false;
+    };
+    let seg = &rest[..end];
+    let dim_part = seg.split('_').next().unwrap_or(seg);
+    let Some((w_str, h_str)) = dim_part.split_once('x') else {
+        return false;
+    };
+    let (Ok(w), Ok(h)) = (w_str.parse::<u32>(), h_str.parse::<u32>()) else {
+        return false;
+    };
+    w.max(h) < 200
+}
+
 pub(super) fn thumbnail_candidates_from_booth_json(raw: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let Some(first) = raw
@@ -115,7 +136,7 @@ pub(super) fn thumbnail_candidates_from_booth_json(raw: &Value) -> Vec<String> {
     else {
         return out;
     };
-    for key in ["resized", "original"] {
+    for key in ["original", "resized"] {
         if let Some(u) = first.get(key).and_then(Value::as_str) {
             let trimmed = u.trim();
             if trimmed.starts_with("https://") && !out.iter().any(|x| x == trimmed) {
@@ -160,28 +181,32 @@ pub(crate) fn fetch_thumbnail_with_fallback(
     primary_url: &str,
 ) -> Option<(&'static str, Vec<u8>)> {
     let primary = primary_url.trim();
+    let primary_low_res = !primary.is_empty() && is_low_res_booth_thumbnail(primary);
     if !primary.is_empty()
+        && !primary_low_res
         && let Some(img) = download_verified_image(primary)
     {
         return Some(img);
     }
-    if bid <= 0 {
-        return None;
+    if bid > 0 {
+        match web::booth(bid) {
+            Ok(raw) => {
+                for candidate in thumbnail_candidates_from_booth_json(&raw) {
+                    if !primary_low_res && candidate == primary {
+                        continue;
+                    }
+                    if let Some(img) = download_verified_image(&candidate) {
+                        return Some(img);
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("[booth-thumbnail] booth json fallback failed: id={bid} err={err}");
+            }
+        }
     }
-    let raw = match web::booth(bid) {
-        Ok(v) => v,
-        Err(err) => {
-            eprintln!("[booth-thumbnail] booth json fallback failed: id={bid} err={err}");
-            return None;
-        }
-    };
-    for candidate in thumbnail_candidates_from_booth_json(&raw) {
-        if candidate == primary {
-            continue;
-        }
-        if let Some(img) = download_verified_image(&candidate) {
-            return Some(img);
-        }
+    if primary_low_res {
+        return download_verified_image(primary);
     }
     None
 }

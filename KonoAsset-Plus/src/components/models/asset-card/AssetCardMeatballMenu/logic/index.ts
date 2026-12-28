@@ -33,3 +33,14 @@ export const fetchBoothUrl = async (id: number): Promise<string | null> => {
 
   return result.data
 }
+
+export const openBoothUrl = async (id: number): Promise<string | null> => {
+  const result = await commands.openBoothUrl(id)
+
+  if (result.status === 'error') {
+    console.error(`Failed to open BOOTH URL for item ${id}: ${result.error}`)
+    return result.error
+  }
+
+  return null
+}

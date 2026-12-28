@@ -2,7 +2,7 @@ import { useLocalization } from '@/hooks/use-localization'
 import { useToast } from '@/hooks/use-toast'
 import { useAssetSummaryViewStore } from '@/stores/AssetSummaryViewStore'
 import { useCallback, useContext, useEffect, useState } from 'react'
-import { deleteAsset, fetchBoothUrl } from '../logic'
+import { deleteAsset, fetchBoothUrl, openBoothUrl } from '../logic'
 import { PreferenceContext } from '@/components/context/PreferenceContext'
 import { useDataManagementDialogStore } from '@/stores/dialogs/DataManagementDialogStore'
 
@@ -13,6 +13,7 @@ type Props = {
 
 type ReturnProps = {
   boothUrl: string | null
+  openBoothPage: (() => Promise<void>) | undefined
   executeAssetDeletion: () => Promise<void>
   openDataManagementDialog: () => void
   useTrashBin: boolean
@@ -51,6 +52,18 @@ export const useAssetCardMeatballMenu = ({
     })
   }, [id, deleteAssetSummaryFromFrontend, toast, t])
 
+  const openBoothPage = useCallback(async () => {
+    if (boothItemID === undefined) return
+    const error = await openBoothUrl(boothItemID)
+    if (error !== null) {
+      toast({
+        title: t('assetcard:more-button:open-booth'),
+        description: error,
+        variant: 'destructive',
+      })
+    }
+  }, [boothItemID, toast, t])
+
   useEffect(() => {
     if (boothItemID === undefined) {
       setBoothUrl(null)
@@ -62,6 +75,7 @@ export const useAssetCardMeatballMenu = ({
 
   return {
     boothUrl,
+    openBoothPage: boothItemID !== undefined ? openBoothPage : undefined,
     executeAssetDeletion,
     openDataManagementDialog: () => openDataManagementDialog(id),
     useTrashBin: preference.useTrashBin,

@@ -40,6 +40,7 @@ export const commands = {
 	getAssetInfoFromBooth: (boothItemId: number) => typedError<BoothAssetInfo, string>(__TAURI_INVOKE("get_asset_info_from_booth", { boothItemId })),
 	resolvePximgFilename: (url: string) => typedError<string, string>(__TAURI_INVOKE("resolve_pximg_filename", { url })),
 	getBoothUrl: (id: number) => typedError<string, string>(__TAURI_INVOKE("get_booth_url", { id })),
+	openBoothUrl: (id: number) => typedError<null, string>(__TAURI_INVOKE("open_booth_url", { id })),
 	checkForUpdate: () => typedError<boolean, string>(__TAURI_INVOKE("check_for_update")),
 	getPlusUpdaterStatus: () => typedError<PlusUpdaterStatus, string>(__TAURI_INVOKE("get_plus_updater_status")),
 	checkForUpdateManual: () => typedError<ManualUpdateCheckResult, string>(__TAURI_INVOKE("check_for_update_manual")),

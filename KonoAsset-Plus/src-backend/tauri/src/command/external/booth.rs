@@ -54,6 +54,17 @@ pub async fn resolve_pximg_filename(
     })
 }
 
+fn build_booth_item_url(booth_lang_code: &str, id: u64) -> Result<String, String> {
+    if id == 0 {
+        return Err("Invalid BOOTH item ID".to_string());
+    }
+    let lang = booth_lang_code.trim();
+    if lang.is_empty() || !lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("Invalid BOOTH language code".to_string());
+    }
+    Ok(format!("https://booth.pm/{}/items/{}", lang, id))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_booth_url(
@@ -66,7 +77,39 @@ pub async fn get_booth_url(
     };
 
     let booth_lang_code = app_lang_code.booth_lang_code();
-    let booth_url = format!("https://booth.pm/{}/items/{}", booth_lang_code, id);
+    build_booth_item_url(booth_lang_code, id)
+}
 
-    Ok(booth_url)
+#[tauri::command]
+#[specta::specta]
+pub async fn open_booth_url(
+    preference: State<'_, Arc<Mutex<PreferenceStore>>>,
+    id: u64,
+) -> Result<(), String> {
+    let app_lang_code = {
+        let preference = preference.lock().await;
+        preference.language.clone()
+    };
+
+    let booth_url = build_booth_item_url(app_lang_code.booth_lang_code(), id)?;
+    file::open_external_url(&booth_url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_booth_item_url;
+
+    #[test]
+    fn builds_valid_booth_item_url_and_rejects_zero_id() {
+        assert_eq!(
+            build_booth_item_url("ja", 6833178),
+            Ok("https://booth.pm/ja/items/6833178".to_string())
+        );
+        assert_eq!(
+            build_booth_item_url("en", 12345),
+            Ok("https://booth.pm/en/items/12345".to_string())
+        );
+        assert!(build_booth_item_url("ja", 0).is_err());
+        assert!(build_booth_item_url("../evil", 12345).is_err());
+    }
 }

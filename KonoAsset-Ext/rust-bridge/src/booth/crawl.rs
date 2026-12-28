@@ -102,7 +102,7 @@ fn parse_metadata(id: i64, raw: Value) -> Result<Value> {
         json!({"boothItemId":id,"title":field(&raw,"name"),"creator":field(shop,"name"),
         "categoryHint":field(&raw["category"],"name"),"tags":tags,"shopItemUrl":url,
         "price":field(&raw,"price"),"description":field(&raw,"description"),
-        "thumbnailUrl":if flag(image,"resized",false){string(&image["resized"])}else{string(&image["original"])},
+        "thumbnailUrl":if flag(image,"original",false){string(&image["original"])}else{string(&image["resized"])},
         "isAdult":flag(&raw,"is_adult",false)}),
     )
 }
@@ -258,6 +258,7 @@ fn capture_item_with_meta(
     let mut tags = clean(&raw["tags"]);
     let mut adult = flag(raw, "isAdult", false) || flag(raw, "is_adult", false);
     if let Some(m) = prefetched_meta {
+        // BOOTH 公式 API の正確な商品名・ショップ名・高画質サムネ（original）を優先採用する。
         for (value, key) in fields.iter_mut().zip([
             "title",
             "creator",
@@ -266,12 +267,14 @@ fn capture_item_with_meta(
             "thumbnailUrl",
             "description",
         ]) {
-            if value.is_empty() {
-                *value = field(m, key)
+            let official = field(m, key);
+            if !official.is_empty() {
+                *value = official;
             }
         }
-        if tags.is_empty() {
-            tags = clean(&m["tags"])
+        let official_tags = clean(&m["tags"]);
+        if !official_tags.is_empty() {
+            tags = official_tags;
         }
         adult |= m["isAdult"] == true;
         url = preferred_url(&url, string(&m["shopItemUrl"]), Some(id));
@@ -382,9 +385,12 @@ where
             booth_id(&raw["boothItemId"]).map(|id| (id, normalize_url(url, Some(id))))
         };
         let Some((id, url)) = pair else { continue };
+        let source = string(&raw["source"]);
         let needs_meta = ["title", "creator", "thumbnailUrl", "description"]
             .iter()
             .any(|k| field(raw, k).is_empty())
+            || matches!(source, "orders_scan" | "library_scan")
+            || register::is_low_res_booth_thumbnail(&field(raw, "thumbnailUrl"))
             || !record::shop_url(&url);
         let prefetched = if needs_meta {
             meta_fetcher(id).ok()

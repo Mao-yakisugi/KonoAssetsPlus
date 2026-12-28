@@ -197,6 +197,7 @@ test("注文履歴一覧(/orders)の『発送完了』カードを検出し、�
   assert.equal(cards[0].orderUrl, "https://accounts.booth.pm/orders/100001");
   assert.equal(cards[0].fallbackItemId, 6123456);
   assert.equal(cards[0].fallbackTitle, "Fin Ears [ ルルネ+]");
+  assert.equal(cards[0].thumbnailUrl, "");
   assert.equal(cards[1].orderId, "100005");
   assert.equal(cards[1].fallbackItemId, 6123459);
 });
@@ -318,4 +319,66 @@ test("注文詳細ページ(/orders/123)直接訪問で『発送完了』ヘッ�
   ]);
   const cancelledItems = exports.scanLibraryOrOrdersPage(cancelledDoc, "/orders/555556");
   assert.equal(cancelledItems.length, 0);
+});
+
+test("注文詳細ページの価格(.font-bold)・X共有リンク(ポストする)・72x72極小サムネを除外し、正しい商品名とショップ名を抽出する", () => {
+  const { exports } = loadContentBoothExports({ pathname: "/orders/777777" });
+
+  assert.equal(exports.ORDER_CACHE_KEY, "booth_order_items_cache_v2");
+  assert.equal(exports.isInvalidTitleText("¥ 3,000"), true);
+  assert.equal(exports.isInvalidTitleText("￥ 700"), true);
+  assert.equal(exports.isInvalidTitleText("ポストする"), true);
+  assert.equal(exports.isInvalidTitleText("Fin Ears [ ルルネ+]"), false);
+  assert.equal(
+    exports.isLowResBoothThumbnailUrl("https://booth.pximg.net/c/72x72_a2/base/i/6833178/thumb.jpg"),
+    true
+  );
+  assert.equal(
+    exports.isLowResBoothThumbnailUrl("https://booth.pximg.net/base/i/6833178/original.jpg"),
+    false
+  );
+
+  // 実機の注文詳細画面と同じ構造: 画像リンク(空テキスト)が先、価格が .font-bold、X共有リンクに booth.pm が含まれテキストが「ポストする」
+  const realOrderDoc = makeNode("div", {}, [
+    makeNode("div", { className: "header", text: "発送完了" }),
+    makeNode("div", { className: "sheet" }, [
+      makeNode("a", { href: "https://realshop.booth.pm/items/6833178" }, [
+        makeNode("img", { src: "https://booth.pximg.net/c/72x72/base/i/6833178/small.jpg" }),
+      ]),
+      makeNode("div", { className: "font-bold", text: "¥ 500" }),
+      makeNode("a", {
+        href: "https://twitter.com/intent/tweet?text=bought&url=https%3A%2F%2Frealshop.booth.pm%2Fitems%2F6833178",
+        text: "ポストする",
+      }),
+      makeNode("a", { href: "https://realshop.booth.pm/items/6833178", text: "サメ耳アクセサリー" }),
+      makeNode("a", { href: "https://realshop.booth.pm/", text: "RealShop公式" }),
+      makeNode("a", { href: "/downloadables/99999", text: "ダウンロード" }),
+    ]),
+    // タイトルリンクが空テキストのみの場合も価格(.font-bold)は拾わない
+    makeNode("div", { className: "sheet" }, [
+      makeNode("a", { href: "https://onlyprice.booth.pm/items/6833179" }, [
+        makeNode("img", { src: "https://booth.pximg.net/c/72x72/base/i/6833179/small.jpg" }),
+      ]),
+      makeNode("div", { className: "font-bold", text: "￥ 3,000" }),
+      makeNode("a", {
+        href: "https://x.com/intent/post?url=https://onlyprice.booth.pm/",
+        text: "ポストする",
+      }),
+    ]),
+  ]);
+
+  const items = exports.extractItemsFromRoot(realOrderDoc, {
+    pathname: "/orders/777777",
+    source: "orders_scan",
+  });
+  assert.equal(items.length, 2);
+  assert.equal(items[0].boothItemId, 6833178);
+  assert.equal(items[0].title, "サメ耳アクセサリー");
+  assert.equal(items[0].creator, "RealShop公式");
+  assert.equal(items[0].thumbnailUrl, "");
+
+  assert.equal(items[1].boothItemId, 6833179);
+  assert.equal(items[1].title, "");
+  assert.equal(items[1].creator, "");
+  assert.equal(items[1].thumbnailUrl, "");
 });

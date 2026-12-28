@@ -10,7 +10,7 @@ pub(crate) use backfill::backfill_thumbnails_unlocked;
 #[cfg(test)]
 pub(super) use backfill::backfill_thumbnails_unlocked_with;
 use media::Staged;
-pub(super) use media::fetch_thumbnail_with_fallback;
+pub(super) use media::{fetch_thumbnail_with_fallback, is_low_res_booth_thumbnail};
 pub(crate) use media::{is_valid_image_file, mark_adult, sniff_image_ext};
 
 type ThumbCache = HashMap<i64, Option<(&'static str, Vec<u8>)>>;

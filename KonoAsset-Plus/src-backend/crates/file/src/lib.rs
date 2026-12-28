@@ -16,7 +16,7 @@ pub use cleanup::DeleteOnDrop;
 pub use error::*;
 pub use image_util::{optimize_thumbnails, resize_and_encode_with_jpeg};
 pub use list::*;
-pub use open::open_in_file_manager;
+pub use open::{open_external_url, open_in_file_manager};
 
 /// シンボリックリンクおよび禁止リパースポイントかを判定する（OneDrive の Cloud Files 属性のみ許可）。
 pub fn is_disallowed_reparse_point(path: &std::path::Path, meta: &std::fs::Metadata) -> bool {
