@@ -73,6 +73,7 @@ async function ensurePortAuthForRequest(port, token) {
 
 async function fetchBridgeWithResync(path, options = {}) {
   const reqOptions = { ...options, redirect: "error" };
+  reqOptions.credentials = "omit";
   const token = extractRequestToken(reqOptions.headers);
   let port = await getBridgePort();
   // F-01 / F-06: トークン未設定時でも対象ポートが正規 konoasset-bridge であることを確認し、
@@ -134,6 +135,7 @@ async function performAutoPairExtension() {
       const res = await fetch(`http://127.0.0.1:${port}/api/extension/pairing/claim`, {
         method: "POST",
         redirect: "error",
+        credentials: "omit",
         headers: { "Content-Type": "application/json" },
         body: "{}",
       });

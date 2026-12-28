@@ -425,38 +425,151 @@
   }
 
   // --- 2. ライブラリ / 購入履歴ページのスキャンパネル ---
-  function scanLibraryOrOrdersPage() {
+  const ORDER_URL_RE = /\/orders\/(\d{4,16})(?:[/?#]|$)/;
+  const THUMB_ITEM_ID_RE = /\/i\/(\d{4,12})\//;
+  const ORDER_CANCELLED_RE =
+    /キャンセル|返金済|返金完了|支払い待ち|支払待ち|未払い|決済待ち|cancelled|canceled|refunded|awaiting payment/i;
+  const ORDER_COMPLETED_RE =
+    /支払済|支払い済|支払完了|支払い完了|発送済|発送完了|取引完了|入金済|入金完了|購入完了|受け取り完了|受取完了|payment complete|paid|shipped|delivered|completed/i;
+  const EXCLUDED_ANCESTOR_SEL =
+    'nav, header, aside, footer, .recommendations, .related-items, [class*="recommend"]';
+  const CARD_ANCESTOR_SEL =
+    "li, article, tr, .order, .order-item, .library-item, .gift, .sheet";
+  const ORDER_CACHE_KEY = "booth_order_items_cache_v1";
+  const ORDER_CACHE_MAX_ENTRIES = 500;
+  const ORDER_FETCH_DELAY_MS = 250;
+  const MAX_ORDERS_PER_SCAN = 40;
+
+  function getNodeText(el) {
+    if (!el) return "";
+    return String(el.innerText || el.textContent || "");
+  }
+
+  function isOrderDetailPath(pathname) {
+    return ORDER_URL_RE.test(String(pathname || ""));
+  }
+
+  function isOrdersListPath(pathname) {
+    const p = String(pathname || "");
+    return p.includes("/orders") && !isOrderDetailPath(p);
+  }
+
+  function countDistinctOrderLinks(container) {
+    if (!container || typeof container.querySelectorAll !== "function") return 0;
+    const ids = new Set();
+    for (const a of Array.from(container.querySelectorAll('a[href*="/orders/"]'))) {
+      const raw = a.getAttribute?.("href") || a.href || "";
+      const m = raw.match(ORDER_URL_RE);
+      if (m) ids.add(m[1]);
+      if (ids.size > 1) return ids.size;
+    }
+    return ids.size;
+  }
+
+  function resolveSingleOrderCard(anchor) {
+    if (!anchor) return null;
+    const closestCard = anchor.closest?.(CARD_ANCESTOR_SEL);
+    if (closestCard && countDistinctOrderLinks(closestCard) <= 1) {
+      return closestCard;
+    }
+    if (anchor.parentElement && countDistinctOrderLinks(anchor.parentElement) <= 1) {
+      return anchor.parentElement;
+    }
+    return anchor;
+  }
+
+  function extractFallbackTitleFromCard(card) {
+    if (!card) return "";
+    const heading = card.querySelector(
+      'h2, h3, .font-bold, .item-name, [class*="caption1"], [class*="title"]'
+    );
+    const headingText = heading ? getNodeText(heading).trim() : "";
+    if (headingText && headingText.length >= 2 && !ORDER_COMPLETED_RE.test(headingText)) {
+      return headingText.slice(0, 200);
+    }
+    const lines = getNodeText(card)
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2)
+      .filter((s) => !ORDER_COMPLETED_RE.test(s))
+      .filter((s) => !ORDER_CANCELLED_RE.test(s))
+      .filter((s) => !/^(?:注文日時|注文番号|order\s*date|order\s*#?)\s*[:：]?/i.test(s))
+      .filter((s) => !/^\d{4}\/\d{2}\/\d{2}/.test(s));
+    return (lines[0] || "").slice(0, 200);
+  }
+
+  function extractItemsFromRoot(root, options = {}) {
+    if (!root || typeof root.querySelectorAll !== "function") return [];
+    const pathname = String(options.pathname ?? location.pathname ?? "");
+    const allowFallbackScope = options.allowFallbackScope !== false;
+    const isOrdersPage = pathname.includes("/orders");
+    const isDetailPage = isOrderDetailPath(pathname);
+
+    let links = Array.from(
+      root.querySelectorAll(
+        'main a[href*="/items/"], .library a[href*="/items/"], .orders a[href*="/items/"]'
+      )
+    );
+    if (!links.length && allowFallbackScope) {
+      links = Array.from(root.querySelectorAll('a[href*="/items/"]'));
+    }
+
+    const pageRoot = root.querySelector?.("main") || root.body || root;
+    const pageText = isDetailPage ? getNodeText(pageRoot) : "";
+    const pageCancelled = isDetailPage && ORDER_CANCELLED_RE.test(pageText);
+    const pageCompleted =
+      isDetailPage &&
+      !pageCancelled &&
+      (Boolean(root.querySelector?.('a[href*="/downloadables/"]')) ||
+        ORDER_COMPLETED_RE.test(pageText));
+
     const map = new Map();
-    const links = document.querySelectorAll('main a[href*="/items/"], .library a[href*="/items/"], .orders a[href*="/items/"]');
     links.forEach((a) => {
-      const href = a.href || "";
+      const href = a.href || a.getAttribute?.("href") || "";
       const m = href.match(ITEM_URL_RE);
       if (!m) return;
       const bid = Number(m[1]);
-      if (map.has(bid)) return;
 
-      if (a.closest("nav, aside, footer, .recommendations, .related-items")) return;
-      const card = a.closest("li, article, tr, .order, .library-item, .gift") || a.parentElement;
-      if (!card || /キャンセル|返金済み|支払い待ち|cancelled|refunded|awaiting payment/i.test(card.innerText)) return;
-      if (location.pathname.includes("/orders") && !card.querySelector('a[href*="/downloadables/"]') &&
-          !/支払済|発送済|取引完了|入金済|payment complete|shipped/i.test(card.innerText)) return;
-      const rawTitle = a.textContent.trim();
+      if (a.closest?.(EXCLUDED_ANCESTOR_SEL)) return;
+      const card = a.closest?.(CARD_ANCESTOR_SEL) || a.parentElement;
+      const cardText = getNodeText(card);
+      if (!card || ORDER_CANCELLED_RE.test(cardText) || pageCancelled) return;
+      if (isOrdersPage) {
+        const hasDownload = Boolean(card.querySelector?.('a[href*="/downloadables/"]'));
+        const cardCompleted = hasDownload || ORDER_COMPLETED_RE.test(cardText);
+        if (!cardCompleted && !pageCompleted) return;
+      }
+
+      const rawTitle = (a.textContent || "").trim();
       const title =
         rawTitle && rawTitle.length >= 2 && !rawTitle.includes("ダウンロード")
           ? rawTitle
-          : card?.querySelector("h2, h3, .font-bold, .item-name")?.textContent?.trim() || "";
+          : card.querySelector?.('h2, h3, .font-bold, .item-name, [class*="caption1"]')?.textContent?.trim() ||
+            "";
 
-      const shopLink = card?.querySelector('a[href*=".booth.pm"]:not([href*="/items/"])');
+      const shopLink = card.querySelector?.('a[href*=".booth.pm"]:not([href*="/items/"])');
       const creator = shopLink?.textContent?.trim() || "";
       const thumbnailUrl = extractCardThumbnailUrl(card);
+      const normalizedUrl = href.startsWith("http")
+        ? href.split("?")[0]
+        : `https://booth.pm/ja/items/${bid}`;
+
+      const prev = map.get(bid);
+      if (prev) {
+        if (!prev.title && title) prev.title = title;
+        if (!prev.creator && creator) prev.creator = creator;
+        if (!prev.thumbnailUrl && thumbnailUrl) prev.thumbnailUrl = thumbnailUrl;
+        if (!prev.url && normalizedUrl) prev.url = normalizedUrl;
+        return;
+      }
 
       map.set(bid, {
         boothItemId: bid,
-        url: href.split("?")[0],
+        url: normalizedUrl,
         title,
         creator,
         purchased: true,
-        source: "library_scan",
+        source: options.source || "library_scan",
         thumbnailUrl,
         tags: [],
       });
@@ -464,47 +577,281 @@
     return Array.from(map.values());
   }
 
+  function scanLibraryOrOrdersPage(root = document, pathname = location.pathname) {
+    return extractItemsFromRoot(root, {
+      pathname,
+      allowFallbackScope: true,
+      source: "library_scan",
+    });
+  }
+
+  function scanOrderSummaryCards(root = document, origin = location.origin) {
+    if (!root || typeof root.querySelectorAll !== "function") return [];
+    const seen = new Set();
+    const cards = [];
+    const links = Array.from(root.querySelectorAll('a[href*="/orders/"]'));
+    for (const a of links) {
+      if (cards.length >= MAX_ORDERS_PER_SCAN) break;
+      if (a.closest?.(EXCLUDED_ANCESTOR_SEL)) continue;
+      const rawHref = a.getAttribute?.("href") || a.href || "";
+      const m = rawHref.match(ORDER_URL_RE);
+      if (!m) continue;
+      const orderId = m[1];
+      if (seen.has(orderId)) continue;
+
+      let orderUrl;
+      try {
+        const parsed = new URL(rawHref, origin);
+        if (parsed.origin !== origin) continue;
+        orderUrl = `${parsed.origin}${parsed.pathname}`;
+      } catch {
+        continue;
+      }
+
+      const card = resolveSingleOrderCard(a);
+      const cardText = getNodeText(card);
+      if (ORDER_CANCELLED_RE.test(cardText)) continue;
+      const hasDownload = Boolean(card.querySelector?.('a[href*="/downloadables/"]'));
+      if (!hasDownload && !ORDER_COMPLETED_RE.test(cardText)) continue;
+
+      seen.add(orderId);
+      const thumbnailUrl = extractCardThumbnailUrl(card);
+      const thumbMatch = thumbnailUrl.match(THUMB_ITEM_ID_RE);
+      const fallbackItemId = thumbMatch ? Number(thumbMatch[1]) : null;
+      const fallbackTitle = extractFallbackTitleFromCard(card);
+      cards.push({
+        orderId,
+        orderUrl,
+        thumbnailUrl,
+        fallbackItemId,
+        fallbackTitle,
+      });
+    }
+    return cards;
+  }
+
+  async function loadOrderCache() {
+    if (typeof chrome === "undefined" || !chrome?.storage?.local?.get) return {};
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.get({ [ORDER_CACHE_KEY]: {} }, (st) => {
+          const raw = st?.[ORDER_CACHE_KEY];
+          resolve(raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {});
+        });
+      } catch {
+        resolve({});
+      }
+    });
+  }
+
+  async function saveOrderCache(cache) {
+    if (typeof chrome === "undefined" || !chrome?.storage?.local?.set) return;
+    const entries = Object.entries(cache || {});
+    if (entries.length > ORDER_CACHE_MAX_ENTRIES) {
+      entries.sort((a, b) => Number(b[1]?.cachedAt || 0) - Number(a[1]?.cachedAt || 0));
+      entries.length = ORDER_CACHE_MAX_ENTRIES;
+    }
+    const trimmed = Object.fromEntries(entries);
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.set({ [ORDER_CACHE_KEY]: trimmed }, () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function mergeItemsById(lists) {
+    const map = new Map();
+    for (const list of lists) {
+      for (const item of list || []) {
+        const bid = Number(item?.boothItemId);
+        if (!Number.isFinite(bid) || bid <= 0) continue;
+        const prev = map.get(bid);
+        if (!prev) {
+          map.set(bid, { ...item, boothItemId: bid });
+        } else {
+          map.set(bid, {
+            ...prev,
+            url: prev.url || item.url,
+            title: prev.title || item.title,
+            creator: prev.creator || item.creator,
+            thumbnailUrl: prev.thumbnailUrl || item.thumbnailUrl,
+            purchased: Boolean(prev.purchased || item.purchased),
+          });
+        }
+      }
+    }
+    return Array.from(map.values());
+  }
+
+  async function resolveOrderCards(orderCards, options = {}) {
+    const fetchImpl = options.fetchImpl || globalThis.fetch;
+    const delayMs = options.delayMs ?? ORDER_FETCH_DELAY_MS;
+    const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
+    const parseHtml =
+      options.parseHtml ||
+      ((html) => new DOMParser().parseFromString(html, "text/html"));
+    const cache = options.cache || (await loadOrderCache());
+    let cacheDirty = false;
+    let fetchedCount = 0;
+    const resolvedLists = [];
+
+    for (let i = 0; i < orderCards.length; i += 1) {
+      const card = orderCards[i];
+      const cached = cache[card.orderId];
+      if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
+        resolvedLists.push(cached.items);
+        if (onProgress) onProgress(i + 1, orderCards.length);
+        continue;
+      }
+
+      if (fetchedCount > 0 && delayMs > 0) {
+        await sleep(delayMs);
+      }
+      fetchedCount += 1;
+
+      let extracted = [];
+      try {
+        const res = await fetchImpl(card.orderUrl, { credentials: "same-origin" });
+        if (res && res.ok) {
+          const html = await res.text();
+          const doc = parseHtml(html);
+          extracted = extractItemsFromRoot(doc, {
+            pathname: `/orders/${card.orderId}`,
+            allowFallbackScope: true,
+            source: "orders_scan",
+          });
+          if (extracted.length > 0 && card.thumbnailUrl) {
+            extracted = extracted.map((it) =>
+              it.thumbnailUrl ? it : { ...it, thumbnailUrl: card.thumbnailUrl }
+            );
+          }
+        }
+      } catch {
+        // 通信失敗時はサムネ由来のフォールバックへ進む
+      }
+
+      if (extracted.length > 0) {
+        cache[card.orderId] = { items: extracted, cachedAt: Date.now() };
+        cacheDirty = true;
+        resolvedLists.push(extracted);
+      } else if (card.fallbackItemId) {
+        resolvedLists.push([
+          {
+            boothItemId: card.fallbackItemId,
+            url: `https://booth.pm/ja/items/${card.fallbackItemId}`,
+            title: card.fallbackTitle || "",
+            creator: "",
+            purchased: true,
+            source: "orders_scan",
+            thumbnailUrl: card.thumbnailUrl || "",
+            tags: [],
+          },
+        ]);
+      }
+
+      if (onProgress) onProgress(i + 1, orderCards.length);
+    }
+
+    if (cacheDirty && !options.cache) {
+      await saveOrderCache(cache);
+    }
+    return mergeItemsById(resolvedLists);
+  }
+
   function mountLibraryPanel(cfg) {
-    const items = scanLibraryOrOrdersPage();
-    if (!items.length) return;
+    const autoSentIds = new Set();
+    let currentItems = [];
+    let scanInFlight = false;
+    let rescanQueued = false;
+    let lastSignature = "";
+    let dismissedForHref = "";
+    let panel = null;
 
-    const isGiftPage = location.pathname.includes("/gifts");
-    const pal = getPalette(activeTheme);
+    function ensurePanel() {
+      if (panel && document.body.contains(panel)) return panel;
+      const existing = document.getElementById("konoasset-ext-lib-panel");
+      if (existing) existing.remove();
 
-    const panel = document.createElement("div");
-    panel.id = "konoasset-ext-lib-panel";
-    panel.style.cssText = `
-      position: fixed; right: 16px; bottom: 16px; z-index: 999999;
-      background: ${pal.bg}; color: ${pal.text}; padding: 12px 14px;
-      border-radius: 12px; font-family: system-ui, sans-serif; font-size: 12px;
-      border: 1px solid ${pal.border}; box-shadow: ${pal.shadow};
-      width: 325px;
-    `;
-    const addPanelNode = (parent, tag, id, styles) => {
-      const node = document.createElement(tag);
-      if (id) node.id = id;
-      if (styles) node.style.cssText = styles;
-      parent.appendChild(node);
-      return node;
-    };
-    const headerRow = addPanelNode(panel, "div", "", "font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;");
-    addPanelNode(headerRow, "span", "ka-lib-title", "");
-    addPanelNode(headerRow, "button", "ka-close", `background:none;border:none;color:${pal.muted};cursor:pointer;font-size:14px;`).textContent = "×";
-    addPanelNode(panel, "div", "ka-lib-desc", `color:${pal.muted};margin-bottom:8px;`);
-    const actionsRow = addPanelNode(panel, "div", "", "display:flex;gap:6px;flex-wrap:wrap;");
-    addPanelNode(actionsRow, "button", "ka-send-list", `flex:1;padding:7px 8px;border:none;border-radius:6px;background:${pal.accent};color:#fff;font-weight:600;cursor:pointer;`);
-    addPanelNode(actionsRow, "button", "ka-send-reg", `flex:1;padding:7px 8px;border:none;border-radius:6px;background:${pal.primary};color:#fff;font-weight:600;cursor:pointer;`);
-    addPanelNode(panel, "div", "ka-panel-msg", `margin-top:6px;color:${pal.muted};`);
-    const kindLabel = isGiftPage ? t("content.booth.kindGifts") : t("content.booth.kindPurchased");
-    panel.querySelector("#ka-lib-title").textContent = t("content.booth.libTitle", { kind: kindLabel });
-    panel.querySelector("#ka-lib-desc").textContent = t("content.booth.detected", { count: items.length });
-    panel.querySelector("#ka-send-list").textContent = t("content.booth.sendList");
-    panel.querySelector("#ka-send-reg").textContent = t("content.booth.sendReg");
-    document.body.appendChild(panel);
+      const isGiftPage = location.pathname.includes("/gifts");
+      const pal = getPalette(activeTheme);
 
-    panel.querySelector("#ka-close").addEventListener("click", () => panel.remove());
+      panel = document.createElement("div");
+      panel.id = "konoasset-ext-lib-panel";
+      panel.style.cssText = `
+        position: fixed; right: 16px; bottom: 16px; z-index: 999999;
+        background: ${pal.bg}; color: ${pal.text}; padding: 12px 14px;
+        border-radius: 12px; font-family: system-ui, sans-serif; font-size: 12px;
+        border: 1px solid ${pal.border}; box-shadow: ${pal.shadow};
+        width: 325px;
+      `;
+      const addPanelNode = (parent, tag, id, styles) => {
+        const node = document.createElement(tag);
+        if (id) node.id = id;
+        if (styles) node.style.cssText = styles;
+        parent.appendChild(node);
+        return node;
+      };
+      const headerRow = addPanelNode(
+        panel,
+        "div",
+        "",
+        "font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;"
+      );
+      addPanelNode(headerRow, "span", "ka-lib-title", "");
+      addPanelNode(
+        headerRow,
+        "button",
+        "ka-close",
+        `background:none;border:none;color:${pal.muted};cursor:pointer;font-size:14px;`
+      ).textContent = "×";
+      addPanelNode(panel, "div", "ka-lib-desc", `color:${pal.muted};margin-bottom:8px;`);
+      const actionsRow = addPanelNode(panel, "div", "", "display:flex;gap:6px;flex-wrap:wrap;");
+      addPanelNode(
+        actionsRow,
+        "button",
+        "ka-send-list",
+        `flex:1;padding:7px 8px;border:none;border-radius:6px;background:${pal.accent};color:#fff;font-weight:600;cursor:pointer;`
+      );
+      addPanelNode(
+        actionsRow,
+        "button",
+        "ka-send-reg",
+        `flex:1;padding:7px 8px;border:none;border-radius:6px;background:${pal.primary};color:#fff;font-weight:600;cursor:pointer;`
+      );
+      addPanelNode(panel, "div", "ka-panel-msg", `margin-top:6px;color:${pal.muted};`);
+      const kindLabel = isGiftPage ? t("content.booth.kindGifts") : t("content.booth.kindPurchased");
+      panel.querySelector("#ka-lib-title").textContent = t("content.booth.libTitle", { kind: kindLabel });
+      panel.querySelector("#ka-send-list").textContent = t("content.booth.sendList");
+      panel.querySelector("#ka-send-reg").textContent = t("content.booth.sendReg");
+      document.body.appendChild(panel);
 
-    async function sendBatch(autoRegister) {
+      panel.querySelector("#ka-close").addEventListener("click", () => {
+        dismissedForHref = location.href;
+        panel.remove();
+        panel = null;
+      });
+      panel.querySelector("#ka-send-list").addEventListener("click", () => sendBatch(false, currentItems));
+      panel.querySelector("#ka-send-reg").addEventListener("click", () => sendBatch(true, currentItems));
+      return panel;
+    }
+
+    function setPanelBusy(busy) {
+      if (!panel) return;
+      const sendListBtn = panel.querySelector("#ka-send-list");
+      const sendRegBtn = panel.querySelector("#ka-send-reg");
+      if (sendListBtn) sendListBtn.disabled = busy;
+      if (sendRegBtn) sendRegBtn.disabled = busy;
+    }
+
+    async function sendBatch(autoRegister, targetItems) {
+      const itemsToSend = Array.isArray(targetItems) ? targetItems : currentItems;
+      if (!itemsToSend.length || !panel) return;
       const msg = panel.querySelector("#ka-panel-msg");
       msg.textContent = t("content.booth.sending");
       try {
@@ -512,12 +859,17 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            items,
+            items: itemsToSend,
             autoRegisterPurchased: autoRegister,
           }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(i18n ? i18n.formatError(res.status, data.error) : (data.error || `HTTP ${res.status}`));
+        if (!res.ok) {
+          throw new Error(
+            i18n ? i18n.formatError(res.status, data.error) : data.error || `HTTP ${res.status}`
+          );
+        }
+        itemsToSend.forEach((it) => autoSentIds.add(Number(it.boothItemId)));
         if (autoRegister && data.autoRegistered) {
           msg.textContent = t("content.booth.regDone", {
             added: data.autoRegistered.registeredCount,
@@ -533,13 +885,105 @@
       }
     }
 
-    panel.querySelector("#ka-send-list").addEventListener("click", () => sendBatch(false));
-    panel.querySelector("#ka-send-reg").addEventListener("click", () => sendBatch(true));
-
-    // 自動モードONならページ表示時に購入済みリストへ自動同期
-    if (cfg && cfg.booth_auto_mode) {
-      sendBatch(Boolean(cfg.booth_auto_register_purchased));
+    function computeDomSignature(directItems, orderCards) {
+      const directSig = directItems.map((it) => it.boothItemId).join(",");
+      const orderSig = orderCards.map((c) => c.orderId).join(",");
+      return `${location.href}|d:${directSig}|o:${orderSig}`;
     }
+
+    async function runScan() {
+      if (dismissedForHref === location.href) return;
+      if (scanInFlight) {
+        rescanQueued = true;
+        return;
+      }
+
+      const directItems = scanLibraryOrOrdersPage();
+      const orderCards = isOrdersListPath(location.pathname) ? scanOrderSummaryCards() : [];
+      if (!directItems.length && !orderCards.length) return;
+
+      const sig = computeDomSignature(directItems, orderCards);
+      if (sig === lastSignature && currentItems.length > 0) return;
+
+      scanInFlight = true;
+      lastSignature = sig;
+      try {
+        const p = ensurePanel();
+        let resolvedOrderItems = [];
+        if (orderCards.length > 0) {
+          setPanelBusy(true);
+          p.querySelector("#ka-lib-desc").textContent = t("content.booth.scanningOrders", {
+            done: 0,
+            total: orderCards.length,
+          });
+          resolvedOrderItems = await resolveOrderCards(orderCards, {
+            onProgress: (done, total) => {
+              if (!panel) return;
+              panel.querySelector("#ka-lib-desc").textContent = t("content.booth.scanningOrders", {
+                done,
+                total,
+              });
+            },
+          });
+        }
+
+        currentItems = mergeItemsById([directItems, resolvedOrderItems]);
+        if (!panel) return;
+        setPanelBusy(false);
+
+        if (!currentItems.length) {
+          panel.querySelector("#ka-lib-desc").textContent = t("content.booth.scanEmpty");
+          return;
+        }
+
+        panel.querySelector("#ka-lib-desc").textContent = t("content.booth.detected", {
+          count: currentItems.length,
+        });
+
+        // 自動モードONならページ表示時・検索/フィルタ切替時に未送信の購入済み商品を自動同期
+        if (cfg && cfg.booth_auto_mode) {
+          const unsent = currentItems.filter((it) => !autoSentIds.has(Number(it.boothItemId)));
+          if (unsent.length > 0) {
+            await sendBatch(Boolean(cfg.booth_auto_register_purchased), unsent);
+          } else if (!panel.querySelector("#ka-panel-msg").textContent) {
+            panel.querySelector("#ka-panel-msg").textContent = t("content.booth.noNewItems", {
+              count: currentItems.length,
+            });
+          }
+        }
+      } finally {
+        scanInFlight = false;
+        if (rescanQueued) {
+          rescanQueued = false;
+          setTimeout(() => runScan(), 100);
+        }
+      }
+    }
+
+    runScan();
+
+    // SPA の非同期描画・検索・絞り込み・ページ切替に追従して再スキャン
+    let debounceTimer = null;
+    const scheduleRescan = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        runScan();
+      }, 600);
+    };
+    if (typeof MutationObserver !== "undefined" && document.body) {
+      const observer = new MutationObserver((mutations) => {
+        const relevant = mutations.some((m) => {
+          const target = m.target;
+          if (target?.id === "konoasset-ext-lib-panel") return false;
+          if (target?.closest?.("#konoasset-ext-lib-panel")) return false;
+          return true;
+        });
+        if (relevant) scheduleRescan();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+    window.addEventListener("popstate", scheduleRescan);
   }
 
   async function init() {
@@ -549,6 +993,22 @@
     } else if (ITEM_URL_RE.test(location.pathname)) {
       await handleItemPage(cfg);
     }
+  }
+
+  if (typeof globalThis !== "undefined" && globalThis.__KAP_CONTENT_BOOTH_TEST__) {
+    globalThis.__KAP_CONTENT_BOOTH_EXPORTS__ = {
+      extractItemsFromRoot,
+      scanLibraryOrOrdersPage,
+      scanOrderSummaryCards,
+      resolveOrderCards,
+      mergeItemsById,
+      extractFallbackTitleFromCard,
+      isOrderDetailPath,
+      isOrdersListPath,
+      ORDER_CANCELLED_RE,
+      ORDER_COMPLETED_RE,
+    };
+    return;
   }
 
   init();

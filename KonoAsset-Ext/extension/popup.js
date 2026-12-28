@@ -67,7 +67,7 @@ async function bridgeFetch(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (token) headers["X-KonoAsset-Token"] = token;
   if (displayedLibraryId) headers["X-KonoAsset-Library-Id"] = displayedLibraryId;
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(url, { ...options, headers, credentials: "omit" });
   if (res.status === 409) {
     const {code} = await res.clone().json();
     if (code === "target_mismatch") throw new Error(t("dash.library.mismatch"));
@@ -233,6 +233,7 @@ async function tryAutoPairFromPopup(showMessage = false) {
         const res = await fetch(`${API_BASE}/api/extension/pairing/claim`, {
           method: "POST",
           redirect: "error",
+          credentials: "omit",
           headers: { "Content-Type": "application/json" },
           body: "{}",
         });
@@ -409,7 +410,10 @@ async function saveAutoModeSettings(event) {
       }),
     });
     if (res.ok) msg.textContent = t("popup.savedSettings");
-    else throw new Error(i18n ? i18n.formatError(res.status) : `HTTP ${res.status}`);
+    else {
+      if (res.status === 401) void refreshHealth();
+      throw new Error(i18n ? i18n.formatError(res.status) : `HTTP ${res.status}`);
+    }
   } catch (e) {
     if (event?.target) event.target.checked = !event.target.checked;
     msg.textContent = t("popup.saveError", { error: e.message });
@@ -435,7 +439,10 @@ async function onLangChange(e) {
       body: JSON.stringify({ ui_lang: applied }),
     });
     if (request !== languageRequest) return;
-    if (!response.ok) throw new Error(String(response.status));
+    if (!response.ok) {
+      if (response.status === 401) void refreshHealth();
+      throw new Error(String(response.status));
+    }
     document.getElementById("msg").textContent = t("popup.savedSettings");
   } catch (err) {
     if (request === languageRequest) document.getElementById("msg").textContent = t("popup.saveError", {error:err.message});
@@ -528,12 +535,14 @@ document.getElementById("btn-scan").addEventListener("click", async () => {
   try {
     const hashRes = await bridgeFetch(`${API_BASE}/api/hashes/scan`, { method: "POST" });
     if (!hashRes.ok) {
+      if (hashRes.status === 401) void refreshHealth();
       const hashErr = await hashRes.json().catch(() => ({}));
       throw new Error(hashErr.error || `Hash scan failed (${hashRes.status})`);
     }
     const res = await bridgeFetch(`${API_BASE}/api/watcher/scan`, { method: "POST" });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (res.status === 401) void refreshHealth();
       throw new Error(data.error || `Watcher scan failed (${res.status})`);
     }
     msg.textContent = t("popup.scanDone", { pending: data.pendingCount ?? 0, duplicate: data.duplicateCount ?? 0 });
@@ -559,6 +568,7 @@ document.getElementById("btn-backfill-thumbnails")?.addEventListener("click", as
     });
     const data = await res.json();
     if (!res.ok) {
+      if (res.status === 401) void refreshHealth();
       throw new Error(i18n ? i18n.formatError(res.status, data.error) : (data.error || `HTTP ${res.status}`));
     }
     msg.textContent =
@@ -595,7 +605,6 @@ document.getElementById("btn-backfill-thumbnails")?.addEventListener("click", as
 if (i18n) {
   i18n.onChange(() => {
     renderStatusCard(lastHealthData, lastHealthState);
-  updatePairGuideCopy();
     updatePairGuideCopy();
     const cb = document.getElementById("kap-dl-mode-toggle");
     if (cb) renderDlModeLabel(cb.checked ? "move" : "copy");

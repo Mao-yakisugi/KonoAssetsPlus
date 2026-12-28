@@ -803,3 +803,271 @@ test("Debug #4/#5/#6: dashboard file search handles out-of-order delayed respons
   assert.equal(byId.get("assets-tbody").querySelectorAll("tr.asset-row").length, 2, "Retry recovers to 2 matching rows");
   assert.equal(failBlueF, true);
 });
+
+test("Auth regression: popup.js omits cookies on all bridge/pairing requests and POST 401 reverts toggle & opens auth guide", async () => {
+  const dicts = {
+    ja: JSON.parse(fs.readFileSync(path.join(EXT_DIR, "locales/ja.json"), "utf8")),
+    en: JSON.parse(fs.readFileSync(path.join(EXT_DIR, "locales/en.json"), "utf8")),
+  };
+  const byId = new Map();
+  const make = (id, tag = "div", attrs = {}) => {
+    const el = createFakeElement(id, tag, attrs);
+    if (id) byId.set(id, el);
+    return el;
+  };
+  make("status-card");
+  make("msg");
+  const optLang = make("opt-lang", "select", { value: "ja" });
+  const optAutoMode = make("opt-auto-mode", "input");
+  make("opt-auto-reg", "input");
+  make("opt-capture-unpurchased", "input");
+  make("opt-auto-flush", "input");
+  make("opt-allow-running", "input");
+  make("btn-add-booth-tab", "button", { className: "hidden" });
+  make("open-dashboard", "button");
+  make("btn-backup", "button");
+  make("btn-scan", "button");
+  make("kap-dl-mode-toggle", "input");
+  make("kap-dl-mode-label", "span");
+  const guideCard = make("kap-pair-guide-card", "div", { className: "hidden" });
+  make("kap-pair-guide-title", "div");
+  make("kap-pair-guide-text", "div");
+  make("kap-auto-pair-retry", "button");
+  make("kap-ext-id-display", "input");
+  make("kap-ext-id-copy", "button");
+  make("kap-bridge-token", "input");
+  make("kap-bridge-token-save", "button");
+  make("kap-bridge-port", "input", { value: "18321" });
+  make("kap-bridge-port-save", "button");
+  make("kap-bridge-port-reset", "button");
+
+  const doc = {
+    documentElement: createFakeElement("", "html"),
+    body: createFakeElement("", "body"),
+    activeElement: null,
+    getElementById(id) {
+      if (!byId.has(id)) byId.set(id, createFakeElement(id));
+      return byId.get(id);
+    },
+    createElement(tag) { return createFakeElement("", tag); },
+    createElementNS(_ns, tag) { return createFakeElement("", tag); },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+
+  let authInvalidated = false;
+  const bridgeFetchLog = [];
+  const storageData = { bridge_port: 18321, api_token: "", ui_lang: "ja" };
+
+  const ctx = {
+    console,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    navigator: { language: "ja", userAgent: "Edg/130" },
+    localStorage: { getItem() { return null; }, setItem() {} },
+    document: doc,
+    chrome: {
+      runtime: {
+        id: "mkbmfgiodgebomknolkageifhimohlak",
+        getURL: (p) => p,
+        getManifest: () => ({ version: "0.2.0" }),
+        // AUTO_PAIR_EXTENSION を null 返しにして popup.js 直接フォールバック経路も検証する
+        sendMessage: async (msg) => {
+          if (msg?.type === "SYNC_BRIDGE_PORT") return { port: 18321, switched: false };
+          return null;
+        },
+      },
+      storage: {
+        local: {
+          get(defaults, cb) {
+            const out = typeof defaults === "string"
+              ? { [defaults]: storageData[defaults] }
+              : { ...defaults, ...storageData };
+            if (typeof cb === "function") cb(out);
+            return Promise.resolve(out);
+          },
+          set(obj, cb) {
+            Object.assign(storageData, obj);
+            if (typeof cb === "function") cb();
+            return Promise.resolve();
+          },
+          remove() { return Promise.resolve(); },
+        },
+        onChanged: { addListener() {} },
+      },
+      tabs: { query: async () => [] },
+      action: { setBadgeText: async () => {} },
+    },
+    fetch: async (url, opts = {}) => {
+      const s = String(url);
+      if (s.includes("locales/")) {
+        const d = s.includes("en.json") ? dicts.en : dicts.ja;
+        return { ok: true, status: 200, json: async () => d };
+      }
+      bridgeFetchLog.push({ url: s, method: opts.method || "GET", credentials: opts.credentials });
+      if (s.endsWith("/api/extension/pairing/claim")) {
+        return { ok: false, status: 403, json: async () => ({ ok: false }) };
+      }
+      if (s.endsWith("/api/stats")) {
+        const st = authInvalidated ? 401 : 200;
+        return { ok: st === 200, status: st, json: async () => ({ counts: {}, konoassetRunning: false }) };
+      }
+      if (s.endsWith("/api/config")) {
+        if ((opts.method || "GET") === "POST") {
+          authInvalidated = true;
+          return { ok: false, status: 401, json: async () => ({ error: "Unauthorized" }) };
+        }
+        const st = authInvalidated ? 401 : 200;
+        return {
+          ok: st === 200,
+          status: st,
+          json: async () => ({
+            ui_lang: "ja",
+            booth_auto_mode: true,
+            booth_auto_register_purchased: true,
+            booth_capture_unpurchased: false,
+            auto_flush_on_exit: true,
+            allow_write_while_running: false,
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  const vmCtx = vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(EXT_DIR, "i18n.js"), "utf8"), vmCtx, { filename: "i18n.js" });
+  vm.runInContext(fs.readFileSync(path.join(EXT_DIR, "popup.js"), "utf8"), vmCtx, { filename: "popup.js" });
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(optAutoMode.checked, true, "initial toggle reflects config");
+  assert.equal(guideCard.classList.contains("hidden"), true, "auth guide hidden while connected");
+
+  // トグル切替が 401 になった場合：トグルが元に戻り、refreshHealth() 経由で認証案内が表示される
+  optAutoMode.checked = false;
+  optAutoMode.dispatchEvent("change", { target: optAutoMode });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(optAutoMode.checked, true, "POST 401 must revert toggle state");
+  assert.equal(guideCard.classList.contains("hidden"), false, "POST 401 must trigger refreshHealth and show auth guide");
+
+  // 言語切替の POST 401 でも credentials: "omit" が使われ、認証案内が維持される
+  optLang.value = "en";
+  optLang.dispatchEvent("change", { target: optLang });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(guideCard.classList.contains("hidden"), false);
+
+  assert.ok(bridgeFetchLog.length >= 5, "recorded multiple bridge & pairing requests");
+  assert.ok(
+    bridgeFetchLog.some((r) => r.url.endsWith("/api/extension/pairing/claim")),
+    "popup direct pairing claim path was exercised",
+  );
+  for (const rec of bridgeFetchLog) {
+    assert.equal(rec.credentials, "omit", `fetch(${rec.method} ${rec.url}) must set credentials: "omit"`);
+  }
+});
+
+test("Auth regression: background.js fetchBridgeWithResync and performAutoPairExtension always set credentials: 'omit'", async () => {
+  const fetchCalls = [];
+  const messageListeners = [];
+  const storageData = { bridge_port: 18321, api_token: "" };
+
+  const ctx = {
+    console,
+    URL,
+    Promise,
+    Date,
+    Map,
+    Set,
+    setTimeout,
+    clearTimeout,
+    navigator: { userAgent: "Edg/130" },
+    importScripts() {},
+    KapPortSync: {
+      DEFAULT_PORT: 18321,
+      getStoredPort: async () => 18321,
+      resolveBridgePort: async () => ({ port: 18321, healthy: true, switched: false, source: "stored" }),
+      ensureAuthenticatedPort: async () => true,
+      clearAuthenticatedPorts() {},
+    },
+    chrome: {
+      runtime: {
+        id: "mkbmfgiodgebomknolkageifhimohlak",
+        getURL: (p) => `chrome-extension://mkbmfgiodgebomknolkageifhimohlak/${p}`,
+        getManifest: () => ({ version: "0.2.0" }),
+        onInstalled: { addListener() {} },
+        onStartup: { addListener() {} },
+        onMessage: { addListener(fn) { messageListeners.push(fn); } },
+      },
+      storage: {
+        local: {
+          get: async (defaults) => ({ ...defaults, ...storageData }),
+          set: async (obj) => { Object.assign(storageData, obj); },
+        },
+        session: {
+          get: async () => ({}),
+          set: async () => {},
+          remove: async () => {},
+        },
+        onChanged: { addListener() {} },
+      },
+      downloads: {
+        onCreated: { addListener() {} },
+        onChanged: { addListener() {} },
+        search: (_q, cb) => cb([]),
+      },
+      action: { setBadgeText: async () => {} },
+    },
+    fetch: async (url, opts = {}) => {
+      const s = String(url);
+      fetchCalls.push({ url: s, method: opts.method || "GET", credentials: opts.credentials });
+      if (s.endsWith("/api/extension/pairing/claim")) {
+        return { ok: false, status: 403, json: async () => ({ ok: false }), text: async () => '{"ok":false}' };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '{"ok":true}' };
+    },
+  };
+  ctx.self = ctx;
+  ctx.globalThis = ctx;
+  vm.runInNewContext(fs.readFileSync(path.join(EXT_DIR, "background.js"), "utf8"), vm.createContext(ctx), {
+    filename: "background.js",
+  });
+
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(messageListeners.length, 1);
+
+  const sender = {
+    id: "mkbmfgiodgebomknolkageifhimohlak",
+    url: "chrome-extension://mkbmfgiodgebomknolkageifhimohlak/popup.html",
+    frameId: 0,
+  };
+  const sendMsg = (msg) =>
+    new Promise((resolve) => {
+      messageListeners[0](msg, sender, resolve);
+    });
+
+  const cfgRes = await sendMsg({ type: "kap-request", path: "/api/config" });
+  assert.equal(cfgRes.status, 200);
+  const capRes = await sendMsg({
+    type: "kap-request",
+    path: "/api/booth/auto-capture",
+    body: JSON.stringify({ items: [] }),
+  });
+  assert.equal(capRes.status, 200);
+  const pairRes = await sendMsg({ type: "AUTO_PAIR_EXTENSION" });
+  assert.equal(pairRes.ok, false);
+
+  assert.ok(fetchCalls.some((c) => c.url.endsWith("/api/config")), "called /api/config");
+  assert.ok(fetchCalls.some((c) => c.url.endsWith("/api/booth/auto-capture")), "called /api/booth/auto-capture");
+  assert.ok(fetchCalls.some((c) => c.url.endsWith("/api/extension/pairing/claim")), "called /api/extension/pairing/claim");
+  for (const rec of fetchCalls) {
+    assert.equal(rec.credentials, "omit", `background fetch(${rec.method} ${rec.url}) must set credentials: "omit"`);
+  }
+});
