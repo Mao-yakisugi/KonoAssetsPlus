@@ -27,6 +27,10 @@
       added: "追加",
       removed: "削除",
       changed: "変更",
+      retry: "再読み込み",
+      loadHistoryErr: "履歴の読み込みに失敗しました。既存履歴を保護するため保存を停止しています。再読み込みしてください。",
+      loadAssetsErr: "現在のライブラリ一覧の取得に失敗しました。再試行してください。",
+      saveErr: "スナップショットの保存に失敗しました。",
     },
     en: {
       title: "Update Diff View",
@@ -49,6 +53,10 @@
       added: "Added",
       removed: "Removed",
       changed: "Changed",
+      retry: "Reload",
+      loadHistoryErr: "Failed to load snapshot history. Saving is disabled to protect existing snapshots. Please reload.",
+      loadAssetsErr: "Failed to load the current asset list. Please try again.",
+      saveErr: "Failed to save snapshot.",
     },
     ko: {
       title: "업데이트 차이 보기",
@@ -71,6 +79,10 @@
       added: "추가",
       removed: "삭제",
       changed: "변경",
+      retry: "다시 불러오기",
+      loadHistoryErr: "스냅샷 기록을 불러오지 못했습니다. 기존 기록을 보호하기 위해 저장이 중지되었습니다. 다시 불러와 주세요.",
+      loadAssetsErr: "현재 라이브러리 목록을 불러오지 못했습니다. 다시 시도해 주세요.",
+      saveErr: "스냅샷 저장에 실패했습니다.",
     },
     "zh-CN": {
       title: "更新差异视图",
@@ -93,6 +105,10 @@
       added: "新增",
       removed: "删除",
       changed: "变更",
+      retry: "重新加载",
+      loadHistoryErr: "加载快照历史失败。为保护已有历史已禁用保存，请重新加载。",
+      loadAssetsErr: "获取当前资源库列表失败，请重试。",
+      saveErr: "保存快照失败。",
     },
     "zh-TW": {
       title: "更新差異檢視",
@@ -115,6 +131,10 @@
       added: "新增",
       removed: "刪除",
       changed: "變更",
+      retry: "重新載入",
+      loadHistoryErr: "載入快照歷史失敗。為保護既有歷史已停用儲存，請重新載入。",
+      loadAssetsErr: "取得目前資源庫清單失敗，請重試。",
+      saveErr: "儲存快照失敗。",
     },
   };
 
@@ -183,33 +203,93 @@
     async render(container) {
       let lang = getLang();
       let snapshots = [];
+      let historyLoaded = false;
+      let historyError = false;
       let currentAssets = [];
+      let assetsLoaded = false;
+      let assetsError = false;
+      let bannerKey = "";
+      let busy = false;
+      let selectedOld = "0";
+      let selectedNew = "CURRENT";
       let lastDiff = { added: [], removed: [], changed: [] };
       let manualOldText = "";
       let manualNewText = "";
-      try {
-        const saved = await api.storage.get(STORAGE_KEY);
-        if (Array.isArray(saved)) snapshots = saved.filter((s) => s && s.at && Array.isArray(s.items));
-      } catch {}
+
+      async function loadSnapshots() {
+        try {
+          const saved = await api.storage.get(STORAGE_KEY);
+          if (saved === undefined || saved === null) {
+            snapshots = [];
+          } else if (Array.isArray(saved)) {
+            snapshots = saved.filter((s) => s && typeof s.at === "string" && Array.isArray(s.items));
+          } else {
+            throw new Error("Invalid snapshot storage format");
+          }
+          historyLoaded = true;
+          historyError = false;
+          if (bannerKey === "loadHistoryErr") bannerKey = "";
+          return true;
+        } catch {
+          historyLoaded = false;
+          historyError = true;
+          bannerKey = "loadHistoryErr";
+          return false;
+        }
+      }
 
       async function reload() {
         try {
           const list = await api.assets.list();
-          currentAssets = (Array.isArray(list) ? list : []).map(makeEntry);
+          if (!Array.isArray(list)) {
+            throw new Error("Invalid assets list response");
+          }
+          currentAssets = list.map(makeEntry);
+          assetsLoaded = true;
+          assetsError = false;
+          if (bannerKey === "loadAssetsErr") bannerKey = "";
+          return true;
         } catch {
-          currentAssets = [];
+          assetsLoaded = false;
+          assetsError = true;
+          if (!historyError) bannerKey = "loadAssetsErr";
+          return false;
         }
       }
 
       async function saveSnapshot(t) {
-        await reload();
-        const snap = { at: new Date().toISOString(), items: currentAssets };
-        const next = [snap].concat(snapshots).slice(0, MAX_SNAPSHOTS);
-        while (next.length > 0 && utf8Bytes(JSON.stringify(next)) > MAX_BYTES) next.pop();
-        if (!next.length) { api.toast(t.limitErr, "error"); return; }
-        snapshots = next;
-        await api.storage.set(STORAGE_KEY, snapshots);
-        api.toast(t.saved + " (" + snapshots.length + ")", "ok");
+        if (busy) return false;
+        if (!historyLoaded || historyError) {
+          bannerKey = "loadHistoryErr";
+          api.toast(t.loadHistoryErr, "error");
+          return false;
+        }
+        busy = true;
+        try {
+          const assetsOk = await reload();
+          if (!assetsOk || !assetsLoaded) {
+            bannerKey = "loadAssetsErr";
+            api.toast(t.loadAssetsErr, "error");
+            return false;
+          }
+          const snap = { at: new Date().toISOString(), items: currentAssets.slice() };
+          const next = [snap].concat(snapshots).slice(0, MAX_SNAPSHOTS);
+          while (next.length > 0 && utf8Bytes(JSON.stringify(next)) > MAX_BYTES) next.pop();
+          if (!next.length) { api.toast(t.limitErr, "error"); return false; }
+          try {
+            await api.storage.set(STORAGE_KEY, next);
+          } catch {
+            bannerKey = "saveErr";
+            api.toast(t.saveErr, "error");
+            return false;
+          }
+          snapshots = next;
+          if (bannerKey === "saveErr") bannerKey = "";
+          api.toast(t.saved + " (" + snapshots.length + ")", "ok");
+          return true;
+        } finally {
+          busy = false;
+        }
       }
 
       function renderDiffBox(box, diff, t) {
@@ -229,8 +309,34 @@
         const wrap = el("div", "oud-wrap");
         wrap.append(el("h3", "oud-title", t.title), el("p", "oud-sub", t.sub));
 
+        const activeBannerKey = historyError ? "loadHistoryErr" : (bannerKey || (assetsError ? "loadAssetsErr" : ""));
+        if (activeBannerKey && t[activeBannerKey]) {
+          const banner = el("div", "oud-banner oud-error");
+          banner.setAttribute && banner.setAttribute("role", "alert");
+          banner.appendChild(el("span", "oud-banner-text", t[activeBannerKey]));
+          const bRetry = el("button", "oud-btn", t.retry);
+          bRetry.type = "button";
+          bRetry.disabled = busy;
+          bRetry.addEventListener("click", async () => {
+            if (busy) return;
+            busy = true;
+            try {
+              const histOk = (!historyLoaded || historyError) ? await loadSnapshots() : true;
+              const assetsOk = await reload();
+              if (histOk && assetsOk && bannerKey === "saveErr") bannerKey = "";
+            } finally {
+              busy = false;
+            }
+            draw();
+          });
+          banner.appendChild(bRetry);
+          wrap.appendChild(banner);
+        }
+
         const topAct = el("div", "oud-actions");
-        const bSave = el("button", "oud-btn primary", t.saveSnap); bSave.type = "button";
+        const bSave = el("button", "oud-btn primary", t.saveSnap);
+        bSave.type = "button";
+        bSave.disabled = !historyLoaded || historyError || busy;
         bSave.addEventListener("click", async () => { await saveSnapshot(t); draw(); });
         const bMd = el("button", "oud-btn", t.copyMd); bMd.type = "button";
         bMd.addEventListener("click", async () => {
@@ -261,6 +367,23 @@
           const o1 = el("option", "", lbl); o1.value = String(i); oldSel.appendChild(o1);
           const o2 = el("option", "", lbl); o2.value = String(i); newSel.appendChild(o2);
         });
+        if (snapshots.length > 0) {
+          const maxIdx = snapshots.length - 1;
+          const oldIdx = Math.min(Math.max(Number(selectedOld) || 0, 0), maxIdx);
+          selectedOld = String(oldIdx);
+          oldSel.value = selectedOld;
+          if (selectedNew !== "CURRENT") {
+            const newIdx = Math.min(Math.max(Number(selectedNew) || 0, 0), maxIdx);
+            selectedNew = String(newIdx);
+          }
+          newSel.value = selectedNew;
+        } else {
+          selectedOld = "0";
+          selectedNew = "CURRENT";
+          newSel.value = "CURRENT";
+        }
+        oldSel.addEventListener("change", () => { selectedOld = oldSel.value; });
+        newSel.addEventListener("change", () => { selectedNew = newSel.value; });
         const f1 = el("label", "oud-field"); f1.append(el("span", "", t.oldLabel), oldSel);
         const f2 = el("label", "oud-field"); f2.append(el("span", "", t.newLabel), newSel);
         grid.append(f1, f2);
@@ -269,12 +392,40 @@
         const diffBox = el("div", "oud-diff");
         const bCmp = el("button", "oud-btn", t.compare); bCmp.type = "button";
         bCmp.addEventListener("click", async () => {
+          if (busy) return;
+          if (!historyLoaded || historyError) {
+            bannerKey = "loadHistoryErr";
+            api.toast(t.loadHistoryErr, "error");
+            draw();
+            return;
+          }
           if (!snapshots.length) { api.toast(t.noSnap, "warn"); return; }
-          await reload();
-          const oldItems = snapshots[Number(oldSel.value) || 0].items;
-          const newItems = newSel.value === "CURRENT" ? currentAssets : snapshots[Number(newSel.value) || 0].items;
-          lastDiff = computeAssetDiff(oldItems, newItems);
-          renderDiffBox(diffBox, lastDiff, t);
+          const targetNew = newSel.value;
+          const oldSnap = snapshots[Number(oldSel.value) || 0];
+          if (!oldSnap) { api.toast(t.noSnap, "warn"); return; }
+          let newItems;
+          if (targetNew === "CURRENT") {
+            busy = true;
+            let assetsOk = false;
+            try {
+              assetsOk = await reload();
+            } finally {
+              busy = false;
+            }
+            if (!assetsOk || !assetsLoaded) {
+              bannerKey = "loadAssetsErr";
+              api.toast(t.loadAssetsErr, "error");
+              draw();
+              return;
+            }
+            newItems = currentAssets;
+          } else {
+            const newSnap = snapshots[Number(targetNew) || 0];
+            if (!newSnap) { api.toast(t.noSnap, "warn"); return; }
+            newItems = newSnap.items;
+          }
+          lastDiff = computeAssetDiff(oldSnap.items, newItems);
+          draw();
         });
         wrap.appendChild(bCmp);
 
@@ -304,6 +455,7 @@
         draw();
       }) : null;
 
+      await loadSnapshots();
       await reload();
       draw();
     },

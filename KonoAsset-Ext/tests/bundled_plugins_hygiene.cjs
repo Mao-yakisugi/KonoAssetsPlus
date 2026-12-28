@@ -9,11 +9,16 @@ const vm = require("node:vm");
 const BUNDLED_DIR = path.resolve(__dirname, "../bundled_plugins");
 
 function makeFakeElement(tag) {
+  let _text = "";
   const el = {
     tagName: String(tag).toUpperCase(),
     id: "",
     className: "",
-    textContent: "",
+    get textContent() { return _text; },
+    set textContent(v) {
+      _text = String(v ?? "");
+      this.children.length = 0;
+    },
     value: "",
     type: "",
     placeholder: "",
@@ -209,4 +214,168 @@ test("official-github-importer ignores __proto__, constructor, prototype, and un
   await panel.render(root);
   assert.equal(({}).pollutedGhi, undefined, "Object.prototype must not be polluted");
   assert.equal(({}).pollutedGhi2, undefined, "Object.prototype must not be polluted via constructor");
+});
+
+function findAll(node, pred, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (pred(node)) out.push(node);
+  for (const ch of node.children || []) findAll(ch, pred, out);
+  return out;
+}
+
+test("official-update-diff-view protects existing snapshots on storage/assets/save errors", async () => {
+  const code = fs.readFileSync(path.join(BUNDLED_DIR, "official-update-diff-view/renderer.js"), "utf8");
+  const make60Assets = () =>
+    Array.from({ length: 60 }, (_, i) => ({
+      id: `a-${i}`,
+      category: "Tops",
+      description: { name: `Asset ${i}`, tags: ["blue"] },
+      supportedAvatars: [],
+      meta: { version: "1.0" },
+    }));
+  const make6Snapshots = () =>
+    Array.from({ length: 6 }, (_, g) => ({
+      at: `2026-12-2${g}T00:00:00.000Z`,
+      items: make60Assets().map((a) => ({
+        id: a.id,
+        name: a.description.name,
+        cat: a.category,
+        tags: a.description.tags,
+        avatars: [],
+        ver: "1.0",
+      })),
+    }));
+
+  async function mountScenario({ failGet = false, failList = false, failSet = false, emptyList = false } = {}) {
+    let savedHistory = make6Snapshots();
+    let setCalls = 0;
+    let shouldFailGet = failGet;
+    let shouldFailList = failList;
+    let shouldFailSet = failSet;
+    let returnEmptyList = emptyList;
+    const toasts = [];
+    let panel = null;
+
+    const api = {
+      id: "official-update-diff-view",
+      i18n: { getLang: () => "ja", onLangChange: () => () => {} },
+      toast: (msg, tone) => toasts.push({ msg, tone }),
+      dispose: () => {},
+      storage: {
+        get: async () => {
+          if (shouldFailGet) throw new Error("storage get failed");
+          return JSON.parse(JSON.stringify(savedHistory));
+        },
+        set: async (_k, v) => {
+          setCalls += 1;
+          if (shouldFailSet) throw new Error("storage set failed");
+          savedHistory = JSON.parse(JSON.stringify(v));
+        },
+      },
+      assets: {
+        list: async () => {
+          if (shouldFailList) throw new Error("assets list failed");
+          return returnEmptyList ? [] : make60Assets();
+        },
+      },
+      ui: { registerSettingsPanel: (p) => { panel = p; } },
+    };
+
+    vm.runInNewContext(code, {
+      api,
+      document: { createElement: makeFakeElement, createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }) },
+      TextEncoder,
+      Object,
+      Array,
+      Set,
+      Map,
+      Number,
+      Math,
+      Date,
+      JSON,
+    });
+
+    const root = makeFakeElement("div");
+    await panel.render(root);
+    return {
+      root,
+      toasts,
+      getSavedHistory: () => savedHistory,
+      getSetCalls: () => setCalls,
+      setFlags: (f) => {
+        if ("failGet" in f) shouldFailGet = f.failGet;
+        if ("failList" in f) shouldFailList = f.failList;
+        if ("failSet" in f) shouldFailSet = f.failSet;
+        if ("emptyList" in f) returnEmptyList = f.emptyList;
+      },
+      findButton: (label) => findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === label)[0] || null,
+      getDelRows: () => findAll(root, (n) => String(n.className).includes("oud-del")),
+      getSelects: () => findAll(root, (n) => n.tagName === "SELECT"),
+    };
+  }
+
+  // Case 1: 履歴取得失敗 -> 保存は無効化され、強制クリックしても保存要求 0 回・既存 6 世代が完全保持される
+  {
+    const sc = await mountScenario({ failGet: true });
+    const bSave = sc.findButton("現在をスナップショット保存");
+    assert.ok(bSave, "save button exists");
+    assert.equal(bSave.disabled, true, "save button must be disabled while history load failed");
+    await bSave.listeners.click[0]();
+    assert.equal(sc.getSetCalls(), 0, "storage.set must NOT be called when history failed to load");
+    assert.equal(sc.getSavedHistory().length, 6, "all 6 existing snapshots must remain intact");
+
+    // 再読み込みで復旧すると保存が可能になり、既存 5 世代 + 新 1 世代 = 6 世代になる
+    sc.setFlags({ failGet: false });
+    const bRetry = sc.findButton("再読み込み");
+    assert.ok(bRetry, "reload button must be shown in error banner");
+    await bRetry.listeners.click[0]();
+    const bSaveAfter = sc.findButton("現在をスナップショット保存");
+    assert.equal(bSaveAfter.disabled, false, "save button re-enables after successful reload");
+    await bSaveAfter.listeners.click[0]();
+    assert.equal(sc.getSetCalls(), 1);
+    assert.equal(sc.getSavedHistory().length, 6);
+    assert.equal(sc.getSavedHistory()[0].items.length, 60);
+  }
+
+  // Case 2: 一覧取得失敗 -> 比較で 60 件削除を出さず、保存も中止（保存要求 0 回・空世代を増やさない）
+  {
+    const sc = await mountScenario({ failList: true });
+    const bCmp = sc.findButton("差分比較");
+    await bCmp.listeners.click[0]();
+    assert.equal(sc.getDelRows().length, 0, "assets.list failure must NOT show 60 deleted rows");
+    assert.ok(sc.toasts.some((t) => t.tone === "error"), "error toast must be shown on assets.list failure");
+
+    const bSave = sc.findButton("現在をスナップショット保存");
+    await bSave.listeners.click[0]();
+    assert.equal(sc.getSetCalls(), 0, "storage.set must NOT be called when assets.list fails");
+    assert.equal(sc.getSavedHistory().length, 6);
+    assert.equal(sc.getSavedHistory()[0].items.length, 60);
+
+    // 取得成功で本当に 0 件だった場合のみ 60 件削除の差分が表示される
+    sc.setFlags({ failList: false, emptyList: true });
+    const bCmpRealEmpty = sc.findButton("差分比較");
+    await bCmpRealEmpty.listeners.click[0]();
+    assert.equal(sc.getDelRows().length, 60, "genuine empty list should report 60 removed items");
+  }
+
+  // Case 3: 保存だけ失敗 -> 未処理例外にならずエラー通知を表示し、画面側履歴も書き換わらない
+  {
+    const sc = await mountScenario({ failSet: true });
+    const beforeTimestamps = sc.getSavedHistory().map((s) => s.at);
+    const bSave = sc.findButton("現在をスナップショット保存");
+    await bSave.listeners.click[0]();
+    assert.equal(sc.getSetCalls(), 1);
+    assert.ok(sc.toasts.some((t) => t.tone === "error"), "save failure must notify user with error toast");
+    assert.deepEqual(
+      sc.getSavedHistory().map((s) => s.at),
+      beforeTimestamps,
+      "saved history remains unchanged on storage.set failure",
+    );
+    const oldSelect = sc.getSelects()[0];
+    assert.equal(oldSelect.children.length, 6, "UI snapshot list must not mutate when storage.set fails");
+    assert.ok(
+      oldSelect.children[0].textContent.startsWith("2026-12-20"),
+      "UI snapshot head must remain the pre-save snapshot after storage.set failure",
+    );
+  }
 });

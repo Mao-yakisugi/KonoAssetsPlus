@@ -96,6 +96,7 @@ pub(super) static ROUTES: &[Route] = &[
     get("/dashboard-downloads-outfits.js", Public, Static),
     get("/i18n.js", Public, Static),
     get("/port_sync.js", Public, Static),
+    get("/search-query.js", Public, Static),
     get("/icons/icon-32.png", Public, Static),
     get("/plugin-frame", Public, Static),
     get("/extension-setup-guide.html", Public, Static),

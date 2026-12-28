@@ -4,6 +4,9 @@ let expandedTagAssetIds = new Set();
 let selectedAssetIds = new Set();
 let activeModalAssetId = null;
 let activeModalCompatItems = [];
+let fileSearchCache = new Map();
+let fileSearchPending = new Set();
+let fileSearchSeq = 0;
 
 function syncSelectionControls() {
   const checks = Array.from(document.querySelectorAll(".asset-check"));
@@ -15,9 +18,12 @@ function syncSelectionControls() {
   }
   const checkAll = document.getElementById("check-all");
   if (checkAll) {
-    if (!checks.length || checkedVisible === 0) {
+    if (!checks.length) {
       checkAll.checked = false;
-      checkAll.indeterminate = false;
+      checkAll.indeterminate = selectedAssetIds.size > 0;
+    } else if (checkedVisible === 0) {
+      checkAll.checked = false;
+      checkAll.indeterminate = selectedAssetIds.size > 0;
     } else if (checkedVisible === checks.length) {
       checkAll.checked = true;
       checkAll.indeterminate = false;
@@ -225,10 +231,39 @@ function sortAssetsForDisplay(assets, sortMode, query, refAsset) {
   return decorated.map((d) => d.asset);
 }
 
+function requestFileSearch(rawQuery) {
+  const key = String(rawQuery || "").trim().toLowerCase();
+  if (!key || fileSearchCache.has(key) || fileSearchPending.has(key)) return;
+  if (typeof api !== "function") return;
+  fileSearchPending.add(key);
+  const seq = ++fileSearchSeq;
+  api(`/api/assets/search?q=${encodeURIComponent(rawQuery)}`)
+    .then((res) => {
+      const items = Array.isArray(res?.items) ? res.items : [];
+      fileSearchCache.set(key, new Set(items.map((item) => item && item.id).filter(Boolean)));
+      fileSearchPending.delete(key);
+      const currentQ = document.getElementById("filter-query")?.value.trim().toLowerCase() || "";
+      if (seq === fileSearchSeq && currentQ === key) {
+        renderAssetsTable();
+      }
+    })
+    .catch(() => {
+      fileSearchPending.delete(key);
+    });
+}
+
 function matchesOrganizeQuery(asset, rawQuery) {
   const sq = typeof KapSearchQuery !== "undefined" ? KapSearchQuery : globalThis.KapSearchQuery;
   if (sq && typeof sq.parseSearchQuery === "function" && typeof sq.matchesAssetQuery === "function") {
     const parsed = sq.parseSearchQuery(rawQuery);
+    if (parsed.fileQuery) {
+      const key = String(rawQuery || "").trim().toLowerCase();
+      const matchedIds = fileSearchCache.get(key) || null;
+      return sq.matchesAssetQuery(asset, parsed, {
+        enforceFileQuery: true,
+        fileMatchedIds: matchedIds,
+      });
+    }
     return sq.matchesAssetQuery(asset, parsed);
   }
   const tokens = String(rawQuery || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -248,6 +283,13 @@ function renderAssetsTable() {
   const compatAvatarId = document.getElementById("filter-avatar-compat")?.value || "";
   const includeManualFit = document.getElementById("filter-include-manual-fit")?.checked ?? true;
   const q = document.getElementById("filter-query").value.trim().toLowerCase();
+  const sq = typeof KapSearchQuery !== "undefined" ? KapSearchQuery : globalThis.KapSearchQuery;
+  if (q && sq && typeof sq.parseSearchQuery === "function") {
+    const parsed = sq.parseSearchQuery(q);
+    if (parsed.fileQuery && !fileSearchCache.has(q)) {
+      requestFileSearch(q);
+    }
+  }
   const sortMode = document.getElementById("sort-mode")?.value || "relevance";
   const refAvatarId = document.getElementById("sort-ref-avatar")?.value || compatAvatarId;
 
@@ -513,6 +555,8 @@ function populateAvatarSelects() {
 async function loadAssets() {
   const data = await api("/api/assets");
   allAssetsCache = data.items || [];
+  fileSearchCache.clear();
+  fileSearchPending.clear();
 
   // アバター互換性フィルタ & 関連順基準アバターの選択肢を更新
   populateAvatarSelects();
@@ -642,11 +686,18 @@ document.getElementById("sort-ref-avatar")?.addEventListener("change", resetFilt
 
 document.getElementById("check-all").addEventListener("change", (e) => {
   const checked = e.target.checked;
-  document.querySelectorAll(".asset-check").forEach((c) => {
-    c.checked = checked;
-    if (checked) selectedAssetIds.add(c.value);
-    else selectedAssetIds.delete(c.value);
-  });
+  if (!checked) {
+    // 全選択解除時は表示外の選択も含めて選択集合全体を完全に空にし、意図しない一括変更を防ぐ
+    selectedAssetIds.clear();
+    document.querySelectorAll(".asset-check").forEach((c) => {
+      c.checked = false;
+    });
+  } else {
+    document.querySelectorAll(".asset-check").forEach((c) => {
+      c.checked = true;
+      selectedAssetIds.add(c.value);
+    });
+  }
   syncSelectionControls();
 });
 document.getElementById("btn-bulk-dry").addEventListener("click", () => runBulkUpdate(true));

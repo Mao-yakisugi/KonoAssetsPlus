@@ -437,33 +437,79 @@ fn health_check_route(
     query: &str,
     body: Option<&Value>,
 ) -> Result<(u16, Value)> {
-    // GET は全件診断専用。対象指定クエリを黙って無視して全件走査するのを防ぐため 400 を返す。
-    if body.is_none() && has_query_param(query, &["assetIds", "assetId"]) {
+    // GET・POST ともに URL クエリでの assetIds / assetId 指定を黙って無視して全件走査するのを防ぐため 400 を返す。
+    if has_query_param(query, &["assetIds", "assetId"]) {
         return Ok((
             400,
             json!({
                 "ok": false,
-                "error": "GET /api/assets/health-check scans the entire library and does not accept assetIds query parameters. Use POST /api/assets/health-check with {\"assetIds\": [...]} for targeted scans."
+                "error": "Query parameters 'assetIds' and 'assetId' are not accepted on /api/assets/health-check. Use POST /api/assets/health-check with JSON body {\"assetIds\": [...]} for targeted scans."
             }),
         ));
     }
 
-    // assetIds が省略または null のときは全件診断。明示的な空配列 [] は 0 件として扱う。配列以外の型は 400。
-    let filter_ids: Option<BTreeSet<String>> = match body.and_then(|b| b.get("assetIds")) {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(arr)) => Some(
-            arr.iter()
-                .filter_map(|x| x.as_str())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect(),
-        ),
+    // POST ボディの厳格検証:
+    // - ボディは JSON オブジェクトのみ許可
+    // - 単数形 'assetId' はタイポによる意図しない全件診断を防ぐため 400
+    // - 'assetIds' が省略または null のときは全件診断
+    // - 'assetIds' が配列なら全要素が非空文字列であることを必須とし、型混在・空文字は 400（明示的な空配列 [] は 0 件）
+    let filter_ids: Option<BTreeSet<String>> = match body {
+        None => None,
+        Some(Value::Object(map)) => {
+            if map.contains_key("assetId") {
+                return Ok((
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": "Use plural 'assetIds' (array of asset ID strings) instead of 'assetId'"
+                    }),
+                ));
+            }
+            match map.get("assetIds") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(arr)) => {
+                    let mut ids = BTreeSet::new();
+                    for item in arr {
+                        let Some(raw) = item.as_str() else {
+                            return Ok((
+                                400,
+                                json!({
+                                    "ok": false,
+                                    "error": "'assetIds' must contain only non-empty asset ID strings"
+                                }),
+                            ));
+                        };
+                        let trimmed = raw.trim();
+                        if trimmed.is_empty() {
+                            return Ok((
+                                400,
+                                json!({
+                                    "ok": false,
+                                    "error": "'assetIds' must contain only non-empty asset ID strings"
+                                }),
+                            ));
+                        }
+                        ids.insert(trimmed.to_owned());
+                    }
+                    Some(ids)
+                }
+                Some(_) => {
+                    return Ok((
+                        400,
+                        json!({
+                            "ok": false,
+                            "error": "'assetIds' must be an array of asset ID strings"
+                        }),
+                    ));
+                }
+            }
+        }
         Some(_) => {
             return Ok((
                 400,
                 json!({
                     "ok": false,
-                    "error": "'assetIds' must be an array of asset ID strings"
+                    "error": "Request body must be a JSON object"
                 }),
             ));
         }
@@ -576,6 +622,27 @@ mod route_tests {
             health_check_route(lib, "", Some(&json!({"assetIds": "asset-1"})))?;
         assert_eq!(st_bad_type, 400);
         assert_eq!(body_bad_type["ok"], false);
+
+        // POST でも URL クエリで assetIds / assetId を渡した場合は 400 Bad Request
+        for qs in ["assetIds=asset-1", "assetId=asset-1"] {
+            let (st_post_q, body_post_q) = health_check_route(lib, qs, Some(&json!({})))?;
+            assert_eq!(st_post_q, 400, "POST ?{qs} should be rejected");
+            assert_eq!(body_post_q["ok"], false);
+        }
+
+        // 単数形 assetId や配列内の非文字列・空文字混在、非オブジェクトボディも 400 Bad Request
+        for bad_body in [
+            json!({"assetId": "asset-1"}),
+            json!({"assetIds": [42]}),
+            json!({"assetIds": ["asset-1", 42]}),
+            json!({"assetIds": ["asset-1", null]}),
+            json!({"assetIds": [""]}),
+            json!(["asset-1"]),
+        ] {
+            let (st_bad, body_bad) = health_check_route(lib, "", Some(&bad_body))?;
+            assert_eq!(st_bad, 400, "bad body {bad_body} should be rejected");
+            assert_eq!(body_bad["ok"], false);
+        }
 
         // 明示的な ID 指定は該当件数のみ
         let (st_one, body_one) =

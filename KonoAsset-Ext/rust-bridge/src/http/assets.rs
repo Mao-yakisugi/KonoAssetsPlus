@@ -38,6 +38,7 @@ fn bundled(name: &str) -> io::Result<Bytes> {
         "dashboard-downloads-outfits.js",
         "i18n.js",
         "port_sync.js",
+        "search-query.js",
         "plugin-frame.js",
         "icons/icon-32.png",
         "locales/en.json",
@@ -153,7 +154,8 @@ pub(super) fn get(extension: &Path, path: &str, frame_policy: &str) -> anyhow::R
         | "/dashboard-autocat-modal.js"
         | "/dashboard-downloads-outfits.js"
         | "/i18n.js"
-        | "/port_sync.js" => &path[1..],
+        | "/port_sync.js"
+        | "/search-query.js" => &path[1..],
         "/icons/icon-32.png" => "icons/icon-32.png",
         "/plugin-frame" => "plugin-frame.js",
         _ => {
@@ -728,5 +730,64 @@ mod tests {
                 "extension-setup-guide.html must not contain inline handler or URI '{attr}'"
             );
         }
+    }
+
+    #[test]
+    fn dashboard_html_local_assets_are_all_bundled_and_routed() {
+        let raw_html = bundled("dashboard.html").expect("dashboard.html bundled");
+        let html = std::str::from_utf8(&raw_html).expect("dashboard.html utf8");
+        let dir = tempfile::tempdir().unwrap();
+        let bundled_only_ext = dir.path().join("bundled-only");
+        let mut checked = 0usize;
+
+        // dashboard.html が参照するすべてのローカル <script src="..."> / <link href="..."> が
+        // 公開ルートに登録され、かつバイナリ内蔵アセットとして HTTP 200 で配信できることを保証する。
+        let script_re = regex::Regex::new(r#"<script[^>]+src="([^"]+)""#).unwrap();
+        let link_re = regex::Regex::new(r#"<link[^>]+href="([^"]+)""#).unwrap();
+        for raw in script_re
+            .captures_iter(html)
+            .chain(link_re.captures_iter(html))
+            .filter_map(|c| c.get(1).map(|m| m.as_str()))
+        {
+            if raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("data:")
+            {
+                continue;
+            }
+            let path = if raw.starts_with('/') {
+                raw.to_owned()
+            } else {
+                format!("/{raw}")
+            };
+            let route = super::super::routes::ROUTES
+                .iter()
+                .find(|r| r.method == axum::http::Method::GET && r.pattern == path);
+            assert!(
+                route.is_some(),
+                "dashboard.html references '{raw}' but '{path}' is missing from http::routes::ROUTES"
+            );
+            let route = route.unwrap();
+            assert_eq!(
+                route.access,
+                super::super::routes::Access::Public,
+                "dashboard.html asset '{path}' must have Public access"
+            );
+            assert_eq!(
+                route.target,
+                super::super::routes::Target::Static,
+                "dashboard.html asset '{path}' must have Static target"
+            );
+            let resp =
+                get(&bundled_only_ext, &path, "").expect("static asset get must succeed");
+            assert_eq!(
+                resp.status(),
+                StatusCode::OK,
+                "dashboard.html asset '{path}' must serve HTTP 200 from bundled assets"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 12,
+            "expected at least 12 local script/link assets in dashboard.html, got {checked}"
+        );
     }
 }

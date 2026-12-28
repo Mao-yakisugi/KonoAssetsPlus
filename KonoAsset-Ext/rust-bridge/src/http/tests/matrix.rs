@@ -51,6 +51,7 @@ const GROUPS: &[(Method, Expected, &[&str])] = &[
             "/dashboard-downloads-outfits.js",
             "/i18n.js",
             "/port_sync.js",
+            "/search-query.js",
             "/icons/icon-32.png",
             "/plugin-frame",
             "/extension-setup-guide.html",

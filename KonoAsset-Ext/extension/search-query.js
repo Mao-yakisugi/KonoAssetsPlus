@@ -39,7 +39,7 @@
     return out;
   }
 
-  function matchesAssetQuery(asset, parsed) {
+  function matchesAssetQuery(asset, parsed, options) {
     const d = (asset && asset.description) || {};
     const extra = (asset && asset.extra) || {};
     const name = String(d.name || (asset && asset.name) || "").toLowerCase();
@@ -80,6 +80,12 @@
         !tags.some((t) => t.includes(tok)) &&
         !avatars.some((a) => a.includes(tok))
       ) {
+        return false;
+      }
+    }
+    if (parsed.fileQuery && options && options.enforceFileQuery) {
+      const ids = options.fileMatchedIds;
+      if (!(ids instanceof Set) || !ids.has(asset && asset.id)) {
         return false;
       }
     }

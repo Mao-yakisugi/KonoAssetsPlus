@@ -103,6 +103,7 @@ function createFakeElement(id = "", tag = "div", attrs = {}) {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
     closest() { return null; },
     focus() {},
+    remove() {},
     insertAdjacentElement() {},
   };
   return el;
@@ -202,6 +203,7 @@ test("Bug 01 & 06 & Spec A: dashboard scripts load in HTML order without Referen
     addEventListener() {},
   };
 
+  let bulkUpdateRequests = 0;
   const ctx = {
     console,
     URL,
@@ -227,12 +229,26 @@ test("Bug 01 & 06 & Spec A: dashboard scripts load in HTML order without Referen
       removeItem(k) { this._map.delete(k); },
     },
     document: doc,
-    fetch: async (url) => {
+    fetch: async (url, opts = {}) => {
       const s = String(url);
       const localeMatch = s.match(/locales\/([^/]+)\.json$/);
       if (localeMatch) {
         const d = dicts[localeMatch[1]] || dicts.ja;
         return { ok: true, status: 200, json: async () => d };
+      }
+      if (s.includes("/api/dashboard-session/status")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, authenticated: true }) };
+      }
+      if (s.includes("/api/assets/bulk-update")) {
+        bulkUpdateRequests += 1;
+        return { ok: true, status: 200, json: async () => ({ ok: true, updatedCount: 0, changes: [] }) };
+      }
+      if (s.includes("/api/assets/search")) {
+        const parsedUrl = new URL(s, "http://127.0.0.1:18321");
+        const body = opts.body ? JSON.parse(opts.body) : {};
+        const qStr = String(parsedUrl.searchParams.get("q") || body.query || "").toLowerCase();
+        const items = qStr.includes("file:blue.fbx") ? [{ id: "item-0" }, { id: "item-2" }] : [];
+        return { ok: true, status: 200, json: async () => ({ ok: true, count: items.length, items }) };
       }
       return { ok: true, status: 200, json: async () => ({ ok: true, items: [], assets: [], groups: [], counts: {}, ui_lang: "en" }) };
     },
@@ -377,6 +393,50 @@ test("Bug 01 & 06 & Spec A: dashboard scripts load in HTML order without Referen
   assert.equal(tbody.querySelectorAll(".asset-check:checked").length, 1);
   assert.equal(checkAll.checked, false);
   assert.equal(checkAll.indeterminate, true);
+
+  // Re-audit 69445d5 #3: 60 件表示で全選択 -> 並べ替えで 40 件表示に戻った後、全選択解除で表示外 20 件も含めて 0 件になる
+  const sixtyAssets = manyAssets.slice(0, 60);
+  vm.runInContext(
+    `allAssetsCache = ${JSON.stringify(sixtyAssets)}; assetsDisplayLimit = 60; selectedAssetIds.clear(); renderAssetsTable();`,
+    vmCtx,
+  );
+  assert.equal(tbody.querySelectorAll(".asset-check").length, 60);
+  checkAll.checked = true;
+  checkAll.dispatchEvent("change", { target: checkAll });
+  assert.equal(vm.runInContext("selectedAssetIds.size", vmCtx), 60);
+  assert.ok(btnToggleBulk.textContent.includes("(60)"));
+
+  // 名前順へ並べ替え（表示上限が 40 件に戻る）
+  byId.get("sort-mode").value = "name";
+  byId.get("sort-mode").dispatchEvent("change", { target: byId.get("sort-mode") });
+  assert.equal(tbody.querySelectorAll(".asset-check").length, 40);
+  assert.equal(tbody.querySelectorAll(".asset-check:checked").length, 40);
+  assert.equal(checkAll.checked, true);
+  assert.ok(btnToggleBulk.textContent.includes("(60)"));
+
+  // 見出しチェックを外すと、表示外の 20 件も含め選択集合が完全に空になりプレビュー要求も送られない
+  checkAll.checked = false;
+  checkAll.dispatchEvent("change", { target: checkAll });
+  assert.equal(vm.runInContext("selectedAssetIds.size", vmCtx), 0, "unchecking check-all must clear off-screen selections too");
+  assert.equal(tbody.querySelectorAll(".asset-check:checked").length, 0);
+  assert.equal(btnToggleBulk.textContent.includes("("), false, "bulk button count must clear to 0");
+
+  bulkUpdateRequests = 0;
+  doc.getElementById("bulk-tags").value = "test";
+  doc.getElementById("btn-bulk-dry").click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bulkUpdateRequests, 0, "dry-run preview must NOT fire when selection was cleared");
+
+  // Re-audit 69445d5 #4 (file: syntax): 存在しない file: で全件一致せず、API 検索結果と同期して絞り込まれる
+  byId.get("filter-query").value = "file:no-such-file";
+  byId.get("filter-query").dispatchEvent("input", { target: byId.get("filter-query") });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(tbody.querySelectorAll("tr.asset-row").length, 0, "file:no-such-file must match 0 assets");
+
+  byId.get("filter-query").value = "file:blue.fbx";
+  byId.get("filter-query").dispatchEvent("input", { target: byId.get("filter-query") });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(tbody.querySelectorAll("tr.asset-row").length, 2, "file:blue.fbx must match API-returned asset IDs");
 });
 
 async function runPopupScenario({ statsStatus, configStatus, autoPairReply, secondStatsStatus }) {
