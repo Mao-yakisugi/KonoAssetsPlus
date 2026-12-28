@@ -21,9 +21,9 @@ pub(super) static CORE: LazyLock<Vec<Value>> = LazyLock::new(|| {
                 "R-18/sensitive items are automatically omitted in Safe mode."
             ),
             json!({
-                "query":{"type":"string","description":"Keyword matching name, creator, or tags"},
-                "category":{"type":"string","description":"Filter by category name"},
-                "tag":{"type":"string","description":"Filter by tag name"},
+                "query":{"type":"string","description":"Plain keyword matching name, creator, category, tags, or avatars (use dedicated 'tag'/'category'/'avatar'/'boxId' parameters instead of REST prefix syntax)"},
+                "category":{"type":"string","description":"Filter by exact category name"},
+                "tag":{"type":"string","description":"Filter by tag name (substring match)"},
                 "avatar":{"type":"string","description":"Filter by supported avatar name"},
                 "boxId":{"type":"string","description":"Filter by box ID (e.g. box-1)"},
                 "limit":{"type":"integer","minimum":1,"maximum":200,"default":50}

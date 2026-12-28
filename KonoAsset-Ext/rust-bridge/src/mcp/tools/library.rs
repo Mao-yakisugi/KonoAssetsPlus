@@ -162,6 +162,7 @@ impl Visible {
         );
         let bx = string(&args["boxId"]).trim();
         let mut items = vec![];
+        let mut total_matched = 0usize;
         for a in &self.lib.assets {
             let row = self.summary(a);
             if !bx.is_empty() && !values(&row["boxIds"]).iter().any(|b| b == bx) {
@@ -192,12 +193,20 @@ impl Visible {
                     continue;
                 }
             }
-            items.push(row);
-            if items.len() >= cap {
-                break;
+            total_matched += 1;
+            if items.len() < cap {
+                items.push(row);
             }
         }
-        Ok(json!({"totalMatched":items.len(),"totalLibrary":self.lib.assets.len(),"items":items}))
+        let returned_count = items.len();
+        let truncated = total_matched > returned_count;
+        Ok(json!({
+            "totalMatched": total_matched,
+            "returnedCount": returned_count,
+            "truncated": truncated,
+            "totalLibrary": self.lib.assets.len(),
+            "items": items
+        }))
     }
 
     pub(super) fn boxes(&self) -> Value {
@@ -327,5 +336,83 @@ impl Visible {
             .map(|(k, n)| json!({"category":k,"count":n}))
             .collect::<Vec<_>>();
         json!({"version":VERSION,"safeMode":true,"totalAssets":self.lib.assets.len(),"byType":types,"topCategories":top})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn list_assets_reports_exact_total_matched_returned_count_and_truncated() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let lib = tmp.path().join("library");
+        let plugin_data = tmp.path().join("plugin_data");
+        fs::create_dir_all(lib.join("metadata"))?;
+        fs::create_dir_all(&plugin_data)?;
+        let mut avatars = Vec::new();
+        for i in 0..5 {
+            avatars.push(json!({
+                "id": format!("av-{i}"),
+                "description": {
+                    "name": format!("Color {i}"),
+                    "creator": "Alice",
+                    "tags": ["blue"]
+                }
+            }));
+        }
+        avatars.push(json!({
+            "id": "av-other",
+            "description": {
+                "name": "Monochrome",
+                "creator": "Bob",
+                "tags": ["red"]
+            }
+        }));
+        fs::write(
+            lib.join("metadata").join("avatars.json"),
+            serde_json::to_vec(&json!({"version": 3, "data": avatars}))?,
+        )?;
+        let cfg_path = plugin_data.join("config.json");
+        let cfg = json!({
+            "konoasset_data_dir": lib,
+            "plugin_data_dir": plugin_data,
+            "port": 18322,
+            "watch_dirs": [],
+            "unity_projects": []
+        });
+        fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg)?)?;
+        let db = crate::db::open(&plugin_data.join("sidecar.db"))?;
+        let ctx = Context {
+            config: cfg,
+            library_root: lib,
+            library_id: Some("lib-test".into()),
+            path: cfg_path,
+            managed: false,
+            db: Some(db),
+            desktop: Default::default(),
+            watch_cache: Default::default(),
+            settings_changed: tokio::sync::watch::channel(()).0,
+            read_snapshot: Default::default(),
+        };
+        let snap = Visible::snapshot(&ctx, false)?;
+        let (vis, _) = Visible::from_snapshot(snap);
+
+        // 上限 2 件で打ち切られる場合も totalMatched は全一致数 5、returnedCount は 2、truncated は true
+        let limited = vis.query(&json!({"query": "Color", "limit": 2}))?;
+        assert_eq!(limited["totalLibrary"], 6);
+        assert_eq!(limited["totalMatched"], 5);
+        assert_eq!(limited["returnedCount"], 2);
+        assert_eq!(limited["truncated"], true);
+        assert_eq!(limited["items"].as_array().map(Vec::len), Some(2));
+
+        // 上限 10 件なら全一致 5 件が返り truncated は false
+        let full = vis.query(&json!({"query": "Color", "limit": 10}))?;
+        assert_eq!(full["totalMatched"], 5);
+        assert_eq!(full["returnedCount"], 5);
+        assert_eq!(full["truncated"], false);
+        assert_eq!(full["items"].as_array().map(Vec::len), Some(5));
+        Ok(())
     }
 }

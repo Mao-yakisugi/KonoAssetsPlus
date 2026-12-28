@@ -20,6 +20,12 @@ function createFakeElement(id = "", tag = "div", attrs = {}) {
     dataset,
     value: attrs.value || "",
     checked: Boolean(attrs.checked),
+    indeterminate: false,
+    get className() { return Array.from(classes).join(" "); },
+    set className(v) {
+      classes.clear();
+      String(v || "").split(/\s+/).filter(Boolean).forEach((n) => classes.add(n));
+    },
     style: {
       setProperty() {},
       getPropertyValue() { return ""; },
@@ -41,10 +47,25 @@ function createFakeElement(id = "", tag = "div", attrs = {}) {
     get textContent() { return text; },
     set textContent(v) { text = String(v ?? ""); },
     get children() { return children; },
-    append(...nodes) { children.push(...nodes); },
-    appendChild(node) { children.push(node); return node; },
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n && n.__isFragment) children.push(...n.children);
+        else if (n != null) children.push(n);
+      }
+    },
+    appendChild(node) {
+      if (node && node.__isFragment) children.push(...node.children);
+      else if (node != null) children.push(node);
+      return node;
+    },
     prepend(node) { children.unshift(node); },
-    replaceChildren(...nodes) { children.length = 0; children.push(...nodes); },
+    replaceChildren(...nodes) {
+      children.length = 0;
+      for (const n of nodes) {
+        if (n && n.__isFragment) children.push(...n.children);
+        else if (n != null) children.push(n);
+      }
+    },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
@@ -58,8 +79,28 @@ function createFakeElement(id = "", tag = "div", attrs = {}) {
     getAttribute(name) { return attributes[name] ?? null; },
     setAttribute(name, val) { attributes[name] = String(val); },
     removeAttribute(name) { delete attributes[name]; },
-    querySelectorAll() { return []; },
-    querySelector() { return null; },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const ch of node.children || []) {
+          if (typeof ch !== "object" || !ch) continue;
+          if (
+            (sel === ".asset-check" && ch.classList?.contains("asset-check")) ||
+            (sel === ".asset-check:checked" && ch.classList?.contains("asset-check") && ch.checked) ||
+            (sel === "tr.asset-row" && ch.tagName === "TR" && ch.classList?.contains("asset-row")) ||
+            (sel === "[data-open-info]" && ch.dataset?.openInfo !== undefined) ||
+            (sel === "[data-toggle-tags]" && ch.dataset?.toggleTags !== undefined) ||
+            (sel === "[data-send-unity]" && ch.dataset?.sendUnity !== undefined)
+          ) {
+            out.push(ch);
+          }
+          walk(ch);
+        }
+      };
+      walk(el);
+      return out;
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
     closest() { return null; },
     focus() {},
     insertAdjacentElement() {},
@@ -138,12 +179,19 @@ test("Bug 01 & 06 & Spec A: dashboard scripts load in HTML order without Referen
       return byId.get(id);
     },
     createElement(tag) { return createFakeElement("", tag); },
-    createDocumentFragment() { return { appendChild() {}, children: [] }; },
+    createElementNS(_ns, tag) { return createFakeElement("", tag); },
+    createDocumentFragment() {
+      const frag = { __isFragment: true, children: [], appendChild(n) { this.children.push(n); return n; } };
+      return frag;
+    },
     createTextNode(t) { return { textContent: String(t) }; },
     querySelectorAll(sel) {
       if (sel === ".tab") return tabs;
       if (sel === "section.panel") return panels;
       if (sel === "[data-i18n]") return tabs;
+      if (sel === ".asset-check" || sel === ".asset-check:checked") {
+        return byId.get("assets-tbody")?.querySelectorAll(sel) || [];
+      }
       return [];
     },
     querySelector(sel) {
@@ -254,6 +302,81 @@ test("Bug 01 & 06 & Spec A: dashboard scripts load in HTML order without Referen
   assert.equal(runMatch(sampleAssets[0], "cat:Tops source:booth"), true);
   assert.equal(runMatch(sampleAssets[1], "tag:Casual"), false);
   assert.equal(runMatch(sampleAssets[1], "source:local hat"), true);
+
+  // Re-audit #3: 画面検索（dashboard.html が読み込む search-query.js + dashboard-organize.js）と API 仕様の完全一致
+  assert.ok(
+    scripts.indexOf("search-query.js") >= 0 && scripts.indexOf("search-query.js") < scripts.indexOf("dashboard-organize.js"),
+    "dashboard.html must load search-query.js before dashboard-organize.js",
+  );
+  const parityAssets = [
+    { id: "blue-sky", assetType: "Avatar", category: "", description: { name: "Blue Sky", creator: "A", tags: ["blue"], boothItemId: 123456 }, supportedAvatars: [], extra: {} },
+    { id: "green-cpp", assetType: "Avatar", category: "", description: { name: "Green C++", creator: "B", tags: ["shop:github"] }, supportedAvatars: [], extra: {} },
+    { id: "red-boots", assetType: "AvatarWearable", category: "Boots", description: { name: "Red Boots", creator: "C", tags: ["red"] }, supportedAvatars: [], extra: {} },
+    { id: "blue-shirt", assetType: "AvatarWearable", category: "Shirt", description: { name: "Blue Shirt", creator: "D", tags: ["blue"] }, supportedAvatars: [], extra: {} },
+  ];
+  const matchedIds = (q) => parityAssets.filter((a) => runMatch(a, q)).map((a) => a.id);
+  assert.deepEqual(matchedIds("type:avatar"), ["blue-sky", "green-cpp"]);
+  assert.deepEqual(matchedIds("type:avatar type:avatarwearable"), ["blue-sky", "green-cpp", "red-boots", "blue-shirt"]);
+  assert.deepEqual(matchedIds("cat:boots cat:shirt"), ["red-boots", "blue-shirt"]);
+  assert.deepEqual(matchedIds("source:github"), ["green-cpp"]);
+  assert.deepEqual(matchedIds("source:booth"), ["blue-sky"]);
+  assert.deepEqual(matchedIds("tag:blue Sky"), ["blue-sky"]);
+  assert.deepEqual(matchedIds("C++"), ["green-cpp"]);
+  assert.deepEqual(matchedIds("tag:blue -tag:red"), ["blue-sky", "blue-shirt"]);
+
+  // Re-audit #2: 追加表示・絞り込み・ビュー切替で選択状態と全選択チェック（checked/indeterminate）が同期される
+  const manyAssets = Array.from({ length: 100 }, (_, i) => ({
+    id: `item-${i}`,
+    assetType: "AvatarWearable",
+    category: "Tops",
+    description: { name: `Item ${String(i).padStart(3, "0")} ${i % 2 === 0 ? "Blue" : "Red"}`, creator: "Creator", tags: [] },
+    supportedAvatars: [],
+    extra: {},
+  }));
+  vm.runInContext(
+    `allAssetsCache = ${JSON.stringify(manyAssets)}; assetsDisplayLimit = 40; selectedAssetIds.clear(); renderAssetsTable();`,
+    vmCtx,
+  );
+  const checkAll = byId.get("check-all");
+  const tbody = byId.get("assets-tbody");
+  assert.equal(tbody.querySelectorAll(".asset-check").length, 40);
+
+  // 先頭 40 件を全選択
+  checkAll.checked = true;
+  checkAll.dispatchEvent("change", { target: checkAll });
+  assert.equal(tbody.querySelectorAll(".asset-check:checked").length, 40);
+  assert.equal(checkAll.checked, true);
+  assert.equal(checkAll.indeterminate, false);
+  assert.ok(btnToggleBulk.textContent.includes("(40)"));
+
+  // さらに 20 件表示（計 60 行）→ 選択 40 件が維持され、全選択欄は一部選択（indeterminate）になる
+  vm.runInContext("assetsDisplayLimit += 20; renderAssetsTable();", vmCtx);
+  assert.equal(tbody.querySelectorAll(".asset-check").length, 60);
+  assert.equal(tbody.querySelectorAll(".asset-check:checked").length, 40);
+  assert.equal(checkAll.checked, false);
+  assert.equal(checkAll.indeterminate, true);
+  assert.ok(btnToggleBulk.textContent.includes("(40)"));
+
+  // Blue で検索絞り込み → 元選択のうち Blue に一致する 20 件だけ保持され、表示 40 行に対して indeterminate=true
+  byId.get("filter-query").value = "Blue";
+  vm.runInContext("assetsDisplayLimit = 40; renderAssetsTable();", vmCtx);
+  assert.equal(tbody.querySelectorAll(".asset-check").length, 40);
+  assert.equal(tbody.querySelectorAll(".asset-check:checked").length, 20);
+  assert.equal(checkAll.checked, false);
+  assert.equal(checkAll.indeterminate, true);
+  assert.ok(btnToggleBulk.textContent.includes("(20)"));
+
+  // 個別 1 件選択 → タイル表示 → リスト表示へ戻しても選択 1 件が維持される
+  byId.get("filter-query").value = "";
+  vm.runInContext("selectedAssetIds.clear(); renderAssetsTable();", vmCtx);
+  const firstCb = tbody.querySelectorAll(".asset-check")[0];
+  firstCb.checked = true;
+  firstCb.dispatchEvent("change", { target: firstCb });
+  assert.equal(tbody.querySelectorAll(".asset-check:checked").length, 1);
+  vm.runInContext('assetsViewMode = "tile"; renderAssetsTable(); assetsViewMode = "list"; renderAssetsTable();', vmCtx);
+  assert.equal(tbody.querySelectorAll(".asset-check:checked").length, 1);
+  assert.equal(checkAll.checked, false);
+  assert.equal(checkAll.indeterminate, true);
 });
 
 async function runPopupScenario({ statsStatus, configStatus, autoPairReply, secondStatsStatus }) {
@@ -302,6 +425,7 @@ async function runPopupScenario({ statsStatus, configStatus, autoPairReply, seco
       return byId.get(id);
     },
     createElement(tag) { return createFakeElement("", tag); },
+    createElementNS(_ns, tag) { return createFakeElement("", tag); },
     querySelectorAll() { return []; },
     addEventListener() {},
   };

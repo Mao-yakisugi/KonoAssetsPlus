@@ -1,7 +1,7 @@
 //! アセット健全性チェック & 導入前プレビュー共用安全解析コア（完全読み取り専用）。
 //! 既存依存クレート（`flate2`, `serde_json`, `zip`）のみを使用し、展開書き込みは行わない。
 
-use crate::assets::{archive, local, string, values};
+use crate::assets::{archive, local, string};
 use crate::protection::check_path;
 use crate::{Context, store};
 use anyhow::Result;
@@ -365,6 +365,7 @@ pub(crate) enum AssetInspection<'a> {
     },
     HealthCheck {
         library_root: PathBuf,
+        query: String,
         body: Option<&'a Value>,
     },
 }
@@ -373,6 +374,7 @@ pub(crate) enum AssetInspection<'a> {
 pub(crate) fn prepare_inspection<'a>(
     ctx: &Context,
     path: &str,
+    query: &str,
     body: Option<&'a Value>,
 ) -> Option<AssetInspection<'a>> {
     match (path, body) {
@@ -385,6 +387,7 @@ pub(crate) fn prepare_inspection<'a>(
         }
         ("/api/assets/health-check", body) => Some(AssetInspection::HealthCheck {
             library_root: ctx.library_root.clone(),
+            query: query.to_owned(),
             body,
         }),
         _ => None,
@@ -397,7 +400,11 @@ impl AssetInspection<'_> {
         crate::stopped_tests::on_inspection();
         match self {
             Self::Preview { dirs, body } => Ok(preview_route(&dirs, body)),
-            Self::HealthCheck { library_root, body } => health_check_route(&library_root, body),
+            Self::HealthCheck {
+                library_root,
+                query,
+                body,
+            } => health_check_route(&library_root, &query, body),
         }
     }
 }
@@ -417,19 +424,50 @@ fn preview_route(dirs: &[PathBuf], body: &Value) -> (u16, Value) {
     (200, preview_path(&target))
 }
 
-fn health_check_route(library_root: &Path, body: Option<&Value>) -> Result<(u16, Value)> {
-    // assetIds が省略または null のときは全件診断。明示的な空配列 [] は 0 件として扱う。
-    let filter_ids: Option<BTreeSet<String>> = body
-        .and_then(|b| b.get("assetIds"))
-        .filter(|v| !v.is_null())
-        .map(|v| {
-            values(v)
-                .iter()
+fn has_query_param(query: &str, keys: &[&str]) -> bool {
+    query.split('&').any(|pair| {
+        let raw_key = pair.split_once('=').map_or(pair, |(k, _)| k);
+        let decoded = crate::percent_decode_query(raw_key);
+        keys.iter().any(|k| decoded.eq_ignore_ascii_case(k))
+    })
+}
+
+fn health_check_route(
+    library_root: &Path,
+    query: &str,
+    body: Option<&Value>,
+) -> Result<(u16, Value)> {
+    // GET は全件診断専用。対象指定クエリを黙って無視して全件走査するのを防ぐため 400 を返す。
+    if body.is_none() && has_query_param(query, &["assetIds", "assetId"]) {
+        return Ok((
+            400,
+            json!({
+                "ok": false,
+                "error": "GET /api/assets/health-check scans the entire library and does not accept assetIds query parameters. Use POST /api/assets/health-check with {\"assetIds\": [...]} for targeted scans."
+            }),
+        ));
+    }
+
+    // assetIds が省略または null のときは全件診断。明示的な空配列 [] は 0 件として扱う。配列以外の型は 400。
+    let filter_ids: Option<BTreeSet<String>> = match body.and_then(|b| b.get("assetIds")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) => Some(
+            arr.iter()
                 .filter_map(|x| x.as_str())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
-                .collect()
-        });
+                .collect(),
+        ),
+        Some(_) => {
+            return Ok((
+                400,
+                json!({
+                    "ok": false,
+                    "error": "'assetIds' must be an array of asset ID strings"
+                }),
+            ));
+        }
+    };
 
     let assets = store::list_all_assets(library_root)?;
     let data_root = library_root.join("data");
@@ -512,23 +550,36 @@ mod route_tests {
         )?;
 
         // 省略時（None / {}）は全件診断
-        let (st_none, body_none) = health_check_route(lib, None)?;
+        let (st_none, body_none) = health_check_route(lib, "", None)?;
         assert_eq!(st_none, 200);
         assert_eq!(body_none["summary"]["total"], 1);
 
-        let (st_omitted, body_omitted) = health_check_route(lib, Some(&json!({})))?;
+        // GET で assetIds クエリを指定した場合は意図しない全件走査を防ぐため 400 Bad Request
+        for qs in ["assetIds=asset-1", "assetIds=%5B%5D", "assetId=asset-1"] {
+            let (st_get_q, body_get_q) = health_check_route(lib, qs, None)?;
+            assert_eq!(st_get_q, 400, "GET ?{qs} should be rejected");
+            assert_eq!(body_get_q["ok"], false);
+        }
+
+        let (st_omitted, body_omitted) = health_check_route(lib, "", Some(&json!({})))?;
         assert_eq!(st_omitted, 200);
         assert_eq!(body_omitted["summary"]["total"], 1);
 
         // 明示的な空配列 {"assetIds": []} は 0 件（意図しない全件処理を防止）
-        let (st_empty, body_empty) = health_check_route(lib, Some(&json!({"assetIds": []})))?;
+        let (st_empty, body_empty) = health_check_route(lib, "", Some(&json!({"assetIds": []})))?;
         assert_eq!(st_empty, 200);
         assert_eq!(body_empty["summary"]["total"], 0);
         assert_eq!(body_empty["items"].as_array().map(Vec::len), Some(0));
 
+        // 配列以外（文字列など）を渡した場合は 400 Bad Request
+        let (st_bad_type, body_bad_type) =
+            health_check_route(lib, "", Some(&json!({"assetIds": "asset-1"})))?;
+        assert_eq!(st_bad_type, 400);
+        assert_eq!(body_bad_type["ok"], false);
+
         // 明示的な ID 指定は該当件数のみ
         let (st_one, body_one) =
-            health_check_route(lib, Some(&json!({"assetIds": ["asset-1"]})))?;
+            health_check_route(lib, "", Some(&json!({"assetIds": ["asset-1"]})))?;
         assert_eq!(st_one, 200);
         assert_eq!(body_one["summary"]["total"], 1);
         Ok(())

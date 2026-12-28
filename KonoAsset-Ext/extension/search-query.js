@@ -41,6 +41,7 @@
 
   function matchesAssetQuery(asset, parsed) {
     const d = (asset && asset.description) || {};
+    const extra = (asset && asset.extra) || {};
     const name = String(d.name || (asset && asset.name) || "").toLowerCase();
     const creator = String(d.creator || (asset && asset.creator) || "").toLowerCase();
     const cat = String((asset && asset.category) || "").toLowerCase();
@@ -56,7 +57,19 @@
     if (parsed.tagsExclude.length && parsed.tagsExclude.some((ex) => tags.some((t) => t === ex || t.includes(ex)))) return false;
     if (parsed.source) {
       const metaSrc = String((asset && asset.meta && asset.meta.source) || "").toLowerCase();
-      if (metaSrc !== parsed.source && !tags.includes("shop:" + parsed.source)) return false;
+      const extraSrc = String(extra.source || "").toLowerCase();
+      const hasBoothId =
+        (typeof d.boothItemId === "number" && d.boothItemId > 0) ||
+        (typeof d.boothItemId === "string" && d.boothItemId.trim() !== "");
+      const inferredBooth = parsed.source === "booth" && hasBoothId;
+      if (
+        metaSrc !== parsed.source &&
+        extraSrc !== parsed.source &&
+        !tags.includes("shop:" + parsed.source) &&
+        !inferredBooth
+      ) {
+        return false;
+      }
     }
     for (let i = 0; i < parsed.textTokens.length; i++) {
       const tok = parsed.textTokens[i];

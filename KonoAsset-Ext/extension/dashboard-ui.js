@@ -271,7 +271,10 @@ document.getElementById("btn-close-bulk")?.addEventListener("click", () => {
 function updateBulkToggleLabel() {
   const btn = document.getElementById("btn-toggle-bulk");
   if (!btn) return;
-  const count = document.querySelectorAll(".asset-check:checked").length;
+  const count =
+    typeof selectedAssetIds !== "undefined"
+      ? selectedAssetIds.size
+      : document.querySelectorAll(".asset-check:checked").length;
   const base = _t("dash.bulk.toggleBtn") !== "dash.bulk.toggleBtn" ? _t("dash.bulk.toggleBtn") : "一括編集";
   btn.textContent = count > 0 ? `${base} (${count})` : base;
 }

@@ -1,8 +1,33 @@
 let assetsViewMode = "list";
 let assetsDisplayLimit = 40;
 let expandedTagAssetIds = new Set();
+let selectedAssetIds = new Set();
 let activeModalAssetId = null;
 let activeModalCompatItems = [];
+
+function syncSelectionControls() {
+  const checks = Array.from(document.querySelectorAll(".asset-check"));
+  let checkedVisible = 0;
+  for (const cb of checks) {
+    const isSelected = selectedAssetIds.has(cb.value);
+    cb.checked = isSelected;
+    if (isSelected) checkedVisible += 1;
+  }
+  const checkAll = document.getElementById("check-all");
+  if (checkAll) {
+    if (!checks.length || checkedVisible === 0) {
+      checkAll.checked = false;
+      checkAll.indeterminate = false;
+    } else if (checkedVisible === checks.length) {
+      checkAll.checked = true;
+      checkAll.indeterminate = false;
+    } else {
+      checkAll.checked = false;
+      checkAll.indeterminate = true;
+    }
+  }
+  updateBulkToggleLabel();
+}
 
 function createTagBadgeElement(tag) {
   if (tag.startsWith("genre:")) return createBadge(tag, "pink");
@@ -201,49 +226,18 @@ function sortAssetsForDisplay(assets, sortMode, query, refAsset) {
 }
 
 function matchesOrganizeQuery(asset, rawQuery) {
+  const sq = typeof KapSearchQuery !== "undefined" ? KapSearchQuery : globalThis.KapSearchQuery;
+  if (sq && typeof sq.parseSearchQuery === "function" && typeof sq.matchesAssetQuery === "function") {
+    const parsed = sq.parseSearchQuery(rawQuery);
+    return sq.matchesAssetQuery(asset, parsed);
+  }
   const tokens = String(rawQuery || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!tokens.length) return true;
   const desc = asset.description || {};
-  const extra = asset.extra || {};
-  const tagsLower = (desc.tags || []).map((t) => String(t).toLowerCase());
-  const catLower = String(asset.category || "").toLowerCase();
-  const typeLower = String(asset.assetType || "").toLowerCase();
-  const sourceLower = String(extra.source || (desc.boothItemId ? "booth" : "")).toLowerCase();
-  const hay = [
-    desc.name,
-    desc.creator,
-    asset.category,
-    ...(desc.tags || []),
-    ...(asset.supportedAvatars || []),
-    extra.booth_shop_url || "",
-    extra.release_date || "",
-    extra.purchase_date || "",
-    desc.boothItemId ? String(desc.boothItemId) : "",
-  ]
+  const hay = [desc.name, desc.creator, asset.category, ...(desc.tags || []), ...(asset.supportedAvatars || [])]
     .join(" ")
     .toLowerCase();
-
-  for (const tok of tokens) {
-    if (tok.startsWith("-tag:")) {
-      const needle = tok.slice(5);
-      if (needle && tagsLower.some((t) => t.includes(needle))) return false;
-    } else if (tok.startsWith("tag:")) {
-      const needle = tok.slice(4);
-      if (needle && !tagsLower.some((t) => t.includes(needle))) return false;
-    } else if (tok.startsWith("cat:")) {
-      const needle = tok.slice(4);
-      if (needle && !catLower.includes(needle)) return false;
-    } else if (tok.startsWith("type:")) {
-      const needle = tok.slice(5);
-      if (needle && !typeLower.includes(needle)) return false;
-    } else if (tok.startsWith("source:")) {
-      const needle = tok.slice(7);
-      if (needle && sourceLower !== needle && !sourceLower.includes(needle)) return false;
-    } else if (!hay.includes(tok)) {
-      return false;
-    }
-  }
-  return true;
+  return tokens.every((tok) => hay.includes(tok));
 }
 
 function renderAssetsTable() {
@@ -298,12 +292,18 @@ function renderAssetsTable() {
   const filtered = sortAssetsForDisplay(filteredUnsorted, sortMode, q, refAsset);
   const loadMoreWrap = document.getElementById("assets-load-more-wrap");
 
+  // 現在の絞り込み結果に含まれない選択 ID は誤編集防止のため除外し、表示と対象を一致させる
+  const filteredIdSet = new Set(filtered.map((a) => a.id));
+  for (const id of Array.from(selectedAssetIds)) {
+    if (!filteredIdSet.has(id)) selectedAssetIds.delete(id);
+  }
+
   if (!filtered.length) {
     const emptyText = _t("dash.assets.empty");
     tbody.replaceChildren(createEmptyRow(6, emptyText));
     if (tileContainer) tileContainer.replaceChildren(domEl("div", { className: "muted", text: emptyText }));
     if (loadMoreWrap) loadMoreWrap.classList.add("hidden");
-    updateBulkToggleLabel();
+    syncSelectionControls();
     return;
   }
 
@@ -330,10 +330,12 @@ function renderAssetsTable() {
     const tagsNode = createCompactTagsElement(a.id, desc.tags || []);
     const avText = formatCompactAvatarsText(a.supportedAvatars || []);
     const avNode = avText ? domEl("div", { className: "muted", style: "margin-top:5px;", text: avText }) : null;
+    const checkInput = domEl("input", { type: "checkbox", className: "asset-check", value: a.id });
+    checkInput.checked = selectedAssetIds.has(a.id);
     const tr = domEl(
       "tr",
       { className: "asset-row", dataset: { rowId: a.id } },
-      domEl("td", {}, domEl("input", { type: "checkbox", className: "asset-check", value: a.id })),
+      domEl("td", {}, checkInput),
       domEl(
         "td",
         {},
@@ -460,7 +462,11 @@ function renderAssetsTable() {
   });
 
   tbody.querySelectorAll(".asset-check").forEach((cb) => {
-    cb.addEventListener("change", updateBulkToggleLabel);
+    cb.addEventListener("change", () => {
+      if (cb.checked) selectedAssetIds.add(cb.value);
+      else selectedAssetIds.delete(cb.value);
+      syncSelectionControls();
+    });
   });
 
   tbody.querySelectorAll("[data-send-unity]").forEach((btn) => {
@@ -471,7 +477,7 @@ function renderAssetsTable() {
       await loadUnityAssetFiles(btn.dataset.sendUnity);
     });
   });
-  updateBulkToggleLabel();
+  syncSelectionControls();
 }
 
 function populateAvatarSelects() {
@@ -532,7 +538,7 @@ async function loadAssets() {
 
 async function runBulkUpdate(dryRun) {
   const out = document.getElementById("organize-output");
-  const ids = Array.from(document.querySelectorAll(".asset-check:checked")).map((c) => c.value);
+  const ids = Array.from(selectedAssetIds);
   if (!ids.length) {
     const msg = _t("dash.bulk.selectFirst");
     out.textContent = msg;
@@ -561,6 +567,7 @@ async function runBulkUpdate(dryRun) {
       const msg = _t("dash.bulk.done", { count: res.updatedCount, backup: res.backup?.id || _t("dash.assets.none") });
       out.textContent = msg;
       showToast(msg, "ok");
+      selectedAssetIds.clear();
       await reloadAll();
     }
   } catch (e) {
@@ -572,7 +579,7 @@ async function runBulkUpdate(dryRun) {
 
 async function runBulkLicense() {
   const out = document.getElementById("organize-output");
-  const ids = Array.from(document.querySelectorAll(".asset-check:checked")).map((c) => c.value);
+  const ids = Array.from(selectedAssetIds);
   if (!ids.length) {
     const msg = _t("dash.lic.selectFirst");
     out.textContent = msg;
@@ -598,6 +605,7 @@ async function runBulkLicense() {
     const msg = _t("dash.lic.done", { count: res.savedCount, synced: res.syncedTagCount });
     out.textContent = msg;
     showToast(msg, "ok");
+    selectedAssetIds.clear();
     await reloadAll();
   } catch (e) {
     const msg = _t("dash.lic.saveError", { error: e.message });
@@ -633,8 +641,13 @@ document.getElementById("sort-mode")?.addEventListener("change", resetFilterRend
 document.getElementById("sort-ref-avatar")?.addEventListener("change", resetFilterRender);
 
 document.getElementById("check-all").addEventListener("change", (e) => {
-  document.querySelectorAll(".asset-check").forEach((c) => (c.checked = e.target.checked));
-  updateBulkToggleLabel();
+  const checked = e.target.checked;
+  document.querySelectorAll(".asset-check").forEach((c) => {
+    c.checked = checked;
+    if (checked) selectedAssetIds.add(c.value);
+    else selectedAssetIds.delete(c.value);
+  });
+  syncSelectionControls();
 });
 document.getElementById("btn-bulk-dry").addEventListener("click", () => runBulkUpdate(true));
 document.getElementById("btn-bulk-apply").addEventListener("click", () => runBulkUpdate(false));

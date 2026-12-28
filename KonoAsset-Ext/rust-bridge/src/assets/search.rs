@@ -245,8 +245,18 @@ fn matches_asset(asset: &Value, q: &ParsedQuery, data_root: &Path) -> bool {
     }
     if let Some(ref src) = q.source {
         let meta_src = string(&asset["meta"]["source"]).to_lowercase();
+        let extra_src = string(&asset["extra"]["source"]).to_lowercase();
         let shop_tag = format!("shop:{src}");
-        if meta_src != *src && !tags_lower.iter().any(|t| t == &shop_tag) {
+        let inferred_booth = src == "booth"
+            && (desc["boothItemId"].as_i64().is_some_and(|n| n > 0)
+                || desc["boothItemId"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()));
+        if meta_src != *src
+            && extra_src != *src
+            && !tags_lower.iter().any(|t| t == &shop_tag)
+            && !inferred_booth
+        {
             return false;
         }
     }
@@ -431,5 +441,64 @@ mod tests {
         assert_eq!(q_cpp.text_tokens, vec!["c++", "helper"]);
         assert!(matches_asset(&asset_plus, &q_cpp, tmp.path()));
         assert!(!matches_asset(&asset_en, &q_cpp, tmp.path()));
+    }
+
+    #[test]
+    fn type_category_and_source_queries_match_dashboard_semantics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let assets = [
+            json!({
+                "id": "blue-sky",
+                "assetType": "Avatar",
+                "category": "",
+                "description": { "name": "Blue Sky", "creator": "A", "tags": ["blue"], "boothItemId": 123456 },
+                "supportedAvatars": [],
+                "extra": {}
+            }),
+            json!({
+                "id": "green-cpp",
+                "assetType": "Avatar",
+                "category": "",
+                "description": { "name": "Green C++", "creator": "B", "tags": ["shop:github"] },
+                "supportedAvatars": [],
+                "extra": {}
+            }),
+            json!({
+                "id": "red-boots",
+                "assetType": "AvatarWearable",
+                "category": "Boots",
+                "description": { "name": "Red Boots", "creator": "C", "tags": ["red"] },
+                "supportedAvatars": [],
+                "extra": {}
+            }),
+            json!({
+                "id": "blue-shirt",
+                "assetType": "AvatarWearable",
+                "category": "Shirt",
+                "description": { "name": "Blue Shirt", "creator": "D", "tags": ["blue"] },
+                "supportedAvatars": [],
+                "extra": {}
+            }),
+        ];
+        let run = |raw: &str| -> Vec<&str> {
+            let q = ParsedQuery::from_json(&json!({"query": raw}));
+            assets
+                .iter()
+                .filter(|a| matches_asset(a, &q, tmp.path()))
+                .filter_map(|a| a["id"].as_str())
+                .collect()
+        };
+
+        assert_eq!(run("type:avatar"), vec!["blue-sky", "green-cpp"]);
+        assert_eq!(
+            run("type:avatar type:avatarwearable"),
+            vec!["blue-sky", "green-cpp", "red-boots", "blue-shirt"]
+        );
+        assert_eq!(run("cat:boots cat:shirt"), vec!["red-boots", "blue-shirt"]);
+        assert_eq!(run("source:github"), vec!["green-cpp"]);
+        assert_eq!(run("source:booth"), vec!["blue-sky"]);
+        assert_eq!(run("tag:blue Sky"), vec!["blue-sky"]);
+        assert_eq!(run("C++"), vec!["green-cpp"]);
+        assert_eq!(run("tag:blue -tag:red"), vec!["blue-sky", "blue-shirt"]);
     }
 }

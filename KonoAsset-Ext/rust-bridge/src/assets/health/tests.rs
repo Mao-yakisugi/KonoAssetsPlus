@@ -10,8 +10,8 @@ fn health_check_reads_the_approved_library_after_context_changes() -> Result<()>
     let root = temp.path().join("first");
     let mut ctx = inspection_context(&root);
     let body = json!({"assetIds": ["keep"]});
-    let check = prepare_inspection(&ctx, "/api/assets/health-check", Some(&body)).unwrap();
-    let all = prepare_inspection(&ctx, "/api/assets/health-check", None).unwrap();
+    let check = prepare_inspection(&ctx, "/api/assets/health-check", "", Some(&body)).unwrap();
+    let all = prepare_inspection(&ctx, "/api/assets/health-check", "", None).unwrap();
     ctx.library_root = temp.path().join("second");
 
     // 準備後に作ったメタデータを実行時に読み、別の保存先には切り替えない。
@@ -37,11 +37,11 @@ fn archive_preview_uses_only_the_original_allowed_dirs() -> Result<()> {
     let path = "/api/assets/preview-archive";
     let allowed = json!({"path": first.join("avatar.fbx")});
     let outside = json!({"path": second.join("avatar.fbx")});
-    let preview = prepare_inspection(&ctx, path, Some(&allowed)).unwrap();
-    let denied = prepare_inspection(&ctx, path, Some(&outside)).unwrap();
-    assert!(prepare_inspection(&ctx, path, None).is_none());
+    let preview = prepare_inspection(&ctx, path, "", Some(&allowed)).unwrap();
+    let denied = prepare_inspection(&ctx, path, "", Some(&outside)).unwrap();
+    assert!(prepare_inspection(&ctx, path, "", None).is_none());
     assert_eq!(
-        prepare_inspection(&ctx, path, Some(&json!({})))
+        prepare_inspection(&ctx, path, "", Some(&json!({})))
             .unwrap()
             .run()?
             .0,

@@ -285,6 +285,7 @@ fn compare_versions(installed: &str, bundled: &str) -> Option<std::cmp::Ordering
 /// - 作者（出所）が異なる場合は保護
 /// - 導入済みバージョンが新しい（または比較不能）場合はダウングレード防止で保護
 /// - 前回配布した公式ハッシュ（`bundledHash`）から変更されている場合はユーザー改変として保護
+/// - 同一バージョンかつ `bundledHash` 未記録（旧形式）の場合は旧公式版とユーザー改変を区別できないため自動置換を保留
 fn is_safe_bundled_update(
     inst_m: &Value,
     bundled_m: &Value,
@@ -305,19 +306,52 @@ fn is_safe_bundled_update(
     {
         return false;
     }
-    match compare_versions(text(&inst_m["version"]), text(&bundled_m["version"])) {
-        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => {}
-        _ => return false,
-    }
-    if let Some(recorded) = state_entry["bundledHash"]
+    let recorded = state_entry["bundledHash"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && inst_hash != Some(recorded)
-    {
-        return false;
+        .filter(|s| !s.is_empty());
+    match compare_versions(text(&inst_m["version"]), text(&bundled_m["version"])) {
+        Some(std::cmp::Ordering::Less) => recorded.is_none() || inst_hash == recorded,
+        Some(std::cmp::Ordering::Equal) => recorded.is_some() && inst_hash == recorded,
+        _ => false,
     }
-    true
+}
+
+fn backup_legacy_plugin_dir(dir: &Path, pid: &str, version: &str, src: &Path) -> Result<PathBuf> {
+    let backups_root = dir.join(".bundled_backups");
+    fs::create_dir_all(&backups_root)?;
+    let safe_ver: String = version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut backup_dir = backups_root.join(format!("{pid}_{safe_ver}_{ts}"));
+    let mut seq = 1u32;
+    while backup_dir.exists() {
+        backup_dir = backups_root.join(format!("{pid}_{safe_ver}_{ts}_{seq}"));
+        seq += 1;
+    }
+    check_path(dir, &backup_dir)?;
+    fs::create_dir_all(&backup_dir)?;
+    walk(src, |rel, p| {
+        relative(rel)?;
+        let dst = backup_dir.join(rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(p, &dst)?;
+        Ok(())
+    })?;
+    Ok(backup_dir)
 }
 
 fn record_bundled_origin(dir: &Path, pid: &str, digest: &str) -> Result<()> {
@@ -701,6 +735,13 @@ pub(super) fn bundled_sync(
                     bundled_digest.as_deref(),
                     &state_entry,
                 ) {
+                    let has_recorded_hash = state_entry["bundledHash"]
+                        .as_str()
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty());
+                    if !has_recorded_hash {
+                        let _ = backup_legacy_plugin_dir(dir, pid, text(&inst_m["version"]), &dest)?;
+                    }
                     commit(dir, &p, true, false, CommitOrigin::Bundled)?;
                     touched = true;
                 } else if inst_digest.is_some()

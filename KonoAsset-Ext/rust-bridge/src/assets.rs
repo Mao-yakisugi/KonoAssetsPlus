@@ -155,7 +155,7 @@ pub(crate) fn route(
             .and_then(|s| s.strip_suffix(suffix))
             .map(|s| s.trim_matches('/'))
     };
-    if let Some(job) = prepare_inspection(&ctx, path, body) {
+    if let Some(job) = prepare_inspection(&ctx, path, query, body) {
         drop(ctx);
         return job.run().map(Some);
     }

@@ -712,7 +712,7 @@ mod tests {
         let pack = tmp.path().join("bundled_plugins");
         fs::create_dir(&dir)?;
 
-        // インストール済み: 同一バージョン 2.0.0・同一公式 author だが古い renderer.js のまま
+        // インストール済み: 前回公式配布時のハッシュが記録された未改変の 2.0.0
         let inst_dir = fixture(
             &dir,
             json!({
@@ -724,9 +724,12 @@ mod tests {
             }),
         )?;
         fs::write(inst_dir.join("renderer.js"), b"/* old 2.0.0 build */")?;
+        let orig_hash = hash(&inst_dir)?;
         enable(&dir, "official-theme-pack", true, false)?;
         let mut st = state(&dir)?;
         st["official-theme-pack"]["storage"] = json!({"theme": "sakura"});
+        st["official-theme-pack"]["installOrigin"] = json!("bundled");
+        st["official-theme-pack"]["bundledHash"] = json!(orig_hash);
         save(&dir, &st)?;
 
         // 同梱側: 同じ version 2.0.0 のまま renderer.js が更新された状態を再現
@@ -776,6 +779,182 @@ mod tests {
         let st_after = state(&dir)?;
         assert_eq!(st_after["official-theme-pack"]["enabled"], true);
         assert_eq!(st_after["official-theme-pack"]["storage"]["theme"], "sakura");
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_sync_preserves_legacy_same_version_local_edits_and_backs_up_legacy_upgrades()
+    -> Result<()> {
+        // 条件1: 旧形式（installOrigin/bundledHash 未記録）・同版で renderer.js 追記＋custom.txt 追加 → 消失せず保持
+        {
+            let tmp = tempfile::tempdir()?;
+            let dir = tmp.path().join("plugins");
+            let pack = tmp.path().join("bundled_plugins");
+            fs::create_dir(&dir)?;
+
+            let inst_dir = fixture(
+                &dir,
+                json!({
+                    "id": "official-theme-pack",
+                    "name": "テーマパック",
+                    "version": "2.1.0",
+                    "author": "KonoAsset+Plus Official",
+                    "permissions": ["storage", "theme"]
+                }),
+            )?;
+            fs::write(inst_dir.join("renderer.js"), b"/* official */\n// user edit")?;
+            fs::write(inst_dir.join("custom.txt"), b"user extra file")?;
+            let mut st = state(&dir)?;
+            st["official-theme-pack"] = json!({"enabled": true, "storage": {"custom": "A"}});
+            save(&dir, &st)?;
+
+            let bundled_dir = fixture(
+                &pack,
+                json!({
+                    "id": "official-theme-pack",
+                    "name": "テーマパック",
+                    "version": "2.1.0",
+                    "author": "KonoAsset+Plus Official",
+                    "permissions": ["storage", "theme"]
+                }),
+            )?;
+            fs::write(bundled_dir.join("renderer.js"), b"/* official */")?;
+            fs::write(
+                pack.join("pack.json"),
+                r#"{"version":"2.1.0","plugins":{"official-theme-pack":{"defaultEnabled":true}}}"#,
+            )?;
+
+            assert_eq!(
+                install::bundled_list(&dir, &pack)?["items"][0]["updateAvailable"],
+                false
+            );
+            let (_, changed) =
+                install::bundled_sync(&dir, &pack, true, &["official-theme-pack".into()])?;
+            assert!(!changed);
+            assert_eq!(
+                fs::read_to_string(inst_dir.join("renderer.js"))?,
+                "/* official */\n// user edit"
+            );
+            assert_eq!(
+                fs::read_to_string(inst_dir.join("custom.txt"))?,
+                "user extra file"
+            );
+            assert_eq!(state(&dir)?["official-theme-pack"]["storage"]["custom"], "A");
+        }
+
+        // 条件2: 旧形式・同版で custom.txt だけ追加 → 消失せず保持
+        {
+            let tmp = tempfile::tempdir()?;
+            let dir = tmp.path().join("plugins");
+            let pack = tmp.path().join("bundled_plugins");
+            fs::create_dir(&dir)?;
+
+            let inst_dir = fixture(
+                &dir,
+                json!({
+                    "id": "official-theme-pack",
+                    "name": "テーマパック",
+                    "version": "2.1.0",
+                    "author": "KonoAsset+Plus Official",
+                    "permissions": ["storage", "theme"]
+                }),
+            )?;
+            fs::write(inst_dir.join("renderer.js"), b"/* official */")?;
+            fs::write(inst_dir.join("custom.txt"), b"only added file")?;
+            let mut st = state(&dir)?;
+            st["official-theme-pack"] = json!({"enabled": true, "storage": {"custom": "A"}});
+            save(&dir, &st)?;
+
+            let bundled_dir = fixture(
+                &pack,
+                json!({
+                    "id": "official-theme-pack",
+                    "name": "テーマパック",
+                    "version": "2.1.0",
+                    "author": "KonoAsset+Plus Official",
+                    "permissions": ["storage", "theme"]
+                }),
+            )?;
+            fs::write(bundled_dir.join("renderer.js"), b"/* official */")?;
+            fs::write(
+                pack.join("pack.json"),
+                r#"{"version":"2.1.0","plugins":{"official-theme-pack":{"defaultEnabled":true}}}"#,
+            )?;
+
+            let (_, changed) =
+                install::bundled_sync(&dir, &pack, true, &["official-theme-pack".into()])?;
+            assert!(!changed);
+            assert_eq!(
+                fs::read_to_string(inst_dir.join("custom.txt"))?,
+                "only added file"
+            );
+            assert_eq!(state(&dir)?["official-theme-pack"]["storage"]["custom"], "A");
+        }
+
+        // 条件3: 旧形式・旧版（2.0.0 -> 2.1.0）のアップグレード時は更新しつつ編集前フォルダを復元可能バックアップへ退避
+        {
+            let tmp = tempfile::tempdir()?;
+            let dir = tmp.path().join("plugins");
+            let pack = tmp.path().join("bundled_plugins");
+            fs::create_dir(&dir)?;
+
+            let inst_dir = fixture(
+                &dir,
+                json!({
+                    "id": "official-theme-pack",
+                    "name": "テーマパック",
+                    "version": "2.0.0",
+                    "author": "KonoAsset+Plus Official",
+                    "permissions": ["storage", "theme"]
+                }),
+            )?;
+            fs::write(inst_dir.join("renderer.js"), b"/* old 2.0.0 + local tweak */")?;
+            fs::write(inst_dir.join("custom.txt"), b"legacy local file")?;
+            let mut st = state(&dir)?;
+            st["official-theme-pack"] = json!({"enabled": true, "storage": {"custom": "A"}});
+            save(&dir, &st)?;
+
+            let bundled_dir = fixture(
+                &pack,
+                json!({
+                    "id": "official-theme-pack",
+                    "name": "テーマパック",
+                    "version": "2.1.0",
+                    "author": "KonoAsset+Plus Official",
+                    "permissions": ["storage", "theme"]
+                }),
+            )?;
+            fs::write(bundled_dir.join("renderer.js"), b"/* official 2.1.0 */")?;
+            fs::write(
+                pack.join("pack.json"),
+                r#"{"version":"2.1.0","plugins":{"official-theme-pack":{"defaultEnabled":true}}}"#,
+            )?;
+
+            let (_, changed) =
+                install::bundled_sync(&dir, &pack, true, &["official-theme-pack".into()])?;
+            assert!(changed);
+            assert_eq!(
+                fs::read_to_string(dir.join("official-theme-pack").join("renderer.js"))?,
+                "/* official 2.1.0 */"
+            );
+            assert_eq!(state(&dir)?["official-theme-pack"]["storage"]["custom"], "A");
+
+            // 退避バックアップに編集内容・追加ファイルが残っていることを検証
+            let backup_root = dir.join(".bundled_backups");
+            let backups: Vec<PathBuf> = fs::read_dir(&backup_root)?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .collect();
+            assert_eq!(backups.len(), 1);
+            assert_eq!(
+                fs::read_to_string(backups[0].join("renderer.js"))?,
+                "/* old 2.0.0 + local tweak */"
+            );
+            assert_eq!(
+                fs::read_to_string(backups[0].join("custom.txt"))?,
+                "legacy local file"
+            );
+        }
         Ok(())
     }
 

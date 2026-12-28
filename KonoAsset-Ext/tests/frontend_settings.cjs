@@ -637,26 +637,85 @@ test("FIND-06: background.js は対象ドメインとそのサブドメインの
 
 test("popup.js の renderStatusCard は翻訳文字列をテキストとして扱い、件数を数値化する", () => {
   const popupSource = fs.readFileSync(path.join(__dirname, "../extension/popup.js"), "utf8");
-  const fnMatch = popupSource.match(/function renderStatusCard\(data\)[\s\S]*?\n\}/);
-  assert.ok(fnMatch, "renderStatusCard が見つかりません");
-  const card = { replaceChildren(...nodes) { this.children = nodes; } };
-  const createElement = tag => {
-    assert.ok(["span", "div"].includes(tag));
-    return { tag, append(...nodes) { this.children = nodes; } };
+  const card = {
+    children: [],
+    replaceChildren(...nodes) { this.children = nodes; },
+  };
+  const makeStubEl = () => ({
+    value: "",
+    textContent: "",
+    style: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    addEventListener() {},
+    setAttribute() {},
+    append() {},
+    replaceChildren() {},
+    prepend() {},
+  });
+  const createElement = (tag) => {
+    assert.ok(["span", "div", "p"].includes(tag));
+    return {
+      tag,
+      className: "",
+      textContent: "",
+      children: [],
+      setAttribute() {},
+      append(...nodes) { this.children = nodes; },
+    };
+  };
+  const windowObj = {
+    KapI18n: {
+      t: (key, vars) => (vars ? `<img src=x onerror=alert(1)>${JSON.stringify(vars)}` : `<b>${key}</b>`),
+      setLang: async (lang) => lang,
+      applyDom() {},
+      onChange() {},
+    },
+    KapPortSync: {
+      resolveBridgePort: async () => ({ port: 18321, switched: false }),
+      ensureAuthenticatedPort: async () => true,
+      clearAuthenticatedPorts() {},
+    },
   };
   const ctx = {
-    document: { createElement, getElementById: id => (id === "status-card" ? card : null) },
-    t: (key, vars) => (vars ? `<img src=x onerror=alert(1)>${JSON.stringify(vars)}` : `<b>${key}</b>`),
+    window: windowObj,
+    document: {
+      body: makeStubEl(),
+      activeElement: null,
+      createElement,
+      getElementById: (id) => (id === "status-card" ? card : makeStubEl()),
+      querySelector: () => makeStubEl(),
+      querySelectorAll: () => [],
+    },
+    chrome: {
+      runtime: { id: "test-ext-id", sendMessage: async () => null, getURL: (p) => p },
+      storage: { local: { get: (_q, cb) => (cb ? cb({}) : Promise.resolve({})), set: (_v, cb) => (cb ? cb() : Promise.resolve()), remove: async () => {} } },
+      tabs: { query: async () => [], create: async () => {} },
+      action: { setBadgeText: async () => {} },
+    },
+    navigator: { language: "ja", clipboard: { writeText: async () => {} } },
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: async () => ({ ok: false, status: 503, json: async () => ({}) }),
+    URL,
+    AbortController,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    console,
   };
-  vm.runInNewContext(`${fnMatch[0]}; this.renderStatusCard = renderStatusCard;`, ctx);
-  ctx.renderStatusCard({
+  ctx.globalThis = ctx;
+  vm.runInNewContext(`${popupSource}\nthis.__renderStatusCard = renderStatusCard;`, ctx);
+  assert.equal(typeof ctx.__renderStatusCard, "function", "renderStatusCard が見つかりません");
+  ctx.__renderStatusCard({
     konoassetRunning: false,
     counts: { assets: "<script>alert(1)</script>", unclassified: 2, boothCrawlTotal: 3, licensedAssets: 4 },
   });
   assert.equal(card.children.length, 5);
   assert.equal(card.children[2].children[1].textContent, '<img src=x onerror=alert(1)>{"total":0,"unclassified":2}');
-  ctx.renderStatusCard(null);
+  ctx.__renderStatusCard(null);
   assert.equal(card.children[0].textContent, "<b>popup.disconnected</b>");
+  ctx.__renderStatusCard(null, { status: "auth_required", httpStatus: 401 });
+  assert.equal(card.children[0].textContent, "<b>popup.authRequired</b>");
+  ctx.__renderStatusCard(null, { status: "server_error", httpStatus: 500 });
+  assert.equal(card.children[0].textContent, '<img src=x onerror=alert(1)>{"status":500}');
 });
 
 test("拡張機能の表示には HTML 文字列の挿入を使用しない", () => {
