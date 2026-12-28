@@ -284,12 +284,21 @@ async function maybeShot(page, filename) {
 
     assert.equal(await page.evaluate(() => "__KAP_BRIDGE_IPC__" in window), false);
     await page.getByRole("button", { name: "このアプリについて", exact: true }).click();
-    const changelog = "https://github.com/Mao-yakisugi/KonoAssetsPlus/blob/main/KonoAsset-Plus/CHANGELOG.md";
-    await page.locator('a[href="' + changelog + '"][target="_blank"]').waitFor({state:"visible"});
-    const links = await page.evaluate(() => Array.from(document.links, a => a.href));
-    assert.ok(links.includes("https://github.com/siloneco/KonoAsset"));
-    assert.ok(!links.some(href => /(?:^|\.)konoasset\.dev\.?$/i.test(new URL(href).hostname) ||
-      href === "https://github.com/siloneco/KonoAsset/blob/develop/CHANGELOG.md"));
+    const plusRepo = "https://github.com/Mao-yakisugi/KonoAssetsPlus";
+    const plusIssues = "https://github.com/Mao-yakisugi/KonoAssetsPlus/issues";
+    await page.locator('a[href="' + plusRepo + '"][target="_blank"]').waitFor({ state: "visible" });
+    await page.locator('a[href="' + plusIssues + '"][target="_blank"]').waitFor({ state: "visible" });
+    const links = await page.evaluate(() =>
+      Array.from(document.links, (a) => ({ href: a.href, title: a.title || "" })),
+    );
+    const hrefs = links.map((item) => item.href);
+    assert.ok(hrefs.includes(plusRepo));
+    assert.ok(hrefs.includes(plusIssues));
+    assert.ok(hrefs.includes("https://github.com/siloneco/KonoAsset"));
+    assert.ok(hrefs.includes("https://github.com/siloneco/KonoAsset/blob/develop/CHANGELOG.md"));
+    const upstreamDiscord = links.find((item) => item.href === "https://go.konoasset.dev/discord");
+    assert.ok(upstreamDiscord, "Upstream Discord credit link should be present");
+    assert.match(upstreamDiscord.title, /Not for KonoAsset\+Plus support/i);
 
     // 3. Open Plugins view (clean 12:26 layout with list first, collapsible sections closed at bottom)
     await page.click("#kp-plugins-nav-btn");

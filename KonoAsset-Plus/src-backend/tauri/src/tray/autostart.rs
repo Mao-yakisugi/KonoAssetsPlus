@@ -56,8 +56,10 @@ pub fn decode_reg_sz_utf16(bytes: &[u8]) -> Option<String> {
         return None;
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&chunk| u16::from_le_bytes(chunk))
         .take_while(|&u| u != 0)
         .collect();
     if units.is_empty() {

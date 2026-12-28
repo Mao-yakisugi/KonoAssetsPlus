@@ -311,10 +311,9 @@ pub fn setup_tray(
                 button_state: MouseButtonState::Up,
                 ..
             } = event
+                && let Err(err) = show_and_focus_main_window(tray.app_handle())
             {
-                if let Err(err) = show_and_focus_main_window(tray.app_handle()) {
-                    log::warn!("Failed to show main window from tray click: {err}");
-                }
+                log::warn!("Failed to show main window from tray click: {err}");
             }
         });
 
@@ -365,12 +364,11 @@ pub fn show_and_focus_main_window(app: &AppHandle) -> tauri::Result<()> {
         .get_webview_window("main")
         .ok_or(tauri::Error::WindowNotFound)?;
 
-    if let Some(state) = app.try_state::<TrayRuntimeState>() {
-        if !state.window_shown_once.swap(true, Ordering::AcqRel) {
-            if let Err(err) = window.restore_state(state.window_state_flags) {
-                log::warn!("Failed to restore window state: {err}");
-            }
-        }
+    if let Some(state) = app.try_state::<TrayRuntimeState>()
+        && !state.window_shown_once.swap(true, Ordering::AcqRel)
+        && let Err(err) = window.restore_state(state.window_state_flags)
+    {
+        log::warn!("Failed to restore window state: {err}");
     }
 
     window.show()?;
@@ -384,10 +382,10 @@ pub fn show_and_focus_main_window(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn hide_main_window_to_tray(app: &AppHandle) {
     sync_tray_visibility(app, true);
-    if let Some(window) = app.get_webview_window("main") {
-        if let Err(err) = window.hide() {
-            log::warn!("Failed to hide main window to tray: {err}");
-        }
+    if let Some(window) = app.get_webview_window("main")
+        && let Err(err) = window.hide()
+    {
+        log::warn!("Failed to hide main window to tray: {err}");
     }
 }
 
@@ -414,10 +412,10 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
 
 #[cfg(all(windows, not(feature = "e2e")))]
 fn quit_application_gracefully(app: &AppHandle) {
-    if let Some(state) = app.try_state::<TrayRuntimeState>() {
-        if state.quitting.swap(true, Ordering::AcqRel) {
-            return;
-        }
+    if let Some(state) = app.try_state::<TrayRuntimeState>()
+        && state.quitting.swap(true, Ordering::AcqRel)
+    {
+        return;
     }
     if let Some(tray) = app.tray_by_id(TRAY_ICON_ID) {
         let _ = tray.set_visible(false);

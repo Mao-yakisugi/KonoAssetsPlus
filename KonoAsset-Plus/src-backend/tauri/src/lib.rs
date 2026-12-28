@@ -120,10 +120,10 @@ pub fn run() {
     #[cfg(all(desktop, not(feature = "e2e")))]
     let tauri_builder = tauri_builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
         let deep_links = parse_args_to_deep_links(&args);
-        if !deep_links.is_empty() || !tray::has_minimized_arg(&args) {
-            if let Err(err) = tray::show_and_focus_main_window(app) {
-                log::warn!("Main window not found on single-instance callback: {err}");
-            }
+        if (!deep_links.is_empty() || !tray::has_minimized_arg(&args))
+            && let Err(err) = tray::show_and_focus_main_window(app)
+        {
+            log::warn!("Main window not found on single-instance callback: {err}");
         }
         execute_deep_links(app, &deep_links);
     }));
