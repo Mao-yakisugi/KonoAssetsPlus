@@ -1,0 +1,440 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const EXT_DIR = path.join(__dirname, "..", "extension");
+
+function createFakeElement(id = "", tag = "div", attrs = {}) {
+  const classes = new Set((attrs.className || "").split(/\s+/).filter(Boolean));
+  const listeners = new Map();
+  const children = [];
+  const attributes = { ...attrs };
+  const dataset = { ...(attrs.dataset || {}) };
+  let text = attrs.textContent || "";
+
+  const el = {
+    id,
+    tagName: tag.toUpperCase(),
+    dataset,
+    value: attrs.value || "",
+    checked: Boolean(attrs.checked),
+    style: {
+      setProperty() {},
+      getPropertyValue() { return ""; },
+      removeProperty() {},
+    },
+    classList: {
+      add(...names) { names.forEach((n) => classes.add(n)); },
+      remove(...names) { names.forEach((n) => classes.delete(n)); },
+      toggle(name, force) {
+        if (force === undefined) {
+          if (classes.has(name)) { classes.delete(name); return false; }
+          classes.add(name); return true;
+        }
+        if (force) classes.add(name); else classes.delete(name);
+        return Boolean(force);
+      },
+      contains(name) { return classes.has(name); },
+    },
+    get textContent() { return text; },
+    set textContent(v) { text = String(v ?? ""); },
+    get children() { return children; },
+    append(...nodes) { children.push(...nodes); },
+    appendChild(node) { children.push(node); return node; },
+    prepend(node) { children.unshift(node); },
+    replaceChildren(...nodes) { children.length = 0; children.push(...nodes); },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchEvent(type, event = {}) {
+      for (const fn of listeners.get(type) || []) fn(event);
+    },
+    click() {
+      this.dispatchEvent("click", { target: this, preventDefault() {} });
+    },
+    getAttribute(name) { return attributes[name] ?? null; },
+    setAttribute(name, val) { attributes[name] = String(val); },
+    removeAttribute(name) { delete attributes[name]; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; },
+    closest() { return null; },
+    focus() {},
+    insertAdjacentElement() {},
+  };
+  return el;
+}
+
+test("Bug 01 & 06 & Spec A: dashboard scripts load in HTML order without ReferenceError, buttons work, topbar title tracks i18n, and query syntax filters assets", async () => {
+  const html = fs.readFileSync(path.join(EXT_DIR, "dashboard.html"), "utf8");
+  const scripts = [...html.matchAll(/<script\s+src="([^"]+)"><\/script>/g)].map((m) => m[1]);
+  assert.ok(scripts.length >= 8, "dashboard.html scripts must be discovered");
+  assert.ok(
+    scripts.indexOf("dashboard-ui.js") < scripts.indexOf("dashboard.js"),
+    "reproduces HTML load order where dashboard-ui.js precedes dashboard.js",
+  );
+
+  const byId = new Map();
+  const make = (id, tag = "div", attrs = {}) => {
+    const el = createFakeElement(id, tag, attrs);
+    if (id) byId.set(id, el);
+    return el;
+  };
+
+  const sidebar = make("app-sidebar", "aside", { className: "open" });
+  const backdrop = make("sidebar-backdrop", "div", { className: "open" });
+  const bulkDrawer = make("bulk-drawer", "div", { className: "hidden" });
+  const btnToggleBulk = make("btn-toggle-bulk", "button");
+  const btnQuickImport = make("btn-quick-import", "button");
+  const btnCloseBulk = make("btn-close-bulk", "button");
+  const topbarTitle = make("topbar-page-title", "h2", { className: "hidden" });
+  make("sidebar-asset-filters");
+  make("topbar-assets");
+  make("dash-lang-select", "select", { value: "ja" });
+  make("filter-query", "input");
+  make("filter-mode", "select", { value: "all" });
+  make("filter-type", "select", { value: "" });
+  make("sort-mode", "select", { value: "relevance" });
+
+  const tabBackups = createFakeElement("", "button", {
+    className: "tab",
+    dataset: { tab: "backups" },
+    "data-i18n": "dash.tab.backups",
+    textContent: "バックアップ",
+  });
+  const tabBooth = createFakeElement("", "button", {
+    className: "tab",
+    dataset: { tab: "booth" },
+    "data-i18n": "dash.tab.booth",
+    textContent: "BOOTH 取り込み",
+  });
+  const tabOrganize = createFakeElement("", "button", {
+    className: "tab active",
+    dataset: { tab: "organize" },
+    "data-i18n": "dash.tab.organize",
+    textContent: "アセット一覧",
+  });
+  const tabs = [tabOrganize, tabBooth, tabBackups];
+  const panels = [
+    make("tab-organize", "section", { className: "panel" }),
+    make("tab-booth", "section", { className: "panel hidden" }),
+    make("tab-backups", "section", { className: "panel hidden" }),
+  ];
+
+  const dicts = {
+    ja: JSON.parse(fs.readFileSync(path.join(EXT_DIR, "locales/ja.json"), "utf8")),
+    en: JSON.parse(fs.readFileSync(path.join(EXT_DIR, "locales/en.json"), "utf8")),
+    ko: JSON.parse(fs.readFileSync(path.join(EXT_DIR, "locales/ko.json"), "utf8")),
+  };
+
+  const doc = {
+    documentElement: createFakeElement("", "html"),
+    body: createFakeElement("", "body"),
+    activeElement: null,
+    getElementById(id) {
+      if (!byId.has(id)) byId.set(id, createFakeElement(id));
+      return byId.get(id);
+    },
+    createElement(tag) { return createFakeElement("", tag); },
+    createDocumentFragment() { return { appendChild() {}, children: [] }; },
+    createTextNode(t) { return { textContent: String(t) }; },
+    querySelectorAll(sel) {
+      if (sel === ".tab") return tabs;
+      if (sel === "section.panel") return panels;
+      if (sel === "[data-i18n]") return tabs;
+      return [];
+    },
+    querySelector(sel) {
+      const m = sel.match(/^\.tab\[data-tab="([^"]+)"\]$/);
+      if (m) return tabs.find((b) => b.dataset.tab === m[1]) || null;
+      return null;
+    },
+    addEventListener() {},
+  };
+
+  const ctx = {
+    console,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame: (fn) => fn(),
+    MutationObserver: class { observe() {} disconnect() {} },
+    navigator: { language: "ja", userAgent: "Chrome" },
+    location: { search: "?tab=backups&lang=en", pathname: "/dashboard.html", hash: "", origin: "http://127.0.0.1:18321" },
+    history: { replaceState() {} },
+    localStorage: {
+      _map: new Map(),
+      getItem(k) { return this._map.has(k) ? this._map.get(k) : null; },
+      setItem(k, v) { this._map.set(k, String(v)); },
+      removeItem(k) { this._map.delete(k); },
+    },
+    document: doc,
+    fetch: async (url) => {
+      const s = String(url);
+      const localeMatch = s.match(/locales\/([^/]+)\.json$/);
+      if (localeMatch) {
+        const d = dicts[localeMatch[1]] || dicts.ja;
+        return { ok: true, status: 200, json: async () => d };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, items: [], assets: [], groups: [], counts: {}, ui_lang: "en" }) };
+    },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  // 全スクリプトを dashboard.html の記載順そのままに実行（Bug 01: ReferenceError が出ないこと）
+  const vmCtx = vm.createContext(ctx);
+  for (const rel of scripts) {
+    const code = fs.readFileSync(path.join(EXT_DIR, rel), "utf8");
+    vm.runInContext(code, vmCtx, { filename: rel });
+  }
+
+  // 非同期初期化（setLang + restoreUrlState）を待機
+  await new Promise((r) => setTimeout(r, 60));
+
+  // Bug 01: サイドバー背景クリック・一括編集・取り込みボタンがすべて反応する
+  backdrop.click();
+  assert.equal(sidebar.classList.contains("open"), false, "backdrop click closes mobile sidebar");
+  assert.equal(backdrop.classList.contains("open"), false);
+
+  assert.equal(bulkDrawer.classList.contains("hidden"), true);
+  btnToggleBulk.click();
+  assert.equal(bulkDrawer.classList.contains("hidden"), false, "bulk drawer opens on toggle click");
+  btnCloseBulk.click();
+  assert.equal(bulkDrawer.classList.contains("hidden"), true, "bulk drawer closes on close click");
+
+  btnQuickImport.click();
+  assert.equal(byId.get("tab-booth").classList.contains("hidden"), false, "quick import switches to booth tab");
+  assert.equal(topbarTitle.textContent, dicts.en["dash.tab.booth"]);
+
+  // Bug 06: タブ表示中に言語を韓国語へ切り替えると上部見出しも即時更新される
+  vm.runInContext('switchTab("backups", false);', vmCtx);
+  assert.equal(topbarTitle.textContent, dicts.en["dash.tab.backups"]);
+  await vm.runInContext('window.KapI18n.setLang("ko");', vmCtx);
+  assert.equal(topbarTitle.textContent, dicts.ko["dash.tab.backups"], "topbar page title updates on language change");
+
+  // Spec A: ダッシュボード検索欄で tag:/-tag:/cat:/source:/複数語が動作する
+  const sampleAssets = [
+    {
+      id: "1",
+      assetType: "AvatarWearable",
+      category: "Tops",
+      description: { name: "Sky Hoodie", creator: "Alice", tags: ["Casual", "Winter"], boothItemId: 12345 },
+      supportedAvatars: ["Shinano"],
+      extra: { source: "booth" },
+    },
+    {
+      id: "2",
+      assetType: "AvatarWearable",
+      category: "Hat",
+      description: { name: "Sun Cap", creator: "Bob", tags: ["Summer"], boothItemId: null },
+      supportedAvatars: [],
+      extra: { source: "local" },
+    },
+  ];
+  const runMatch = (asset, q) => vm.runInContext(
+    `matchesOrganizeQuery(${JSON.stringify(asset)}, ${JSON.stringify(q)})`,
+    vmCtx,
+  );
+  assert.equal(runMatch(sampleAssets[0], "Casual"), true);
+  assert.equal(runMatch(sampleAssets[0], "tag:Casual"), true);
+  assert.equal(runMatch(sampleAssets[0], "tag:Casual Sky"), true);
+  assert.equal(runMatch(sampleAssets[0], "Sky -tag:Summer"), true);
+  assert.equal(runMatch(sampleAssets[0], "Sky -tag:Winter"), false);
+  assert.equal(runMatch(sampleAssets[0], "cat:Tops source:booth"), true);
+  assert.equal(runMatch(sampleAssets[1], "tag:Casual"), false);
+  assert.equal(runMatch(sampleAssets[1], "source:local hat"), true);
+});
+
+async function runPopupScenario({ statsStatus, configStatus, autoPairReply, secondStatsStatus }) {
+  const dicts = {
+    ja: JSON.parse(fs.readFileSync(path.join(EXT_DIR, "locales/ja.json"), "utf8")),
+    en: JSON.parse(fs.readFileSync(path.join(EXT_DIR, "locales/en.json"), "utf8")),
+  };
+  const byId = new Map();
+  const make = (id, tag = "div", attrs = {}) => {
+    const el = createFakeElement(id, tag, attrs);
+    if (id) byId.set(id, el);
+    return el;
+  };
+  make("status-card");
+  make("msg");
+  make("opt-lang", "select", { value: "ja" });
+  make("opt-auto-mode", "input");
+  make("opt-auto-reg", "input");
+  make("opt-capture-unpurchased", "input");
+  make("opt-auto-flush", "input");
+  make("opt-allow-running", "input");
+  make("btn-add-booth-tab", "button", { className: "hidden" });
+  make("open-dashboard", "button");
+  make("btn-backup", "button");
+  make("btn-scan", "button");
+  make("kap-dl-mode-toggle", "input");
+  make("kap-dl-mode-label", "span");
+  make("kap-pair-guide-card", "div", { className: "hidden" });
+  make("kap-pair-guide-title", "div");
+  make("kap-pair-guide-text", "div");
+  make("kap-auto-pair-retry", "button");
+  make("kap-ext-id-display", "input");
+  make("kap-ext-id-copy", "button");
+  make("kap-bridge-token", "input");
+  make("kap-bridge-token-save", "button");
+  make("kap-bridge-port", "input", { value: "18321" });
+  make("kap-bridge-port-save", "button");
+  make("kap-bridge-port-reset", "button");
+
+  const doc = {
+    documentElement: createFakeElement("", "html"),
+    body: createFakeElement("", "body"),
+    activeElement: null,
+    getElementById(id) {
+      if (!byId.has(id)) byId.set(id, createFakeElement(id));
+      return byId.get(id);
+    },
+    createElement(tag) { return createFakeElement("", tag); },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+
+  let autoPairCalls = 0;
+  let intervalRegistrations = 0;
+  let statsCallCount = 0;
+
+  const storageData = { bridge_port: 18321, api_token: "", ui_lang: "ja" };
+  const ctx = {
+    console,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval() {
+      intervalRegistrations += 1;
+      return intervalRegistrations;
+    },
+    clearInterval() {},
+    navigator: { language: "ja", userAgent: "Chrome" },
+    localStorage: {
+      getItem() { return null; },
+      setItem() {},
+    },
+    document: doc,
+    chrome: {
+      runtime: {
+        id: "mkbmfgiodgebomknolkageifhimohlak",
+        getURL: (p) => p,
+        getManifest: () => ({ version: "0.2.0" }),
+        sendMessage: async (msg) => {
+          if (msg?.type === "SYNC_BRIDGE_PORT") return { port: 18321, switched: false };
+          if (msg?.type === "AUTO_PAIR_EXTENSION") {
+            autoPairCalls += 1;
+            return autoPairReply;
+          }
+          return null;
+        },
+      },
+      storage: {
+        local: {
+          get(defaults, cb) {
+            const out = typeof defaults === "string"
+              ? { [defaults]: storageData[defaults] }
+              : { ...defaults, ...storageData };
+            if (typeof cb === "function") cb(out);
+            return Promise.resolve(out);
+          },
+          set(obj, cb) {
+            Object.assign(storageData, obj);
+            if (typeof cb === "function") cb();
+            return Promise.resolve();
+          },
+          remove(_k) { return Promise.resolve(); },
+        },
+        onChanged: { addListener() {} },
+      },
+      tabs: { query: async () => [] },
+      action: { setBadgeText: async () => {} },
+    },
+    fetch: async (url) => {
+      const s = String(url);
+      if (s.includes("locales/")) {
+        const d = s.includes("en.json") ? dicts.en : dicts.ja;
+        return { ok: true, status: 200, json: async () => d };
+      }
+      if (s.endsWith("/api/stats")) {
+        statsCallCount += 1;
+        const st = statsCallCount > 1 && secondStatsStatus !== undefined ? secondStatsStatus : statsStatus;
+        return { ok: st >= 200 && st < 300, status: st, json: async () => ({ counts: {} }) };
+      }
+      if (s.endsWith("/api/config")) {
+        const st = statsCallCount > 1 && secondStatsStatus !== undefined ? secondStatsStatus : configStatus;
+        return { ok: st >= 200 && st < 300, status: st, json: async () => ({ ui_lang: "ja" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  const vmCtx = vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(EXT_DIR, "i18n.js"), "utf8"), vmCtx, { filename: "i18n.js" });
+  vm.runInContext(fs.readFileSync(path.join(EXT_DIR, "popup.js"), "utf8"), vmCtx, { filename: "popup.js" });
+
+  await new Promise((r) => setTimeout(r, 80));
+  const statusTexts = byId.get("status-card").children.map((c) => c.textContent);
+  return {
+    autoPairCalls,
+    intervalRegistrations,
+    msgText: byId.get("msg").textContent,
+    statusTexts,
+    pairGuideHidden: byId.get("kap-pair-guide-card").classList.contains("hidden"),
+    dicts,
+  };
+}
+
+test("Bug 04: auto-pair success followed by failed verification does NOT claim connected and keeps retry guide visible", async () => {
+  const res = await runPopupScenario({
+    statsStatus: 401,
+    configStatus: 401,
+    autoPairReply: { ok: true, port: 18321 },
+    secondStatsStatus: 401,
+  });
+  assert.equal(res.autoPairCalls, 1, "auto-pair is requested once");
+  assert.notEqual(res.msgText, res.dicts.ja["popup.autoPairSuccess"], "must not display false connected message");
+  assert.equal(res.msgText, res.dicts.ja["popup.autoPairVerifyFailed"]);
+  assert.equal(res.pairGuideHidden, false, "retry guide remains visible after verification failure");
+  assert.equal(res.statusTexts[0], res.dicts.ja["popup.authRequired"]);
+});
+
+test("Bug 05: 401 triggers only one auto-pair attempt and 500 triggers zero auto-pair/polling and shows server error", async () => {
+  const res401 = await runPopupScenario({
+    statsStatus: 401,
+    configStatus: 401,
+    autoPairReply: { ok: false, reason: "not_listening" },
+  });
+  assert.equal(res401.autoPairCalls, 1, "401 must not trigger duplicate auto-pair requests");
+  assert.equal(res401.pairGuideHidden, false, "401 shows pairing guide");
+  assert.equal(res401.intervalRegistrations, 1, "401 registers polling timer once");
+  assert.equal(res401.statusTexts[0], res401.dicts.ja["popup.authRequired"]);
+
+  const res500 = await runPopupScenario({
+    statsStatus: 500,
+    configStatus: 500,
+    autoPairReply: { ok: false, reason: "not_listening" },
+  });
+  assert.equal(res500.autoPairCalls, 0, "500 server error must NOT trigger auto-pair");
+  assert.equal(res500.intervalRegistrations, 0, "500 server error must NOT start polling timer");
+  assert.equal(res500.pairGuideHidden, true, "500 server error hides pairing guide");
+  assert.ok(res500.statusTexts[0].includes("500"), "500 displays server error instead of offline");
+  assert.notEqual(res500.statusTexts[0], res500.dicts.ja["popup.disconnected"]);
+});

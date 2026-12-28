@@ -779,6 +779,146 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn bundled_sync_protects_newer_version_foreign_author_and_user_modified_plugins() -> Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("plugins");
+        let pack = tmp.path().join("bundled_plugins");
+        fs::create_dir(&dir)?;
+
+        // 1. 導入済みが新しいバージョン（2.2.0 > 同梱 2.1.0）→ ダウングレードせず保護
+        let newer_inst = fixture(
+            &dir,
+            json!({
+                "id": "official-theme-pack",
+                "name": "テーマパック",
+                "version": "2.2.0",
+                "author": "KonoAsset+Plus Official",
+                "permissions": ["storage"]
+            }),
+        )?;
+        fs::write(newer_inst.join("renderer.js"), b"/* v2.2.0 newer */")?;
+
+        let bundled_theme = fixture(
+            &pack,
+            json!({
+                "id": "official-theme-pack",
+                "name": "テーマパック",
+                "version": "2.1.0",
+                "author": "KonoAsset+Plus Official",
+                "permissions": ["storage"]
+            }),
+        )?;
+        fs::write(bundled_theme.join("renderer.js"), b"/* v2.1.0 bundled */")?;
+
+        // 2. 同一 ID でも作者が異なる（LocalTest 1.8.0 vs 公式 2.1.0）→ 別作者実装を保護
+        let foreign_inst = fixture(
+            &dir,
+            json!({
+                "id": "official-asset-notes",
+                "name": "独自メモ",
+                "version": "1.8.0",
+                "author": "LocalTest",
+                "permissions": ["storage"]
+            }),
+        )?;
+        fs::write(foreign_inst.join("renderer.js"), b"/* foreign impl */")?;
+
+        let bundled_notes = fixture(
+            &pack,
+            json!({
+                "id": "official-asset-notes",
+                "name": "公式メモ",
+                "version": "2.1.0",
+                "author": "KonoAsset+Plus Official",
+                "permissions": ["storage"]
+            }),
+        )?;
+        fs::write(bundled_notes.join("renderer.js"), b"/* official notes */")?;
+
+        // 3. 公式配布後にユーザーが中身を改変したプラグイン → bundledHash 不一致で保護
+        let modified_inst = fixture(
+            &dir,
+            json!({
+                "id": "official-library-insights",
+                "name": "インサイト",
+                "version": "2.0.0",
+                "author": "KonoAsset+Plus Official",
+                "permissions": ["storage"]
+            }),
+        )?;
+        fs::write(modified_inst.join("renderer.js"), b"/* official 2.0.0 */")?;
+        let orig_hash = hash(&modified_inst)?;
+        let mut st = state(&dir)?;
+        st["official-library-insights"] = json!({
+            "enabled": true,
+            "storage": {"theme": "custom"},
+            "installOrigin": "bundled",
+            "bundledHash": orig_hash
+        });
+        save(&dir, &st)?;
+        // ユーザーがローカルで編集
+        fs::write(modified_inst.join("renderer.js"), b"/* user edited */")?;
+
+        let bundled_insights = fixture(
+            &pack,
+            json!({
+                "id": "official-library-insights",
+                "name": "インサイト",
+                "version": "2.1.0",
+                "author": "KonoAsset+Plus Official",
+                "permissions": ["storage"]
+            }),
+        )?;
+        fs::write(bundled_insights.join("renderer.js"), b"/* official 2.1.0 */")?;
+
+        fs::write(
+            pack.join("pack.json"),
+            r#"{"version":"2.1.0","plugins":{"official-theme-pack":{},"official-asset-notes":{},"official-library-insights":{}}}"#,
+        )?;
+
+        // bundled_list の updateAvailable もすべて false（自動置換・誤更新表示なし）
+        let listed = install::bundled_list(&dir, &pack)?;
+        for item in listed["items"].as_array().unwrap() {
+            assert_eq!(
+                item["updateAvailable"], false,
+                "unexpected updateAvailable for {}",
+                item["id"]
+            );
+        }
+
+        // bundled_sync を実行しても 3 件とも上書きされない
+        let (_, changed) = install::bundled_sync(
+            &dir,
+            &pack,
+            true,
+            &[
+                "official-theme-pack".into(),
+                "official-asset-notes".into(),
+                "official-library-insights".into(),
+            ],
+        )?;
+        assert!(!changed);
+        assert_eq!(parse(&newer_inst)?.0["version"], "2.2.0");
+        assert_eq!(
+            fs::read_to_string(newer_inst.join("renderer.js"))?,
+            "/* v2.2.0 newer */"
+        );
+        assert_eq!(parse(&foreign_inst)?.0["author"], "LocalTest");
+        assert_eq!(parse(&foreign_inst)?.0["version"], "1.8.0");
+        assert_eq!(
+            fs::read_to_string(foreign_inst.join("renderer.js"))?,
+            "/* foreign impl */"
+        );
+        assert_eq!(parse(&modified_inst)?.0["version"], "2.0.0");
+        assert_eq!(
+            fs::read_to_string(modified_inst.join("renderer.js"))?,
+            "/* user edited */"
+        );
+        Ok(())
+    }
+
     fn test_app(tmp: &Path, allow_native: bool) -> Result<(crate::App, PathBuf)> {
         let lib = tmp.join("library");
         let plugin_data = tmp.join("plugin_data");

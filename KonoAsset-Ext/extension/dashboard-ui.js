@@ -259,7 +259,7 @@ document.getElementById("btn-mobile-menu")?.addEventListener("click", () => {
   document.getElementById("app-sidebar")?.classList.toggle("open");
   document.getElementById("sidebar-backdrop")?.classList.toggle("open");
 });
-document.getElementById("sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
+document.getElementById("sidebar-backdrop")?.addEventListener("click", () => closeMobileSidebar());
 document.getElementById("btn-quick-import")?.addEventListener("click", () => switchTab("booth"));
 document.getElementById("btn-toggle-bulk")?.addEventListener("click", () => {
   document.getElementById("bulk-drawer")?.classList.toggle("hidden");

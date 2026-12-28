@@ -136,9 +136,9 @@ fn include_manual(query: &str) -> bool {
     let raw = query
         .split('&')
         .filter_map(|p| p.split_once('='))
-        .find(|(k, v)| crate::percent_decode(k) == "includeManualFit" && !v.is_empty())
+        .find(|(k, v)| crate::percent_decode_query(k) == "includeManualFit" && !v.is_empty())
         .map_or_else(String::new, |(_, v)| {
-            crate::percent_decode(v).to_lowercase()
+            crate::percent_decode_query(v).to_lowercase()
         });
     !matches!(raw.as_str(), "0" | "false" | "no" | "off")
 }

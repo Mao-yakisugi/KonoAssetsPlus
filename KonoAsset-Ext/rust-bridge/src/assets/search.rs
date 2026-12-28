@@ -127,8 +127,8 @@ impl ParsedQuery {
             let Some((k, v)) = pair.split_once('=') else {
                 continue;
             };
-            let key = crate::percent_decode(k);
-            let val = crate::percent_decode(v);
+            let key = crate::percent_decode_query(k);
+            let val = crate::percent_decode_query(v);
             match key.as_str() {
                 "q" | "query" => parse_query_string(&val, &mut q),
                 "file" | "fileQuery" => {
@@ -374,5 +374,62 @@ mod tests {
         let q_ng = ParsedQuery::from_json(&json!({"query": "tag:衣装 -tag:かわいい"}));
         assert!(matches_asset(&asset, &q_ok, tmp.path()));
         assert!(!matches_asset(&asset, &q_ng, tmp.path()));
+    }
+
+    #[test]
+    fn get_query_decodes_plus_as_space_and_preserves_encoded_plus() {
+        let tmp = tempfile::tempdir().unwrap();
+        let asset_en = json!({
+            "id": "a1",
+            "assetType": "AvatarWearable",
+            "category": "Tops",
+            "description": { "name": "Sky Hoodie", "creator": "Alice", "tags": ["Casual"], "memo": "" },
+            "supportedAvatars": [],
+            "missingFields": [],
+            "extra": {}
+        });
+        let asset_ja = json!({
+            "id": "a2",
+            "assetType": "AvatarWearable",
+            "category": "Hat",
+            "description": { "name": "青い 帽子", "creator": "Bob", "tags": ["冬"], "memo": "" },
+            "supportedAvatars": [],
+            "missingFields": [],
+            "extra": {}
+        });
+        let asset_plus = json!({
+            "id": "a3",
+            "assetType": "Tool",
+            "category": "Dev",
+            "description": { "name": "C++ Helper", "creator": "Carol", "tags": [], "memo": "" },
+            "supportedAvatars": [],
+            "missingFields": [],
+            "extra": {}
+        });
+
+        // 空白を '+' で送る URLSearchParams 形式と '%20' 形式、POST がすべて一致する
+        for raw_qs in [
+            "q=Sky+Hoodie",
+            "q=Sky%20Hoodie",
+            "q=tag%3ACasual+Sky",
+            "q=Sky+-tag%3ASummer",
+        ] {
+            let q = ParsedQuery::from_query(raw_qs);
+            assert!(matches_asset(&asset_en, &q, tmp.path()), "failed for {raw_qs}");
+        }
+        let q_post = ParsedQuery::from_json(&json!({"query": "tag:Casual Sky"}));
+        assert!(matches_asset(&asset_en, &q_post, tmp.path()));
+
+        // 日本語の複数語（'+' 区切り）
+        let q_ja_plus = ParsedQuery::from_query("q=%E9%9D%92%E3%81%84+%E5%B8%BD%E5%AD%90");
+        let q_ja_pct20 = ParsedQuery::from_query("q=%E9%9D%92%E3%81%84%20%E5%B8%BD%E5%AD%90");
+        assert!(matches_asset(&asset_ja, &q_ja_plus, tmp.path()));
+        assert!(matches_asset(&asset_ja, &q_ja_pct20, tmp.path()));
+
+        // 文字としての '+'（%2B）と区切りの '+' を正しく区別する
+        let q_cpp = ParsedQuery::from_query("q=C%2B%2B+Helper");
+        assert_eq!(q_cpp.text_tokens, vec!["c++", "helper"]);
+        assert!(matches_asset(&asset_plus, &q_cpp, tmp.path()));
+        assert!(!matches_asset(&asset_en, &q_cpp, tmp.path()));
     }
 }

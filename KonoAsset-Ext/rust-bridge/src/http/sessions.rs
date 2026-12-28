@@ -65,11 +65,9 @@ impl DashboardSessions {
 
     pub(super) fn claim_extension_pairing_at(&mut self, now: Instant) -> bool {
         self.prune(now);
-        if self.extension_pair_until.take().is_some_and(|exp| exp > now) {
-            true
-        } else {
-            false
-        }
+        self.extension_pair_until
+            .take()
+            .is_some_and(|exp| exp > now)
     }
 
     fn prune_failures(&mut self, now: Instant) {

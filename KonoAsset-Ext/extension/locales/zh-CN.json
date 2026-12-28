@@ -421,5 +421,10 @@
   "popup.extIdCopied": "已复制扩展 ID（请在 KonoAsset+Plus 设置中登记）",
   "popup.extIdCopyFailed": "复制扩展 ID 失败",
   "popup.tokenSaved": "已保存连接令牌，正在验证连接...",
-  "popup.tokenCleared": "已清除连接令牌"
+  "popup.tokenCleared": "已清除连接令牌",
+  "popup.authRequired": "等待本地桥接认证",
+  "popup.authRequiredHint": "请按下方指引执行自动认证，或手动设置连接令牌。",
+  "popup.serverError": "本地桥接响应错误 (HTTP {status})",
+  "popup.serverErrorHint": "本地桥接发生错误（HTTP {status}），请检查服务状态后重试。",
+  "popup.autoPairVerifyFailed": "已同步认证信息，但连接验证失败。请重试或使用手动配对。"
 }

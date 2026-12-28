@@ -421,5 +421,10 @@
   "popup.extIdCopied": "拡張機能 ID をコピーしました（KonoAsset+Plus の設定へ登録してください）",
   "popup.extIdCopyFailed": "拡張機能 ID のコピーに失敗しました",
   "popup.tokenSaved": "接続トークンを保存しました。接続を確認しています...",
-  "popup.tokenCleared": "接続トークンを消去しました"
+  "popup.tokenCleared": "接続トークンを消去しました",
+  "popup.authRequired": "ローカルブリッジ認証待ち",
+  "popup.authRequiredHint": "下の案内から自動認証を実行するか、接続トークンを設定してください",
+  "popup.serverError": "ローカルブリッジ応答エラー (HTTP {status})",
+  "popup.serverErrorHint": "ブリッジ側でエラーが発生しました（HTTP {status}）。状態を確認して再試行してください。",
+  "popup.autoPairVerifyFailed": "認証情報は同期されましたが、接続確認に失敗しました。再試行または手動設定をお試しください。"
 }

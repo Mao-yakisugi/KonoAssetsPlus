@@ -418,8 +418,10 @@ fn preview_route(dirs: &[PathBuf], body: &Value) -> (u16, Value) {
 }
 
 fn health_check_route(library_root: &Path, body: Option<&Value>) -> Result<(u16, Value)> {
+    // assetIds が省略または null のときは全件診断。明示的な空配列 [] は 0 件として扱う。
     let filter_ids: Option<BTreeSet<String>> = body
         .and_then(|b| b.get("assetIds"))
+        .filter(|v| !v.is_null())
         .map(|v| {
             values(v)
                 .iter()
@@ -427,8 +429,7 @@ fn health_check_route(library_root: &Path, body: Option<&Value>) -> Result<(u16,
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
                 .collect()
-        })
-        .filter(|s: &BTreeSet<String>| !s.is_empty());
+        });
 
     let assets = store::list_all_assets(library_root)?;
     let data_root = library_root.join("data");
@@ -486,4 +487,50 @@ fn health_check_route(library_root: &Path, body: Option<&Value>) -> Result<(u16,
             "items": results
         }),
     ))
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn health_check_empty_asset_ids_returns_zero_while_omitted_checks_all() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let lib = tmp.path();
+        fs::create_dir_all(lib.join("metadata"))?;
+        fs::create_dir_all(lib.join("data").join("asset-1"))?;
+        fs::write(lib.join("data").join("asset-1").join("sample.txt"), b"ok")?;
+        fs::write(
+            lib.join("metadata").join("avatars.json"),
+            serde_json::to_vec(&json!({
+                "version": 3,
+                "data": [{
+                    "id": "asset-1",
+                    "description": { "name": "Test Avatar", "creator": "Alice", "tags": [] }
+                }]
+            }))?,
+        )?;
+
+        // 省略時（None / {}）は全件診断
+        let (st_none, body_none) = health_check_route(lib, None)?;
+        assert_eq!(st_none, 200);
+        assert_eq!(body_none["summary"]["total"], 1);
+
+        let (st_omitted, body_omitted) = health_check_route(lib, Some(&json!({})))?;
+        assert_eq!(st_omitted, 200);
+        assert_eq!(body_omitted["summary"]["total"], 1);
+
+        // 明示的な空配列 {"assetIds": []} は 0 件（意図しない全件処理を防止）
+        let (st_empty, body_empty) = health_check_route(lib, Some(&json!({"assetIds": []})))?;
+        assert_eq!(st_empty, 200);
+        assert_eq!(body_empty["summary"]["total"], 0);
+        assert_eq!(body_empty["items"].as_array().map(Vec::len), Some(0));
+
+        // 明示的な ID 指定は該当件数のみ
+        let (st_one, body_one) =
+            health_check_route(lib, Some(&json!({"assetIds": ["asset-1"]})))?;
+        assert_eq!(st_one, 200);
+        assert_eq!(body_one["summary"]["total"], 1);
+        Ok(())
+    }
 }

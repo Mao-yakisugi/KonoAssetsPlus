@@ -200,6 +200,52 @@ function sortAssetsForDisplay(assets, sortMode, query, refAsset) {
   return decorated.map((d) => d.asset);
 }
 
+function matchesOrganizeQuery(asset, rawQuery) {
+  const tokens = String(rawQuery || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const desc = asset.description || {};
+  const extra = asset.extra || {};
+  const tagsLower = (desc.tags || []).map((t) => String(t).toLowerCase());
+  const catLower = String(asset.category || "").toLowerCase();
+  const typeLower = String(asset.assetType || "").toLowerCase();
+  const sourceLower = String(extra.source || (desc.boothItemId ? "booth" : "")).toLowerCase();
+  const hay = [
+    desc.name,
+    desc.creator,
+    asset.category,
+    ...(desc.tags || []),
+    ...(asset.supportedAvatars || []),
+    extra.booth_shop_url || "",
+    extra.release_date || "",
+    extra.purchase_date || "",
+    desc.boothItemId ? String(desc.boothItemId) : "",
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  for (const tok of tokens) {
+    if (tok.startsWith("-tag:")) {
+      const needle = tok.slice(5);
+      if (needle && tagsLower.some((t) => t.includes(needle))) return false;
+    } else if (tok.startsWith("tag:")) {
+      const needle = tok.slice(4);
+      if (needle && !tagsLower.some((t) => t.includes(needle))) return false;
+    } else if (tok.startsWith("cat:")) {
+      const needle = tok.slice(4);
+      if (needle && !catLower.includes(needle)) return false;
+    } else if (tok.startsWith("type:")) {
+      const needle = tok.slice(5);
+      if (needle && !typeLower.includes(needle)) return false;
+    } else if (tok.startsWith("source:")) {
+      const needle = tok.slice(7);
+      if (needle && sourceLower !== needle && !sourceLower.includes(needle)) return false;
+    } else if (!hay.includes(tok)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function renderAssetsTable() {
   const tbody = document.getElementById("assets-tbody");
   const tileContainer = document.getElementById("assets-tile-container");
@@ -243,22 +289,8 @@ function renderAssetsTable() {
       if (!isDirectCompat && !(includeManualFit && isManualFit)) return false;
     }
 
-    if (q) {
-      const desc = a.description || {};
-      const hay = [
-        desc.name,
-        desc.creator,
-        a.category,
-        ...(desc.tags || []),
-        ...(a.supportedAvatars || []),
-        extra.booth_shop_url || "",
-        extra.release_date || "",
-        extra.purchase_date || "",
-        desc.boothItemId ? String(desc.boothItemId) : "",
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!hay.includes(q)) return false;
+    if (q && !matchesOrganizeQuery(a, q)) {
+      return false;
     }
     return true;
   });

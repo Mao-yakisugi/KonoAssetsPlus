@@ -8,6 +8,7 @@ const t = (k, v) => (i18n ? i18n.t(k, v) : k);
 
 let currentBoothUrl = null;
 let lastHealthData = null;
+let lastHealthState = null;
 
 function normalizeBridgePort(value) {
   const p = Number(value);
@@ -58,7 +59,9 @@ async function bridgeFetch(url, options = {}) {
       targetPort = Number(new URL(url).port);
     } catch {}
     if (!targetPort || !(await window.KapPortSync.ensureAuthenticatedPort(targetPort, token))) {
-      throw new Error("Bridge authentication verification failed");
+      const err = new Error("Bridge authentication verification failed");
+      err.code = "AUTH_VERIFY_FAILED";
+      throw err;
     }
   }
   const headers = { ...(options.headers || {}) };
@@ -73,7 +76,7 @@ async function bridgeFetch(url, options = {}) {
   return res;
 }
 
-function renderStatusCard(data) {
+function renderStatusCard(data, state = null) {
   const card = document.getElementById("status-card");
   if (!card) return;
   const element = (tag, text, className = "") => {
@@ -83,6 +86,21 @@ function renderStatusCard(data) {
     return node;
   };
   if (!data) {
+    if (state?.status === "auth_required") {
+      card.replaceChildren(
+        element("div", t("popup.authRequired"), "status-ng"),
+        element("div", t("popup.authRequiredHint")),
+      );
+      return;
+    }
+    if (state?.status === "server_error") {
+      const httpStatus = state.httpStatus || 500;
+      card.replaceChildren(
+        element("div", t("popup.serverError", { status: httpStatus }), "status-ng"),
+        element("div", t("popup.serverErrorHint", { status: httpStatus })),
+      );
+      return;
+    }
     card.replaceChildren(element("div", t("popup.disconnected"), "status-ng"), element("div", t("popup.startHint")));
     return;
   }
@@ -133,6 +151,7 @@ function storeLang(lang) {
 
 let autoPairPollTimer = null;
 let autoPairInFlight = false;
+let lastAutoPairFailureReason = null;
 
 function isLegacyExtensionId() {
   return Boolean(typeof chrome !== "undefined" && chrome?.runtime?.id && chrome.runtime.id !== OFFICIAL_EXTENSION_ID);
@@ -246,10 +265,26 @@ async function tryAutoPairFromPopup(showMessage = false) {
         window.KapPortSync.clearAuthenticatedPorts();
       }
       displayedLibraryId = undefined;
-      if (msg) msg.textContent = t("popup.autoPairSuccess");
-      await refreshHealth({ skipAutoPair: true });
-      return true;
+      const verified = await refreshHealth({ skipAutoPair: true });
+      if (verified?.ok) {
+        lastAutoPairFailureReason = null;
+        if (msg) msg.textContent = t("popup.autoPairSuccess");
+        return true;
+      }
+      lastAutoPairFailureReason = verified?.reason === "offline" ? "offline" : "verify_failed";
+      if (verified?.reason === "auth") {
+        setPairGuideVisible(true);
+        if (msg) msg.textContent = t("popup.autoPairVerifyFailed");
+      } else if (verified?.reason === "server_error") {
+        setPairGuideVisible(false);
+        if (msg) msg.textContent = t("popup.serverErrorHint", { status: verified.status || 500 });
+      } else {
+        setPairGuideVisible(false);
+        if (msg) msg.textContent = t("popup.autoPairOffline");
+      }
+      return false;
     }
+    lastAutoPairFailureReason = result?.reason || "not_listening";
     if (showMessage && msg) {
       if (result?.reason === "legacy_id") {
         msg.textContent = t("popup.autoPairLegacyId", { id: chrome?.runtime?.id || "" });
@@ -260,6 +295,7 @@ async function tryAutoPairFromPopup(showMessage = false) {
       }
     }
   } catch {
+    lastAutoPairFailureReason = "offline";
     if (showMessage && msg) {
       msg.textContent = t("popup.autoPairOffline");
     }
@@ -269,23 +305,48 @@ async function tryAutoPairFromPopup(showMessage = false) {
   return false;
 }
 
+async function applyDisconnectedState(statusInfo) {
+  lastHealthData = null;
+  lastHealthState = statusInfo;
+  const stored = await getStoredLang();
+  const fallback = stored || navigator.language || "ja";
+  if (i18n) {
+    const norm = await i18n.setLang(fallback);
+    document.getElementById("opt-lang").value = norm;
+  }
+  renderStatusCard(null, statusInfo);
+}
+
 async function refreshHealth({ skipAutoPair = false } = {}) {
+  let autoPairAttempted = false;
   try {
     const [hRes, cRes] = await Promise.all([
       bridgeFetch(`${API_BASE}/api/stats`),
       bridgeFetch(`${API_BASE}/api/config`),
     ]);
-    if ((hRes.status === 401 || cRes.status === 401) && !skipAutoPair) {
-      if (await tryAutoPairFromPopup(false)) return;
+    if (hRes.status === 401 || cRes.status === 401) {
+      if (!skipAutoPair && !autoPairAttempted) {
+        autoPairAttempted = true;
+        if (await tryAutoPairFromPopup(false)) {
+          return { ok: true };
+        }
+      }
       setPairGuideVisible(true);
-      throw new Error("Bridge authentication required");
+      await applyDisconnectedState({ status: "auth_required", httpStatus: 401 });
+      return { ok: false, reason: "auth", status: 401 };
     }
-    if (!hRes.ok || !cRes.ok) throw new Error("Bridge unavailable");
+    if (!hRes.ok || !cRes.ok) {
+      const errStatus = !hRes.ok ? hRes.status : cRes.status;
+      setPairGuideVisible(false);
+      await applyDisconnectedState({ status: "server_error", httpStatus: errStatus });
+      return { ok: false, reason: "server_error", status: errStatus };
+    }
     setPairGuideVisible(false);
     const data = await hRes.json();
     const cfg = await cRes.json();
     displayedLibraryId ??= cfg.libraryId;
     lastHealthData = data;
+    lastHealthState = null;
     document.documentElement.dataset.theme = cfg.ui_theme || "light";
     if (i18n && cfg.ui_lang) {
       const norm = await i18n.setLang(cfg.ui_lang);
@@ -310,22 +371,27 @@ async function refreshHealth({ skipAutoPair = false } = {}) {
         }),
       }).catch(() => {});
     } catch {}
-  } catch {
-    if (!skipAutoPair) {
-      // 古い api_token が残っている場合（アプデ・トークン変更時）も自動ペアリングを試みる
-      if (await tryAutoPairFromPopup(false)) {
-        return;
+    return { ok: true };
+  } catch (err) {
+    if (err?.code === "AUTH_VERIFY_FAILED") {
+      if (!skipAutoPair && !autoPairAttempted) {
+        autoPairAttempted = true;
+        if (await tryAutoPairFromPopup(false)) {
+          return { ok: true };
+        }
+        if (lastAutoPairFailureReason === "offline") {
+          setPairGuideVisible(false);
+          await applyDisconnectedState({ status: "offline" });
+          return { ok: false, reason: "offline" };
+        }
       }
       setPairGuideVisible(true);
+      await applyDisconnectedState({ status: "auth_required", httpStatus: 401 });
+      return { ok: false, reason: "auth", status: 401 };
     }
-    lastHealthData = null;
-    const stored = await getStoredLang();
-    const fallback = stored || navigator.language || "ja";
-    if (i18n) {
-      const norm = await i18n.setLang(fallback);
-      document.getElementById("opt-lang").value = norm;
-    }
-    renderStatusCard(null);
+    setPairGuideVisible(false);
+    await applyDisconnectedState({ status: "offline" });
+    return { ok: false, reason: "offline" };
   }
 }
 
@@ -358,7 +424,8 @@ async function onLangChange(e) {
   if (request !== languageRequest) return;
   e.target.value = applied;
   storeLang(applied);
-  renderStatusCard(lastHealthData);
+  renderStatusCard(lastHealthData, lastHealthState);
+  updatePairGuideCopy();
   const cb = document.getElementById("kap-dl-mode-toggle");
   if (cb) renderDlModeLabel(cb.checked ? "move" : "copy");
   try {
@@ -527,7 +594,8 @@ document.getElementById("btn-backfill-thumbnails")?.addEventListener("click", as
 
 if (i18n) {
   i18n.onChange(() => {
-    renderStatusCard(lastHealthData);
+    renderStatusCard(lastHealthData, lastHealthState);
+  updatePairGuideCopy();
     updatePairGuideCopy();
     const cb = document.getElementById("kap-dl-mode-toggle");
     if (cb) renderDlModeLabel(cb.checked ? "move" : "copy");

@@ -216,8 +216,124 @@ pub(super) fn upload_with_policy(
         &stage.locate()?,
         body["overwrite"] == true,
         allow,
+        CommitOrigin::Manual,
         check_commit,
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommitOrigin {
+    Bundled,
+    Manual,
+}
+
+fn parse_version_parts(raw: &str) -> Option<(Vec<u64>, Option<Vec<String>>)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let no_build = trimmed.split('+').next()?;
+    let (core, pre) = match no_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (no_build, None),
+    };
+    let nums: Vec<u64> = core
+        .split('.')
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if nums.is_empty() {
+        return None;
+    }
+    let pre_parts = pre.map(|p| p.split('.').map(str::to_owned).collect::<Vec<_>>());
+    Some((nums, pre_parts))
+}
+
+fn compare_versions(installed: &str, bundled: &str) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    let (a_nums, a_pre) = parse_version_parts(installed)?;
+    let (b_nums, b_pre) = parse_version_parts(bundled)?;
+    let len = a_nums.len().max(b_nums.len());
+    for i in 0..len {
+        let av = *a_nums.get(i).unwrap_or(&0);
+        let bv = *b_nums.get(i).unwrap_or(&0);
+        match av.cmp(&bv) {
+            Ordering::Equal => continue,
+            ord => return Some(ord),
+        }
+    }
+    match (a_pre, b_pre) {
+        (None, None) => Some(Ordering::Equal),
+        (None, Some(_)) => Some(Ordering::Greater),
+        (Some(_), None) => Some(Ordering::Less),
+        (Some(ap), Some(bp)) => {
+            for (ai, bi) in ap.iter().zip(bp.iter()) {
+                let ord = match (ai.parse::<u64>(), bi.parse::<u64>()) {
+                    (Ok(an), Ok(bn)) => an.cmp(&bn),
+                    _ => ai.cmp(bi),
+                };
+                if ord != Ordering::Equal {
+                    return Some(ord);
+                }
+            }
+            Some(ap.len().cmp(&bp.len()))
+        }
+    }
+}
+
+/// 同梱公式プラグインの自動同期および `updateAvailable` 判定の単一正本。
+/// - 手動導入済み（`installOrigin == "manual"`）は保護
+/// - 作者（出所）が異なる場合は保護
+/// - 導入済みバージョンが新しい（または比較不能）場合はダウングレード防止で保護
+/// - 前回配布した公式ハッシュ（`bundledHash`）から変更されている場合はユーザー改変として保護
+fn is_safe_bundled_update(
+    inst_m: &Value,
+    bundled_m: &Value,
+    inst_hash: Option<&str>,
+    bundled_hash: Option<&str>,
+    state_entry: &Value,
+) -> bool {
+    if state_entry["installOrigin"] == "manual" {
+        return false;
+    }
+    let inst_author = text(&inst_m["author"]);
+    let bundled_author = text(&bundled_m["author"]);
+    if inst_author != bundled_author {
+        return false;
+    }
+    if let (Some(ih), Some(bh)) = (inst_hash, bundled_hash)
+        && ih == bh
+    {
+        return false;
+    }
+    match compare_versions(text(&inst_m["version"]), text(&bundled_m["version"])) {
+        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => {}
+        _ => return false,
+    }
+    if let Some(recorded) = state_entry["bundledHash"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && inst_hash != Some(recorded)
+    {
+        return false;
+    }
+    true
+}
+
+fn record_bundled_origin(dir: &Path, pid: &str, digest: &str) -> Result<()> {
+    let lock = state_lock(dir)?;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut data = state_locked(dir)?;
+    let item = entry(&mut data, pid);
+    if item["installOrigin"] == "manual" {
+        return Ok(());
+    }
+    if item["installOrigin"] != "bundled" || item["bundledHash"] != digest {
+        item["installOrigin"] = json!("bundled");
+        item["bundledHash"] = json!(digest);
+        save_locked(dir, &data)?;
+    }
+    Ok(())
 }
 
 fn summary(m: &Value) -> Value {
@@ -225,8 +341,14 @@ fn summary(m: &Value) -> Value {
         "homepage":m["homepage"],"sourceKind":m["sourceKind"],"permissions":m["permissions"]})
 }
 
-fn commit(dir: &Path, root: &Path, overwrite: bool, allow: bool) -> Result<Value> {
-    commit_with_policy(dir, root, overwrite, allow, |_| Ok(()))
+fn commit(
+    dir: &Path,
+    root: &Path,
+    overwrite: bool,
+    allow: bool,
+    origin: CommitOrigin,
+) -> Result<Value> {
+    commit_with_policy(dir, root, overwrite, allow, origin, |_| Ok(()))
 }
 
 fn commit_with_policy(
@@ -234,6 +356,7 @@ fn commit_with_policy(
     root: &Path,
     overwrite: bool,
     allow: bool,
+    origin: CommitOrigin,
     check_commit: impl FnOnce(bool) -> Result<()>,
 ) -> Result<Value> {
     let (manifest, warnings) = parse(root)?;
@@ -305,6 +428,18 @@ fn commit_with_policy(
         *item = json!({"enabled":false,"storage":item["storage"]});
         if existed && native {
             item["trust"] = json!({"runtime":"native","approved":false});
+        }
+    }
+    match origin {
+        CommitOrigin::Bundled => {
+            item["installOrigin"] = json!("bundled");
+            item["bundledHash"] = json!(digest);
+        }
+        CommitOrigin::Manual => {
+            item["installOrigin"] = json!("manual");
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("bundledHash");
+            }
         }
     }
     let enabled = item["enabled"] == true;
@@ -399,13 +534,19 @@ pub(super) fn bundled_list(dir: &Path, bundled: &Path) -> Result<Value> {
         let inst = installed.get(pid);
         let version = inst.map(|(v, _)| text(&v["version"])).unwrap_or_default();
         let bundled_digest = hash(&p).ok();
-        let hash_differs = inst.is_some_and(|(_, inst_digest)| {
-            inst_digest.is_some() && bundled_digest.is_some() && inst_digest != &bundled_digest
+        let update_available = inst.is_some_and(|(inst_m, inst_digest)| {
+            is_safe_bundled_update(
+                inst_m,
+                &m,
+                inst_digest.as_deref(),
+                bundled_digest.as_deref(),
+                &data[pid],
+            )
         });
         let mut item = summary(&m);
         let fields = json!({"description":m["description"],"permissionDetails":details(&m),
             "category":default(&extra["category"],"utility"),"defaultEnabled":extra["defaultEnabled"].as_bool().unwrap_or(true),
-            "installed":inst.is_some(),"installedVersion":version,"updateAvailable":inst.is_some()&&(version!=m["version"]||hash_differs),
+            "installed":inst.is_some(),"installedVersion":version,"updateAvailable":update_available,
             "enabled":inst.is_some()&&data[pid]["enabled"]==true,"storageInfo":info(&data[pid]["storage"]),"warnings":warnings});
         let item_obj = item
             .as_object_mut()
@@ -463,7 +604,13 @@ pub(super) fn bundled_install(dir: &Path, bundled: &Path, body: &Value) -> Resul
         let path = available
             .get(pid)
             .ok_or_else(|| missing(format!("Bundled plugin not found: {pid}")))?;
-        let mut item = match commit(dir, path, body["overwrite"] != false, false) {
+        let mut item = match commit(
+            dir,
+            path,
+            body["overwrite"] != false,
+            false,
+            CommitOrigin::Bundled,
+        ) {
             Ok(item) => item,
             Err(e) if is_conflict(&e) => {
                 skipped.push(pid);
@@ -540,23 +687,35 @@ pub(super) fn bundled_sync(
         if dest.is_dir() {
             seeded.insert(pid.to_owned());
             if let Ok((inst_m, _)) = parse(&dest) {
-                let version_changed = text(&inst_m["version"]) != text(&m["version"]);
-                let content_changed = match (hash(&dest), hash(&p)) {
-                    (Ok(inst_h), Ok(bundled_h)) => inst_h != bundled_h,
-                    _ => false,
+                let inst_digest = hash(&dest).ok();
+                let bundled_digest = hash(&p).ok();
+                let state_entry = {
+                    let lock = state_lock(dir)?;
+                    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    state_locked(dir)?[pid].clone()
                 };
-                let official_content_changed = !version_changed
-                    && text(&inst_m["author"]) == text(&m["author"])
-                    && content_changed;
-                if version_changed || official_content_changed {
-                    commit(dir, &p, true, false)?;
+                if is_safe_bundled_update(
+                    &inst_m,
+                    &m,
+                    inst_digest.as_deref(),
+                    bundled_digest.as_deref(),
+                    &state_entry,
+                ) {
+                    commit(dir, &p, true, false, CommitOrigin::Bundled)?;
                     touched = true;
+                } else if inst_digest.is_some()
+                    && inst_digest == bundled_digest
+                    && text(&inst_m["author"]) == text(&m["author"])
+                    && state_entry["installOrigin"] != "manual"
+                    && let Some(ref digest) = bundled_digest
+                {
+                    record_bundled_origin(dir, pid, digest)?;
                 }
             }
             continue;
         }
         if !seeded.contains(pid) {
-            commit(dir, &p, false, false)?;
+            commit(dir, &p, false, false, CommitOrigin::Bundled)?;
             if meta["plugins"][pid]["defaultEnabled"] != false {
                 enable(dir, pid, true, false)?;
             }

@@ -29,7 +29,7 @@
      - `official-update-diff-view`（更新差分の確認ビュー）
    - 旧 `official-outfit-checklist` は `official-library-insights` へ統合しました。
 3. **診断・検索・ダッシュボード・安定性の大幅改善**
-   - **ライブラリヘルスチェック（診断機能）** と **高度な検索クエリ** を追加。
+   - **ライブラリヘルスチェック（診断 API：`GET/POST /api/assets/health-check`）** と **高度な検索クエリ（`GET/POST /api/assets/search`）** を REST API / MCP 連携向けに提供（`health-check` は `assetIds` 省略時＝全件診断・空配列 `[]`＝0 件）。Web ダッシュボードの絞り込み検索欄でも `tag:` / `-tag:` / `cat:` / `type:` / `source:` の基本構文に対応。
    - Web ダッシュボードを刷新し、サムネイル表示・トークン再入力導線・Chrome / Edge 拡張ペアリングを分かりやすく改善。
    - 旧 Python バックエンドを完全廃止し、**Rust 製単一バイナリ（`KonoAsset-Bridge.exe`）** のみで完結（※ Python 製サードパーティネイティブプラグイン利用時のみ Python 3 が必要）。
    - `Program Files` 等の読み取り専用フォルダ配置や **OneDrive 等のクラウド同期フォルダ配下**でも安定動作するよう修正し、アセットボックス・エクスプローラー表示・Unity 往復切替（`F9`）・外部ブリッジ重複通知などの実運用バグを多数解消しました。
@@ -67,7 +67,7 @@
 ### 👤 User-Facing Changes (`v0.1` → `v0.2`)
 1. **System Tray, Minimized Launch & Autostart**: Close-to-tray residency, `--minimized` startup flag, Windows startup autostart toggle in Settings, and live tray menu language updates.
 2. **Official Plugins Expanded (5 → 9, with Incremental Sync)**: Added `official-license-credits`, `official-github-importer`, `official-site-templates`, `official-unused-assets`, and `official-update-diff-view`; folded `official-outfit-checklist` into `official-library-insights`. Existing plugin settings and data are preserved across updates.
-3. **Health Checks, Rich Search, Refreshed Dashboard & Stability**: Added library health diagnostics and advanced search queries, refreshed the Web Dashboard (thumbnails, token re-prompt, streamlined Chrome/Edge extension pairing), completely removed the legacy Python backend in favor of the standalone Rust binary (`KonoAsset-Bridge.exe`), and fixed real-world issues on OneDrive cloud folders, read-only `Program Files` installs, Asset Boxes, Explorer reveal, Unity `F9` switching, and duplicate bridge detection.
+3. **Health Checks, Rich Search, Refreshed Dashboard & Stability**: Added library health diagnostics (`GET/POST /api/assets/health-check`, where omitted `assetIds` scans all assets and an empty array `[]` scans 0) and advanced search queries (`GET/POST /api/assets/search`) for REST API / MCP integrations (with `tag:` / `-tag:` / `cat:` / `type:` / `source:` basic query syntax also supported directly in the Web Dashboard filter), refreshed the Web Dashboard (thumbnails, token re-prompt, streamlined Chrome/Edge extension pairing), completely removed the legacy Python backend in favor of the standalone Rust binary (`KonoAsset-Bridge.exe`), and fixed real-world issues on OneDrive cloud folders, read-only `Program Files` installs, Asset Boxes, Explorer reveal, Unity `F9` switching, and duplicate bridge detection.
 4. **Major Security Hardening**: Mandatory native Windows confirmation dialogs for privileged actions (settings, plugin changes, bulk updates), hardened Safe Mode for MCP/REST AI integrations, fail-closed signed updater verification, and hardened ZIP extraction, file deletion, and BOOTH fetching.
 5. **Migration Notes from `v0.1`**: Back up your library folder before upgrading, reload the unpacked browser extension (`KonoAsset-Ext/extension`) and re-pair with a fresh token, and avoid running manual `Start_Bridge.bat` simultaneously with the managed app bridge.
 
@@ -97,7 +97,7 @@
 ### 👤 사용자 관점 주요 변경 사항 (`v0.1` → `v0.2`)
 1. **시스템 트레이 상주·최소화 실행·자동 실행 지원**: 창 닫기 시 트레이 상주, `--minimized` 실행, Windows 시작 시 자동 실행 설정 및 언어 변경 시 트레이 메뉴 즉시 반영을 지원합니다.
 2. **공식 플러그인 대폭 확충 (5종 → 9종, 증분 자동 동기화)**: `official-license-credits`, `official-github-importer`, `official-site-templates`, `official-unused-assets`, `official-update-diff-view` 5종을 추가하고, 기존 체크리스트는 `official-library-insights`로 통합했습니다(기존 데이터 유지).
-3. **진단·고급 검색·대시보드 개편 및 안정성 개선**: 라이브러리 상태 진단(Health Check) 및 고급 검색 쿼리 추가, Web 대시보드 개편(썸네일·토큰 재입력·브라우저 확장 페어링 개선), 구 Python 백엔드 완전 제거 및 단일 Rust 바이너리(`KonoAsset-Bridge.exe`) 통일, OneDrive·읽기 전용 `Program Files` 환경·박스·탐색기 열기·Unity `F9` 전환 관련 오류를 대거 수정했습니다.
+3. **진단·고급 검색·대시보드 개편 및 안정성 개선**: REST API / MCP 연계용 라이브러리 상태 진단(`GET/POST /api/assets/health-check`, `assetIds` 생략 시 전체·빈 배열 `[]` 시 0건) 및 고급 검색 쿼리(`GET/POST /api/assets/search`) 추가(Web 대시보드 검색창에서도 `tag:` / `-tag:` / `cat:` / `type:` / `source:` 기본 구문 지원), Web 대시보드 개편(썸네일·토큰 재입력·브라우저 확장 페어링 개선), 구 Python 백엔드 완전 제거 및 단일 Rust 바이너리(`KonoAsset-Bridge.exe`) 통일, OneDrive·읽기 전용 `Program Files` 환경·박스·탐색기 열기·Unity `F9` 전환 관련 오류를 대거 수정했습니다.
 4. **보안 및 데이터 보호 대폭 강화**: 설정 변경·플러그인 관리·일괄 업데이트 등 중요 작업 시 Windows 네이티브 확인 대화상자 필수화, MCP/REST Safe 모드 보호 강화, 서명 검증 기반 Fail-Closed 자동 업데이트, ZIP 압축 해제·파일 삭제·BOOTH 조회 경로 보호 강화.
 5. **`v0.1` 마이그레이션 주의사항**: 업데이트 전 데이터 폴더를 별도 백업하고, 브라우저 확장(`KonoAsset-Ext/extension`)을 다시 로드한 뒤 재페어링해 주세요. 본체 관리 브리지와 수동 `Start_Bridge.bat` 동시 실행은 피해 주세요.
 
@@ -124,7 +124,7 @@
 ### 👤 普通用户视角主要变更（`v0.1` → `v0.2`）
 1. **系统托盘常驻、最小化启动与开机自启**：支持关闭窗口后常驻托盘、`--minimized` 最小化启动、设置内开关 Windows 开机自启，以及切换语言时即时刷新托盘菜单。
 2. **官方插件从 5 款扩充至 9 款（支持增量自动同步）**：新增 `official-license-credits`、`official-github-importer`、`official-site-templates`、`official-unused-assets`、`official-update-diff-view`，并将旧清单插件整合进 `official-library-insights`（升级时自动保留现有配置与数据）。
-3. **诊断、高级搜索、仪表盘焕新与稳定性提升**：新增素材库健康诊断（Health Check）与高级搜索查询；升级 Web 仪表盘（缩略图、令牌重输引导、Chrome/Edge 扩展一键配对）；彻底移除旧 Python 后端，仅靠单一 Rust 二进制（`KonoAsset-Bridge.exe`）运行；修复 OneDrive 云目录、`Program Files` 只读目录、素材盒、资源管理器打开、Unity `F9` 切换及重复桥接检测等问题。
+3. **诊断、高级搜索、仪表盘焕新与稳定性提升**：面向 REST API / MCP 集成新增素材库健康诊断（`GET/POST /api/assets/health-check`，省略 `assetIds` 扫描全部、空数组 `[]` 扫描 0 项）与高级搜索查询（`GET/POST /api/assets/search`），Web 仪表盘筛选框同时支持 `tag:` / `-tag:` / `cat:` / `type:` / `source:` 基础语法；升级 Web 仪表盘（缩略图、令牌重输引导、Chrome/Edge 扩展一键配对）；彻底移除旧 Python 后端，仅靠单一 Rust 二进制（`KonoAsset-Bridge.exe`）运行；修复 OneDrive 云目录、`Program Files` 只读目录、素材盒、资源管理器打开、Unity `F9` 切换及重复桥接检测等问题。
 4. **安全性与数据保护大幅增强**：修改设置、管理插件、批量更新等特权操作强制弹出 Windows 原生确认框；加固 MCP / REST 的 Safe 模式（R-18 隔离与本地路径脱敏）；严格执行签名校验的自动更新（Fail-Closed）；强化 ZIP 解压、文件删除与 BOOTH 抓取的路径安全。
 5. **从 `v0.1` 迁移注意事项**：升级前请先备份数据文件夹；在浏览器中重新加载 `KonoAsset-Ext/extension` 并使用新令牌重新配对；请勿在主程序自动管理桥接的同时手动启动 `Start_Bridge.bat`。
 
@@ -151,7 +151,7 @@
 ### 👤 一般使用者視角主要變更（`v0.1` → `v0.2`）
 1. **系統匣常駐、最小化啟動與開機自動啟動**：支援關閉視窗後常駐系統匣、`--minimized` 最小化啟動、於設定中切換 Windows 開機自動啟動，並於切換語系時即時更新系統匣選單。
 2. **官方外掛由 5 款擴充至 9 款（支援增量自動同步）**：新增 `official-license-credits`、`official-github-importer`、`official-site-templates`、`official-unused-assets`、`official-update-diff-view`，並將舊清單外掛整併至 `official-library-insights`（保留既有設定與資料）。
-3. **診斷、進階搜尋、儀表板更新與穩定性大幅提升**：新增素材庫健康檢查（Health Check）與進階搜尋語法；翻新 Web 儀表板（縮圖、權杖重輸引導、Chrome/Edge 擴充功能配對）；徹底移除舊 Python 後端，僅以單一 Rust 執行檔（`KonoAsset-Bridge.exe`）運作；修正 OneDrive 雲端資料夾、`Program Files` 唯讀目錄、素材盒、檔案總管開啟、Unity `F9` 切換與重複橋接偵測等問題。
+3. **診斷、進階搜尋、儀表板更新與穩定性大幅提升**：針對 REST API / MCP 整合新增素材庫健康檢查（`GET/POST /api/assets/health-check`，省略 `assetIds` 為全數掃描、空陣列 `[]` 為 0 筆）與進階搜尋語法（`GET/POST /api/assets/search`），Web 儀表板篩選欄亦支援 `tag:` / `-tag:` / `cat:` / `type:` / `source:` 基本語法；翻新 Web 儀表板（縮圖、權杖重輸引導、Chrome/Edge 擴充功能配對）；徹底移除舊 Python 後端，僅以單一 Rust 執行檔（`KonoAsset-Bridge.exe`）運作；修正 OneDrive 雲端資料夾、`Program Files` 唯讀目錄、素材盒、檔案總管開啟、Unity `F9` 切換與重複橋接偵測等問題。
 4. **安全性與資料保護強化**：變更設定、管理外掛、批次更新等重要操作皆須經 Windows 原生確認視窗核准；強化 MCP / REST 的 Safe 模式（R-18 隔離與本機路徑遮蔽）；嚴格執行簽章驗證之自動更新（Fail-Closed）；強化 ZIP 解壓、檔案刪除與 BOOTH 擷取之路徑防護。
 5. **自 `v0.1` 升級注意事項**：更新前請先備份資料夾；重新載入瀏覽器擴充功能（`KonoAsset-Ext/extension`）並以新權杖重新配對；請避免在主程式自動管理橋接的同時手動執行 `Start_Bridge.bat`。
 

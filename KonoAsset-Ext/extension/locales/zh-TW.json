@@ -421,5 +421,10 @@
   "popup.extIdCopied": "已複製擴充功能 ID（請至 KonoAsset+Plus 設定登錄）",
   "popup.extIdCopyFailed": "複製擴充功能 ID 失敗",
   "popup.tokenSaved": "已儲存連線權杖，正在驗證連線...",
-  "popup.tokenCleared": "已清除連線權杖"
+  "popup.tokenCleared": "已清除連線權杖",
+  "popup.authRequired": "等待本機橋接認證",
+  "popup.authRequiredHint": "請依下方指引執行自動認證，或手動設定連線權杖。",
+  "popup.serverError": "本機橋接回應錯誤 (HTTP {status})",
+  "popup.serverErrorHint": "本機橋接發生錯誤（HTTP {status}），請檢查狀態後重試。",
+  "popup.autoPairVerifyFailed": "已同步認證資訊，但連線驗證失敗。請重試或使用手動配對。"
 }

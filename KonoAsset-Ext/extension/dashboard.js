@@ -547,15 +547,24 @@ function restoreUrlState() {
   } catch {}
 }
 
+function updateTopbarPageTitle() {
+  const isOrganize = activeTab === "organize";
+  const titleEl = document.getElementById("topbar-page-title");
+  if (!titleEl) return;
+  titleEl.classList.toggle("hidden", isOrganize);
+  if (!isOrganize) {
+    const activeBtn = document.querySelector(`.tab[data-tab="${activeTab}"]`);
+    if (activeBtn) titleEl.textContent = activeBtn.textContent.trim();
+  }
+}
+
 function switchTab(tabName, syncUrl = true) {
   const groupName = TAB_TO_GROUP[tabName] || "assets";
   activeTab = tabName;
   updateGroupSubtabs(groupName);
-  let activeLabel = "";
   document.querySelectorAll(".tab").forEach((b) => {
     const isAct = b.dataset.tab === tabName;
     b.classList.toggle("active", isAct);
-    if (isAct) activeLabel = b.textContent.trim();
   });
   document.querySelectorAll("section.panel").forEach((p) => {
     p.classList.toggle("hidden", p.id !== `tab-${tabName}`);
@@ -563,11 +572,7 @@ function switchTab(tabName, syncUrl = true) {
   const isOrganize = tabName === "organize";
   document.getElementById("sidebar-asset-filters")?.classList.toggle("hidden", !isOrganize);
   document.getElementById("topbar-assets")?.classList.toggle("hidden", !isOrganize);
-  const titleEl = document.getElementById("topbar-page-title");
-  if (titleEl) {
-    titleEl.classList.toggle("hidden", isOrganize);
-    if (!isOrganize) titleEl.textContent = activeLabel;
-  }
+  updateTopbarPageTitle();
   closeMobileSidebar();
   if (syncUrl) syncUrlState();
 }
@@ -794,6 +799,7 @@ function injectKapBackupButtons(buttons) {
 
 if (_i18n && typeof _i18n.onChange === "function") {
   _i18n.onChange(() => {
+    updateTopbarPageTitle();
     populateAvatarSelects();
     renderAssetsTable();
     renderBoothCrawlTable();
@@ -824,6 +830,7 @@ if (_i18n && typeof _i18n.onChange === "function") {
       });
     }
     const norm = await _i18n.setLang(initLang || localStorage.getItem("kap-lang") || navigator.language || "ja");
+    updateTopbarPageTitle();
     localStorage.setItem("kap-lang", norm);
     if (langSel) {
       langSel.value = norm;

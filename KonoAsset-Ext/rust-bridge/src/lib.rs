@@ -50,6 +50,13 @@ fn percent_decode(value: &str) -> String {
         .into_owned()
 }
 
+fn percent_decode_query(value: &str) -> String {
+    let spaces = value.replace('+', " ");
+    percent_encoding::percent_decode_str(&spaces)
+        .decode_utf8_lossy()
+        .into_owned()
+}
+
 /// Path.resolve(strict=False) と同様、まだ存在しない末尾部分を保持する。
 pub fn resolve(path: &Path) -> Result<PathBuf> {
     let absolute = std::path::absolute(if path.as_os_str().is_empty() {

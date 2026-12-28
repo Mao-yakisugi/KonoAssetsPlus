@@ -421,5 +421,10 @@
   "popup.extIdCopied": "확장 기능 ID를 복사했습니다 (KonoAsset+Plus 설정에 등록하세요)",
   "popup.extIdCopyFailed": "확장 기능 ID 복사에 실패했습니다",
   "popup.tokenSaved": "연결 토큰을 저장했습니다. 연결을 확인하는 중...",
-  "popup.tokenCleared": "연결 토큰을 삭제했습니다"
+  "popup.tokenCleared": "연결 토큰을 삭제했습니다",
+  "popup.authRequired": "로컬 브리지 인증 대기 중",
+  "popup.authRequiredHint": "아래 안내에 따라 자동 인증을 실행하거나 연결 토큰을 설정해 주세요.",
+  "popup.serverError": "로컬 브리지 응답 오류 (HTTP {status})",
+  "popup.serverErrorHint": "브리지에서 오류가 발생했습니다(HTTP {status}). 상태를 확인한 뒤 다시 시도해 주세요.",
+  "popup.autoPairVerifyFailed": "인증 정보는 동기화되었으나 연결 확인에 실패했습니다. 다시 시도하거나 수동 설정을 이용해 주세요."
 }

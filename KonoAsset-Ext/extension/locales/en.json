@@ -421,5 +421,10 @@
   "popup.extIdCopied": "Copied extension ID (register it in KonoAsset+Plus settings)",
   "popup.extIdCopyFailed": "Failed to copy extension ID",
   "popup.tokenSaved": "Saved bridge token. Verifying connection...",
-  "popup.tokenCleared": "Cleared bridge token"
+  "popup.tokenCleared": "Cleared bridge token",
+  "popup.authRequired": "Bridge authentication required",
+  "popup.authRequiredHint": "Use the guide below to auto-sync credentials or set the bridge token manually.",
+  "popup.serverError": "Local bridge error (HTTP {status})",
+  "popup.serverErrorHint": "The local bridge returned an error (HTTP {status}). Check its status and retry.",
+  "popup.autoPairVerifyFailed": "Credentials were synced, but connection verification failed. Retry or use manual pairing."
 }
