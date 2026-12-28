@@ -705,6 +705,80 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn bundled_sync_updates_same_version_official_plugin_when_content_hash_differs() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("plugins");
+        let pack = tmp.path().join("bundled_plugins");
+        fs::create_dir(&dir)?;
+
+        // インストール済み: 同一バージョン 2.0.0・同一公式 author だが古い renderer.js のまま
+        let inst_dir = fixture(
+            &dir,
+            json!({
+                "id": "official-theme-pack",
+                "name": "テーマパック",
+                "version": "2.0.0",
+                "author": "KonoAsset+Plus Official",
+                "permissions": ["storage", "theme"]
+            }),
+        )?;
+        fs::write(inst_dir.join("renderer.js"), b"/* old 2.0.0 build */")?;
+        enable(&dir, "official-theme-pack", true, false)?;
+        let mut st = state(&dir)?;
+        st["official-theme-pack"]["storage"] = json!({"theme": "sakura"});
+        save(&dir, &st)?;
+
+        // 同梱側: 同じ version 2.0.0 のまま renderer.js が更新された状態を再現
+        let bundled_dir = fixture(
+            &pack,
+            json!({
+                "id": "official-theme-pack",
+                "name": "テーマパック",
+                "version": "2.0.0",
+                "author": "KonoAsset+Plus Official",
+                "permissions": ["storage", "theme"]
+            }),
+        )?;
+        fs::write(bundled_dir.join("renderer.js"), b"/* new i18n build */")?;
+        fs::write(
+            pack.join("pack.json"),
+            r#"{"version":"1.3.0","plugins":{"official-theme-pack":{"defaultEnabled":false,"legacyInitial":true}}}"#,
+        )?;
+
+        // 同期前はハッシュ不一致により official=false かつ updateAvailable=true
+        assert_eq!(
+            list(&dir, false, Some(&pack))?["plugins"][0]["provenance"]["official"],
+            false
+        );
+        assert_eq!(
+            install::bundled_list(&dir, &pack)?["items"][0]["updateAvailable"],
+            true
+        );
+
+        // bundled_sync で最新公式版へ自動同期され、official=true へ回復＆設定保持される
+        let (seeded, changed) =
+            install::bundled_sync(&dir, &pack, true, &["official-theme-pack".into()])?;
+        assert!(changed);
+        assert_eq!(seeded, vec!["official-theme-pack".to_string()]);
+        assert_eq!(
+            fs::read_to_string(dir.join("official-theme-pack").join("renderer.js"))?,
+            "/* new i18n build */"
+        );
+        assert_eq!(
+            list(&dir, false, Some(&pack))?["plugins"][0]["provenance"]["official"],
+            true
+        );
+        assert_eq!(
+            install::bundled_list(&dir, &pack)?["items"][0]["updateAvailable"],
+            false
+        );
+        let st_after = state(&dir)?;
+        assert_eq!(st_after["official-theme-pack"]["enabled"], true);
+        assert_eq!(st_after["official-theme-pack"]["storage"]["theme"], "sakura");
+        Ok(())
+    }
+
     fn test_app(tmp: &Path, allow_native: bool) -> Result<(crate::App, PathBuf)> {
         let lib = tmp.join("library");
         let plugin_data = tmp.join("plugin_data");

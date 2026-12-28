@@ -109,36 +109,76 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
   }
 });
 
-(() => {
-  const TARGET_EXT_RE = /\.(zip|unitypackage|rar|7z|psd|blend|fbx)$/i;
+const OFFICIAL_EXTENSION_ID = "mkbmfgiodgebomknolkageifhimohlak";
+let autoPairInFlight = null;
 
-  async function tryAutoPairExtension() {
+function isLegacyExtensionId() {
+  return Boolean(chrome?.runtime?.id && chrome.runtime.id !== OFFICIAL_EXTENSION_ID);
+}
+
+async function performAutoPairExtension() {
+  if (autoPairInFlight) return autoPairInFlight;
+  autoPairInFlight = (async () => {
+    if (isLegacyExtensionId()) {
+      return { ok: false, reason: "legacy_id", extId: chrome.runtime.id };
+    }
     try {
-      const port = await getBridgePort();
+      let port = await PORT_SYNC.getStoredPort();
       if (!(await ensurePortAuthForRequest(port, ""))) {
-        const res = await syncBridgePort({ force: false, bypassCooldown: true });
-        if (!res.healthy || !(await ensurePortAuthForRequest(res.port, ""))) return false;
+        const res = await PORT_SYNC.resolveBridgePort({ force: false, ignoreStoredToken: true });
+        if (!res.healthy || !(await ensurePortAuthForRequest(res.port, ""))) {
+          return { ok: false, reason: "offline", port: res.port };
+        }
+        port = res.port;
       }
-      const activePort = await PORT_SYNC.getStoredPort();
-      const res = await fetch(`http://127.0.0.1:${activePort}/api/extension/pairing/claim`, {
+      const res = await fetch(`http://127.0.0.1:${port}/api/extension/pairing/claim`, {
         method: "POST",
         redirect: "error",
         headers: { "Content-Type": "application/json" },
         body: "{}",
       });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        return { ok: false, reason: res.status === 403 ? "not_listening" : "http_error", status: res.status, port };
+      }
       const data = await res.json();
       if (data?.ok === true && typeof data.apiToken === "string" && data.apiToken.trim()) {
-        await chrome.storage.local.set({ api_token: data.apiToken.trim() });
+        const token = data.apiToken.trim();
+        await chrome.storage.local.set({ api_token: token });
         if (typeof PORT_SYNC.clearAuthenticatedPorts === "function") {
           PORT_SYNC.clearAuthenticatedPorts();
         }
-        return true;
+        return { ok: true, port };
       }
-      return false;
+      return { ok: false, reason: "invalid_response", port };
     } catch {
-      return false;
+      return { ok: false, reason: "network_error" };
+    } finally {
+      autoPairInFlight = null;
     }
+  })();
+  return autoPairInFlight;
+}
+
+(() => {
+  const TARGET_EXT_RE = /\.(zip|unitypackage|rar|7z|psd|blend|fbx)$/i;
+
+  async function tryAutoPairExtension() {
+    const res = await performAutoPairExtension();
+    return Boolean(res?.ok);
+  }
+
+  async function sendBridgePing(apiToken, manifest, browser) {
+    const headers = { "Content-Type": "application/json" };
+    if (apiToken) headers["X-KonoAsset-Token"] = String(apiToken).trim();
+    return fetchBridgeWithResync("/api/extension/ping", {
+      method: "POST",
+      redirect: "error",
+      headers,
+      body: JSON.stringify({
+        version: String(manifest.version_name || manifest.version || ""),
+        browser,
+      }),
+    });
   }
 
   async function pingBridgePresence({ forceSync = false } = {}) {
@@ -153,32 +193,20 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
       const manifest = chrome.runtime?.getManifest ? chrome.runtime.getManifest() : {};
       const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
       const browser = /\bEdg\//i.test(ua) ? "Edge" : /\bChrome\//i.test(ua) ? "Chrome" : "Chromium";
-      const headers = { "Content-Type": "application/json" };
-      if (api_token) headers["X-KonoAsset-Token"] = String(api_token).trim();
-      const res = await fetchBridgeWithResync("/api/extension/ping", {
-        method: "POST",
-        redirect: "error",
-        headers,
-        body: JSON.stringify({
-          version: String(manifest.version_name || manifest.version || ""),
-          browser,
-        }),
-      });
-      if (res.status === 401 && (await tryAutoPairExtension())) {
+      let needRePair = false;
+      try {
+        const res = await sendBridgePing(api_token, manifest, browser);
+        if (res.status === 401) needRePair = true;
+      } catch (err) {
+        // 旧トークン残存時は HMAC 検証失敗で例外となるため、自動ペアリングを試みる
+        if (api_token || String(err?.message || "").includes("authentication")) {
+          needRePair = true;
+        }
+      }
+      if (needRePair && (await tryAutoPairExtension())) {
         const next = await chrome.storage.local.get({ api_token: "" });
         if (next.api_token) {
-          await fetchBridgeWithResync("/api/extension/ping", {
-            method: "POST",
-            redirect: "error",
-            headers: {
-              "Content-Type": "application/json",
-              "X-KonoAsset-Token": String(next.api_token).trim(),
-            },
-            body: JSON.stringify({
-              version: String(manifest.version_name || manifest.version || ""),
-              browser,
-            }),
-          });
+          await sendBridgePing(next.api_token, manifest, browser);
         }
       }
     } catch {
@@ -266,6 +294,13 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     syncBridgePort({ force: msg.force === true })
       .then((res) => respond(res))
       .catch(() => respond({ port: PORT_SYNC.DEFAULT_PORT, healthy: false, switched: false, source: "error" }));
+    return true;
+  }
+  if (msg.type === "AUTO_PAIR_EXTENSION") {
+    if (!canForcePortSync(sender)) return;
+    performAutoPairExtension()
+      .then((res) => respond(res))
+      .catch(() => respond({ ok: false, reason: "network_error" }));
     return true;
   }
   if (msg.type !== "kap-request") return;

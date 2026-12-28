@@ -380,8 +380,11 @@ pub(super) fn bundled_list(dir: &Path, bundled: &Path) -> Result<Value> {
     let data = state_locked(dir)?;
     let installed = dirs(dir)?
         .into_iter()
-        .filter_map(|p| parse(&p).ok())
-        .map(|(m, _)| (text(&m["id"]).to_owned(), m))
+        .filter_map(|p| {
+            let (m, _) = parse(&p).ok()?;
+            let digest = hash(&p).ok();
+            Some((text(&m["id"]).to_owned(), (m, digest)))
+        })
         .collect::<BTreeMap<_, _>>();
     let mut items = vec![];
     for p in dirs(&root)? {
@@ -394,11 +397,15 @@ pub(super) fn bundled_list(dir: &Path, bundled: &Path) -> Result<Value> {
         }
         let extra = &meta["plugins"][pid];
         let inst = installed.get(pid);
-        let version = inst.map(|v| text(&v["version"])).unwrap_or_default();
+        let version = inst.map(|(v, _)| text(&v["version"])).unwrap_or_default();
+        let bundled_digest = hash(&p).ok();
+        let hash_differs = inst.is_some_and(|(_, inst_digest)| {
+            inst_digest.is_some() && bundled_digest.is_some() && inst_digest != &bundled_digest
+        });
         let mut item = summary(&m);
         let fields = json!({"description":m["description"],"permissionDetails":details(&m),
             "category":default(&extra["category"],"utility"),"defaultEnabled":extra["defaultEnabled"].as_bool().unwrap_or(true),
-            "installed":inst.is_some(),"installedVersion":version,"updateAvailable":inst.is_some()&&version!=m["version"],
+            "installed":inst.is_some(),"installedVersion":version,"updateAvailable":inst.is_some()&&(version!=m["version"]||hash_differs),
             "enabled":inst.is_some()&&data[pid]["enabled"]==true,"storageInfo":info(&data[pid]["storage"]),"warnings":warnings});
         let item_obj = item
             .as_object_mut()
@@ -532,11 +539,19 @@ pub(super) fn bundled_sync(
         let dest = dir.join(pid);
         if dest.is_dir() {
             seeded.insert(pid.to_owned());
-            if let Ok((inst_m, _)) = parse(&dest)
-                && text(&inst_m["version"]) != text(&m["version"])
-            {
-                commit(dir, &p, true, false)?;
-                touched = true;
+            if let Ok((inst_m, _)) = parse(&dest) {
+                let version_changed = text(&inst_m["version"]) != text(&m["version"]);
+                let content_changed = match (hash(&dest), hash(&p)) {
+                    (Ok(inst_h), Ok(bundled_h)) => inst_h != bundled_h,
+                    _ => false,
+                };
+                let official_content_changed = !version_changed
+                    && text(&inst_m["author"]) == text(&m["author"])
+                    && content_changed;
+                if version_changed || official_content_changed {
+                    commit(dir, &p, true, false)?;
+                    touched = true;
+                }
             }
             continue;
         }

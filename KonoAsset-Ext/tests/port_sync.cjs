@@ -426,3 +426,168 @@ test('F-06: ensureAuthenticatedPort と background.js は空トークン時で�
   assert.equal(reply.status, 0);
   assert.deepEqual(sentUrls, [], '偽サーバーへ API リクエストを送出してはいけません');
 });
+
+test('Auto-pair recovery: stale api_token on upgrade still resolves port (ignoreStoredToken) and re-pairs via background.js', async () => {
+  const { webcrypto } = require('node:crypto');
+  const crypto = require('node:crypto');
+  const officialId = 'mkbmfgiodgebomknolkageifhimohlak';
+  const oldToken = 'stale-token-from-previous-install';
+  const newToken = 'fresh-token-from-upgraded-bridge';
+  let currentToken = oldToken;
+  let currentPort = 18321;
+  let pairingOpen = true;
+  const proofFor = (token, nonce, port) =>
+    crypto
+      .createHmac('sha256', token)
+      .update(`konoasset-bridge-health-v1:${nonce}:${port}`)
+      .digest('hex');
+
+  const fetchImpl = async (url, opts = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/api/health') {
+      const challenge = parsed.searchParams.get('challenge');
+      const body = { ok: true, service: 'konoasset-bridge', version: '0.2.0' };
+      if (challenge) body.challengeProof = proofFor(newToken, challenge, Number(parsed.port));
+      return { ok: true, status: 200, json: async () => body };
+    }
+    if (parsed.pathname === '/api/extension/pairing/claim') {
+      if (!pairingOpen) return { ok: false, status: 403, json: async () => ({ error: 'closed' }) };
+      pairingOpen = false;
+      return { ok: true, status: 200, json: async () => ({ ok: true, apiToken: newToken, port: 18321 }) };
+    }
+    if (parsed.pathname === '/api/extension/ping') {
+      const tok = opts.headers?.['X-KonoAsset-Token'] || '';
+      if (tok !== newToken) return { ok: false, status: 401, json: async () => ({ error: 'unauthorized' }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const portSyncCtx = {
+    globalThis: {},
+    fetch: fetchImpl,
+    crypto: webcrypto,
+    TextEncoder,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    Number,
+    Boolean,
+    Set,
+    Map,
+    Date,
+    Promise,
+    Error,
+    chrome: {
+      storage: {
+        local: {
+          get: async (defaults) => ({ ...defaults, api_token: currentToken, bridge_port: currentPort }),
+          set: async (obj) => {
+            if (obj.bridge_port) currentPort = obj.bridge_port;
+            if (typeof obj.api_token === 'string') currentToken = obj.api_token;
+          },
+        },
+      },
+      runtime: { getURL: (name) => `chrome-extension://${officialId}/${name}` },
+    },
+  };
+  portSyncCtx.self = portSyncCtx.globalThis;
+  vm.runInNewContext(source, portSyncCtx);
+  const sync = portSyncCtx.globalThis.KapPortSync;
+
+  // 古いトークンが残っていると通常の resolveBridgePort は HMAC 不一致で healthy: false を返す（F-01維持）
+  const strictRes = await sync.resolveBridgePort({ force: false });
+  assert.equal(strictRes.healthy, false);
+
+  // ignoreStoredToken: true なら正規 konoasset-bridge ポートを正しく検出できる
+  const pairRes = await sync.resolveBridgePort({ force: false, ignoreStoredToken: true });
+  assert.equal(pairRes.healthy, true);
+  assert.equal(pairRes.port, 18321);
+
+  // background.js 経由の AUTO_PAIR_EXTENSION が新トークンを自動取得して上書き保存する
+  let listener;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8'), {
+    importScripts() {},
+    URL,
+    Date,
+    Response,
+    fetch: fetchImpl,
+    chrome: {
+      runtime: {
+        id: officialId,
+        getManifest: () => ({ version: '0.2.0' }),
+        getURL: (p) => `chrome-extension://${officialId}/${p}`,
+        onMessage: { addListener(fn) { listener = fn; } },
+      },
+      storage: {
+        local: {
+          get: async (defaults) => ({ ...defaults, api_token: currentToken, bridge_port: currentPort }),
+          set: async (obj) => {
+            if (typeof obj.api_token === 'string') currentToken = obj.api_token;
+          },
+        },
+        onChanged: { addListener() {} },
+      },
+    },
+    KapPortSync: sync,
+  });
+
+  // 起動時の pingBridgePresence が旧トークンで失敗→自動ペアリングで新トークン取得まで完了していること
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(currentToken, newToken);
+
+  // 既に窓口が閉じた状態で再度 AUTO_PAIR_EXTENSION を呼ぶと not_listening を返す
+  const second = await new Promise((resolve) =>
+    listener(
+      { type: 'AUTO_PAIR_EXTENSION' },
+      { id: officialId, url: `chrome-extension://${officialId}/popup.html` },
+      resolve,
+    ),
+  );
+  assert.equal(second.ok, false);
+  assert.equal(second.reason, 'not_listening');
+});
+
+test('Auto-pair legacy ID detection: background.js reports legacy_id without calling bridge', async () => {
+  const legacyId = 'nbdjfbohneeedjechkejjjhajjjkejlp';
+  let listener;
+  let fetchCalled = false;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8'), {
+    importScripts() {},
+    URL,
+    Date,
+    fetch: async () => {
+      fetchCalled = true;
+      throw new Error('should not fetch');
+    },
+    chrome: {
+      runtime: {
+        id: legacyId,
+        getURL: (p) => `chrome-extension://${legacyId}/${p}`,
+        onMessage: { addListener(fn) { listener = fn; } },
+      },
+      storage: {
+        local: { get: async (d) => ({ ...d, api_token: '', bridge_port: 18321 }) },
+        onChanged: { addListener() {} },
+      },
+    },
+    KapPortSync: {
+      DEFAULT_PORT: 18321,
+      getStoredPort: async () => 18321,
+      resolveBridgePort: async () => ({ port: 18321, healthy: false, switched: false, source: 'none' }),
+      ensureAuthenticatedPort: async () => false,
+    },
+  });
+
+  const res = await new Promise((resolve) =>
+    listener(
+      { type: 'AUTO_PAIR_EXTENSION' },
+      { id: legacyId, url: `chrome-extension://${legacyId}/popup.html` },
+      resolve,
+    ),
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'legacy_id');
+  assert.equal(res.extId, legacyId);
+  assert.equal(fetchCalled, false);
+});

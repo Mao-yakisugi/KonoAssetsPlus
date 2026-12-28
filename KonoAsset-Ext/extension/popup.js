@@ -1,5 +1,6 @@
 const DEFAULT_BRIDGE_PORT = 18321;
 const RESERVED_TEST_PORT = 18322;
+const OFFICIAL_EXTENSION_ID = "mkbmfgiodgebomknolkageifhimohlak";
 let API_BASE = `http://127.0.0.1:${DEFAULT_BRIDGE_PORT}`;
 const BOOTH_RE = /^https?:\/\/(?:[a-zA-Z0-9-]+\.)?booth\.pm\/(?:[a-z]{2}\/)?items\/\d+/;
 const i18n = window.KapI18n;
@@ -131,16 +132,42 @@ function storeLang(lang) {
 }
 
 let autoPairPollTimer = null;
+let autoPairInFlight = false;
+
+function isLegacyExtensionId() {
+  return Boolean(typeof chrome !== "undefined" && chrome?.runtime?.id && chrome.runtime.id !== OFFICIAL_EXTENSION_ID);
+}
+
+function updatePairGuideCopy() {
+  const titleEl = document.getElementById("kap-pair-guide-title");
+  const bodyEl = document.getElementById("kap-pair-guide-text");
+  const retryBtn = document.getElementById("kap-auto-pair-retry");
+  const legacy = isLegacyExtensionId();
+  if (titleEl) {
+    titleEl.dataset.i18n = legacy ? "popup.pairGuideLegacyTitle" : "popup.pairGuideTitle";
+    titleEl.textContent = t(titleEl.dataset.i18n);
+  }
+  if (bodyEl) {
+    bodyEl.dataset.i18n = legacy ? "popup.pairGuideLegacyBody" : "popup.pairGuideBody";
+    bodyEl.textContent = legacy
+      ? t("popup.pairGuideLegacyBody", { id: chrome.runtime.id })
+      : t("popup.pairGuideBody");
+  }
+  if (retryBtn) {
+    retryBtn.classList.toggle("hidden", legacy);
+  }
+}
 
 function setPairGuideVisible(visible) {
   const card = document.getElementById("kap-pair-guide-card");
   if (!card) return;
+  if (visible) updatePairGuideCopy();
   card.classList.toggle("hidden", !visible);
-  if (visible && !autoPairPollTimer) {
+  if (visible && !isLegacyExtensionId() && !autoPairPollTimer) {
     autoPairPollTimer = setInterval(() => {
       void tryAutoPairFromPopup(false);
     }, 2500);
-  } else if (!visible && autoPairPollTimer) {
+  } else if ((!visible || isLegacyExtensionId()) && autoPairPollTimer) {
     clearInterval(autoPairPollTimer);
     autoPairPollTimer = null;
   }
@@ -148,36 +175,73 @@ function setPairGuideVisible(visible) {
 
 async function tryAutoPairFromPopup(showMessage = false) {
   const msg = document.getElementById("msg");
+  if (isLegacyExtensionId()) {
+    updatePairGuideCopy();
+    if (showMessage && msg) {
+      msg.textContent = t("popup.autoPairLegacyId", { id: chrome.runtime.id });
+    }
+    return false;
+  }
+  if (autoPairInFlight) return false;
+  autoPairInFlight = true;
   try {
-    let targetPort = null;
-    try { targetPort = Number(new URL(API_BASE).port); } catch {}
-    if (window.KapPortSync?.ensureAuthenticatedPort && targetPort) {
-      const ok = await window.KapPortSync.ensureAuthenticatedPort(targetPort, "");
-      if (!ok) {
-        if (showMessage && msg) msg.textContent = t("popup.autoPairOffline");
-        return false;
+    let result = null;
+    try {
+      if (chrome?.runtime?.sendMessage) {
+        result = await chrome.runtime.sendMessage({ type: "AUTO_PAIR_EXTENSION" });
+      }
+    } catch {}
+    if (!result) {
+      let targetPort = null;
+      try { targetPort = Number(new URL(API_BASE).port); } catch {}
+      if (window.KapPortSync?.ensureAuthenticatedPort && targetPort) {
+        let ok = await window.KapPortSync.ensureAuthenticatedPort(targetPort, "");
+        if (!ok && window.KapPortSync.resolveBridgePort) {
+          const resolved = await window.KapPortSync.resolveBridgePort({ force: false, ignoreStoredToken: true });
+          if (resolved?.healthy && resolved.port) {
+            targetPort = resolved.port;
+            API_BASE = `http://127.0.0.1:${targetPort}`;
+            const input = document.getElementById("kap-bridge-port");
+            if (input && document.activeElement !== input) input.value = String(targetPort);
+            ok = true;
+          }
+        }
+        if (!ok) {
+          result = { ok: false, reason: "offline" };
+        }
+      }
+      if (!result) {
+        const res = await fetch(`${API_BASE}/api/extension/pairing/claim`, {
+          method: "POST",
+          redirect: "error",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (!res.ok) {
+          result = { ok: false, reason: res.status === 403 ? "not_listening" : "http_error" };
+        } else {
+          const data = await res.json();
+          if (data?.ok === true && typeof data.apiToken === "string" && data.apiToken.trim()) {
+            const token = data.apiToken.trim();
+            if (chrome?.storage?.local) {
+              await new Promise((resolve) => chrome.storage.local.set({ api_token: token }, resolve));
+            }
+            result = { ok: true, port: targetPort };
+          } else {
+            result = { ok: false, reason: "invalid_response" };
+          }
+        }
       }
     }
-    const res = await fetch(`${API_BASE}/api/extension/pairing/claim`, {
-      method: "POST",
-      redirect: "error",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-    if (!res.ok) {
-      if (showMessage && msg) {
-        msg.textContent = t("popup.autoPairNotListening");
+    if (result?.ok) {
+      if (result.port && normalizeBridgePort(result.port)) {
+        API_BASE = `http://127.0.0.1:${result.port}`;
+        const input = document.getElementById("kap-bridge-port");
+        if (input && document.activeElement !== input) input.value = String(result.port);
       }
-      return false;
-    }
-    const data = await res.json();
-    if (data?.ok === true && typeof data.apiToken === "string" && data.apiToken.trim()) {
-      const token = data.apiToken.trim();
-      if (chrome?.storage?.local) {
-        await new Promise((resolve) => chrome.storage.local.set({ api_token: token }, resolve));
-      }
+      const savedToken = await getApiToken();
       const tokenInput = document.getElementById("kap-bridge-token");
-      if (tokenInput) tokenInput.value = token;
+      if (tokenInput && savedToken) tokenInput.value = savedToken;
       if (window.KapPortSync?.clearAuthenticatedPorts) {
         window.KapPortSync.clearAuthenticatedPorts();
       }
@@ -186,7 +250,22 @@ async function tryAutoPairFromPopup(showMessage = false) {
       await refreshHealth({ skipAutoPair: true });
       return true;
     }
-  } catch {}
+    if (showMessage && msg) {
+      if (result?.reason === "legacy_id") {
+        msg.textContent = t("popup.autoPairLegacyId", { id: chrome?.runtime?.id || "" });
+      } else if (result?.reason === "offline") {
+        msg.textContent = t("popup.autoPairOffline");
+      } else {
+        msg.textContent = t("popup.autoPairNotListening");
+      }
+    }
+  } catch {
+    if (showMessage && msg) {
+      msg.textContent = t("popup.autoPairOffline");
+    }
+  } finally {
+    autoPairInFlight = false;
+  }
   return false;
 }
 
@@ -233,8 +312,8 @@ async function refreshHealth({ skipAutoPair = false } = {}) {
     } catch {}
   } catch {
     if (!skipAutoPair) {
-      const currentToken = await getApiToken();
-      if (!currentToken && (await tryAutoPairFromPopup(false))) {
+      // 古い api_token が残っている場合（アプデ・トークン変更時）も自動ペアリングを試みる
+      if (await tryAutoPairFromPopup(false)) {
         return;
       }
       setPairGuideVisible(true);
@@ -449,8 +528,27 @@ document.getElementById("btn-backfill-thumbnails")?.addEventListener("click", as
 if (i18n) {
   i18n.onChange(() => {
     renderStatusCard(lastHealthData);
+    updatePairGuideCopy();
     const cb = document.getElementById("kap-dl-mode-toggle");
     if (cb) renderDlModeLabel(cb.checked ? "move" : "copy");
+  });
+}
+
+if (typeof chrome !== "undefined" && chrome?.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local" || !changes.api_token) return;
+    const nextToken = String(changes.api_token.newValue || "").trim();
+    const tokenInput = document.getElementById("kap-bridge-token");
+    if (tokenInput && document.activeElement !== tokenInput) {
+      tokenInput.value = nextToken;
+    }
+    if (window.KapPortSync?.clearAuthenticatedPorts) {
+      window.KapPortSync.clearAuthenticatedPorts();
+    }
+    if (nextToken && !lastHealthData) {
+      displayedLibraryId = undefined;
+      void refreshHealth({ skipAutoPair: true });
+    }
   });
 }
 
@@ -482,6 +580,9 @@ if (i18n) {
     const token = String(tokenInput?.value || "").trim();
     if (chrome?.storage?.local) {
       await new Promise((resolve) => chrome.storage.local.set({ api_token: token }, resolve));
+    }
+    if (window.KapPortSync?.clearAuthenticatedPorts) {
+      window.KapPortSync.clearAuthenticatedPorts();
     }
     displayedLibraryId = undefined;
     if (msg) msg.textContent = token ? t("popup.tokenSaved") : t("popup.tokenCleared");

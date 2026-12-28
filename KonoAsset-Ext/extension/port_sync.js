@@ -195,12 +195,12 @@
     }
   }
 
-  async function probeFallbackPorts(excludeSet = new Set()) {
+  async function probeFallbackPorts(excludeSet = new Set(), verifyOptions = {}) {
     const candidates = FALLBACK_PORTS.filter((p) => isValidPort(p) && !excludeSet.has(p));
     if (!candidates.length) return null;
     const controllers = candidates.map(() => new AbortController());
     const tasks = candidates.map((port, idx) =>
-      verifyBridgePort(port, PROBE_TIMEOUT_MS, controllers[idx].signal).then((ok) => {
+      verifyBridgePort(port, PROBE_TIMEOUT_MS, controllers[idx].signal, verifyOptions).then((ok) => {
         if (ok) return port;
         throw new Error("not_bridge");
       }),
@@ -240,17 +240,22 @@
     } catch {}
   }
 
-  async function resolveBridgePort({ force = false, allowProbe = false } = {}) {
+  async function resolveBridgePort({ force = false, allowProbe = false, ignoreStoredToken = false } = {}) {
     const storedPort = await getStoredPort();
+    const verifyOptions = ignoreStoredToken ? { apiToken: "" } : {};
 
     // 1. 現在設定されているポートが健全ならそのまま維持（手動上書きを保護）
-    if (await verifyBridgePort(storedPort, HEALTH_TIMEOUT_MS)) {
+    if (await verifyBridgePort(storedPort, HEALTH_TIMEOUT_MS, null, verifyOptions)) {
       return { port: storedPort, healthy: true, switched: false, source: "stored" };
     }
 
     // 2. KonoAsset+Plus が同期した bridge_port.json を確認
     const filePort = await readPortFromFile();
-    if (filePort !== null && filePort !== storedPort && (await verifyBridgePort(filePort, HEALTH_TIMEOUT_MS))) {
+    if (
+      filePort !== null
+      && filePort !== storedPort
+      && (await verifyBridgePort(filePort, HEALTH_TIMEOUT_MS, null, verifyOptions))
+    ) {
       await setStoredPort(filePort);
       return { port: filePort, healthy: true, switched: true, source: "file" };
     }
@@ -259,7 +264,7 @@
     if (force || allowProbe) {
       const checked = new Set([storedPort]);
       if (filePort !== null) checked.add(filePort);
-      const probed = await probeFallbackPorts(checked);
+      const probed = await probeFallbackPorts(checked, verifyOptions);
       if (probed !== null) {
         await setStoredPort(probed);
         return { port: probed, healthy: true, switched: probed !== storedPort, source: "probe" };
