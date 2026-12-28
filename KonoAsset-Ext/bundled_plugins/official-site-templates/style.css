@@ -11,3 +11,7 @@
 .ost-btn.danger { color: #dc2626; border-color: rgba(220, 38, 38, 0.45); }
 .ost-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .ost-chip { padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid rgba(148, 163, 184, 0.4); display: inline-flex; align-items: center; gap: 6px; }
+.ost-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 6px; font-size: 12px; line-height: 1.4; }
+.ost-banner.ost-error { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.4); color: #b91c1c; }
+.ost-banner-text { flex: 1; }
+.ost-btn:disabled { opacity: 0.5; cursor: not-allowed; }

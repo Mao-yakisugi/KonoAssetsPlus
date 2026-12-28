@@ -24,11 +24,13 @@
       noSnap: "スナップショットが未保存です",
       copied: "差分 Markdown をコピーしました",
       noDiff: "差分はありません。",
+      diffPending: "比較対象が変更されました。「差分比較」を押して最新の差分を確認してください。",
       added: "追加",
       removed: "削除",
       changed: "変更",
       retry: "再読み込み",
-      loadHistoryErr: "履歴の読み込みに失敗しました。既存履歴を保護するため保存を停止しています。再読み込みしてください。",
+      loadHistoryErr: "履歴の読み込みに失敗しました。既存履歴を保護するため保存・比較を停止しています。再読み込みしてください。",
+      corruptHistoryErr: "保存済みスナップショットの形式が不正なため、既存履歴を保護して比較・保存を停止しています。",
       loadAssetsErr: "現在のライブラリ一覧の取得に失敗しました。再試行してください。",
       saveErr: "スナップショットの保存に失敗しました。",
     },
@@ -50,11 +52,13 @@
       noSnap: "No snapshots saved yet",
       copied: "Copied diff Markdown",
       noDiff: "No differences found.",
+      diffPending: "Comparison target changed. Click Compare to view up-to-date differences.",
       added: "Added",
       removed: "Removed",
       changed: "Changed",
       retry: "Reload",
-      loadHistoryErr: "Failed to load snapshot history. Saving is disabled to protect existing snapshots. Please reload.",
+      loadHistoryErr: "Failed to load snapshot history. Saving and comparing are disabled to protect existing snapshots. Please reload.",
+      corruptHistoryErr: "Saved snapshot history contains invalid entries. Comparing and saving are disabled to protect existing data.",
       loadAssetsErr: "Failed to load the current asset list. Please try again.",
       saveErr: "Failed to save snapshot.",
     },
@@ -76,11 +80,13 @@
       noSnap: "저장된 스냅샷이 없습니다",
       copied: "차이 Markdown을 복사했습니다",
       noDiff: "차이가 없습니다.",
+      diffPending: "비교 대상이 변경되었습니다. '비교'를 눌러 최신 차이를 확인하세요.",
       added: "추가",
       removed: "삭제",
       changed: "변경",
       retry: "다시 불러오기",
-      loadHistoryErr: "스냅샷 기록을 불러오지 못했습니다. 기존 기록을 보호하기 위해 저장이 중지되었습니다. 다시 불러와 주세요.",
+      loadHistoryErr: "스냅샷 기록을 불러오지 못했습니다. 기존 기록을 보호하기 위해 저장과 비교가 중지되었습니다. 다시 불러와 주세요.",
+      corruptHistoryErr: "저장된 스냅샷 형식이 올바르지 않아 기존 기록을 보호하기 위해 비교와 저장이 중지되었습니다.",
       loadAssetsErr: "현재 라이브러리 목록을 불러오지 못했습니다. 다시 시도해 주세요.",
       saveErr: "스냅샷 저장에 실패했습니다.",
     },
@@ -102,11 +108,13 @@
       noSnap: "尚未保存快照",
       copied: "已复制差异 Markdown",
       noDiff: "没有差异。",
+      diffPending: "对比目标已变更，请点击“对比差异”以更新结果。",
       added: "新增",
       removed: "删除",
       changed: "变更",
       retry: "重新加载",
-      loadHistoryErr: "加载快照历史失败。为保护已有历史已禁用保存，请重新加载。",
+      loadHistoryErr: "加载快照历史失败。为保护已有历史已禁用保存与对比，请重新加载。",
+      corruptHistoryErr: "已保存的快照历史包含无效项，为保护现有数据已禁用对比与保存。",
       loadAssetsErr: "获取当前资源库列表失败，请重试。",
       saveErr: "保存快照失败。",
     },
@@ -128,11 +136,13 @@
       noSnap: "尚未儲存快照",
       copied: "已複製差異 Markdown",
       noDiff: "沒有差異。",
+      diffPending: "比對目標已變更，請點擊「比對差異」以更新結果。",
       added: "新增",
       removed: "刪除",
       changed: "變更",
       retry: "重新載入",
-      loadHistoryErr: "載入快照歷史失敗。為保護既有歷史已停用儲存，請重新載入。",
+      loadHistoryErr: "載入快照歷史失敗。為保護既有歷史已停用儲存與比對，請重新載入。",
+      corruptHistoryErr: "已儲存的快照歷史包含無效項目，為保護既有資料已停用比對與儲存。",
       loadAssetsErr: "取得目前資源庫清單失敗，請重試。",
       saveErr: "儲存快照失敗。",
     },
@@ -162,6 +172,55 @@
       ver: String((a && a.meta && a.meta.version) || ""),
     };
   }
+  function sameStringArray(a, b) {
+    const sa = Array.isArray(a) ? a.slice().sort() : [];
+    const sb = Array.isArray(b) ? b.slice().sort() : [];
+    if (sa.length !== sb.length) return false;
+    for (let i = 0; i < sa.length; i++) {
+      if (sa[i] !== sb[i]) return false;
+    }
+    return true;
+  }
+  function isValidSnapshotItem(it) {
+    return Boolean(
+      it &&
+      typeof it === "object" &&
+      !Array.isArray(it) &&
+      typeof it.id === "string" &&
+      it.id.trim() !== "" &&
+      typeof it.name === "string" &&
+      typeof it.cat === "string" &&
+      typeof it.ver === "string" &&
+      Array.isArray(it.tags) &&
+      it.tags.every((x) => typeof x === "string") &&
+      Array.isArray(it.avatars) &&
+      it.avatars.every((x) => typeof x === "string")
+    );
+  }
+  function validateSnapshots(saved) {
+    if (!Array.isArray(saved)) throw new Error("Invalid snapshot storage format");
+    return saved.map((s) => {
+      if (!s || typeof s !== "object" || Array.isArray(s) || typeof s.at !== "string" || !s.at.trim() || !Array.isArray(s.items)) {
+        throw new Error("Invalid snapshot entry");
+      }
+      for (const it of s.items) {
+        if (!isValidSnapshotItem(it)) {
+          throw new Error("Invalid snapshot item");
+        }
+      }
+      return {
+        at: s.at,
+        items: s.items.map((it) => ({
+          id: it.id,
+          name: it.name,
+          cat: it.cat,
+          tags: it.tags.slice().sort(),
+          avatars: it.avatars.slice().sort(),
+          ver: it.ver,
+        })),
+      };
+    });
+  }
   function computeAssetDiff(oldArr, newArr) {
     const oldMap = new Map(oldArr.map((x) => [x.id, x]));
     const newMap = new Map(newArr.map((x) => [x.id, x]));
@@ -175,8 +234,8 @@
       if (ov.name !== nv.name) changes.push("name: " + ov.name + " -> " + nv.name);
       if (ov.cat !== nv.cat) changes.push("cat: " + ov.cat + " -> " + nv.cat);
       if (ov.ver !== nv.ver) changes.push("ver: " + ov.ver + " -> " + nv.ver);
-      if (ov.tags.join("|") !== nv.tags.join("|")) changes.push("tags");
-      if (ov.avatars.join("|") !== nv.avatars.join("|")) changes.push("avatars");
+      if (!sameStringArray(ov.tags, nv.tags)) changes.push("tags");
+      if (!sameStringArray(ov.avatars, nv.avatars)) changes.push("avatars");
       if (changes.length) changed.push("~ " + (nv.name || id) + " (" + changes.join(", ") + ")");
     });
     oldMap.forEach((ov, id) => { if (!newMap.has(id)) removed.push("- " + (ov.name || id)); });
@@ -203,37 +262,70 @@
     async render(container) {
       let lang = getLang();
       let snapshots = [];
+      let snapshotKeys = [];
+      let nextSnapKey = 1;
       let historyLoaded = false;
       let historyError = false;
+      let historyErrorKey = "loadHistoryErr";
       let currentAssets = [];
       let assetsLoaded = false;
       let assetsError = false;
       let bannerKey = "";
       let busy = false;
-      let selectedOld = "0";
+      let selectedOld = "";
       let selectedNew = "CURRENT";
+      let hasComputedDiff = false;
+      let diffTargetStale = false;
       let lastDiff = { added: [], removed: [], changed: [] };
       let manualOldText = "";
       let manualNewText = "";
+
+      function findSnapshotByKey(key) {
+        const idx = snapshotKeys.indexOf(key);
+        return idx >= 0 ? snapshots[idx] : null;
+      }
+
+      function invalidateDiff(markStale) {
+        if (hasComputedDiff && markStale) diffTargetStale = true;
+        hasComputedDiff = false;
+        lastDiff = { added: [], removed: [], changed: [] };
+      }
 
       async function loadSnapshots() {
         try {
           const saved = await api.storage.get(STORAGE_KEY);
           if (saved === undefined || saved === null) {
             snapshots = [];
-          } else if (Array.isArray(saved)) {
-            snapshots = saved.filter((s) => s && typeof s.at === "string" && Array.isArray(s.items));
+            snapshotKeys = [];
           } else {
-            throw new Error("Invalid snapshot storage format");
+            try {
+              snapshots = validateSnapshots(saved);
+              snapshotKeys = snapshots.map(() => "snap_" + (nextSnapKey++));
+            } catch {
+              historyLoaded = false;
+              historyError = true;
+              historyErrorKey = "corruptHistoryErr";
+              bannerKey = "corruptHistoryErr";
+              invalidateDiff(false);
+              return false;
+            }
           }
           historyLoaded = true;
           historyError = false;
-          if (bannerKey === "loadHistoryErr") bannerKey = "";
+          historyErrorKey = "loadHistoryErr";
+          if (bannerKey === "loadHistoryErr" || bannerKey === "corruptHistoryErr") bannerKey = "";
+          selectedOld = snapshotKeys[0] || "";
+          if (selectedNew !== "CURRENT" && !snapshotKeys.includes(selectedNew)) {
+            selectedNew = "CURRENT";
+          }
+          invalidateDiff(false);
           return true;
         } catch {
           historyLoaded = false;
           historyError = true;
+          historyErrorKey = "loadHistoryErr";
           bannerKey = "loadHistoryErr";
+          invalidateDiff(false);
           return false;
         }
       }
@@ -260,8 +352,8 @@
       async function saveSnapshot(t) {
         if (busy) return false;
         if (!historyLoaded || historyError) {
-          bannerKey = "loadHistoryErr";
-          api.toast(t.loadHistoryErr, "error");
+          bannerKey = historyErrorKey;
+          api.toast(t[historyErrorKey] || t.loadHistoryErr, "error");
           return false;
         }
         busy = true;
@@ -273,8 +365,13 @@
             return false;
           }
           const snap = { at: new Date().toISOString(), items: currentAssets.slice() };
+          const newKey = "snap_" + (nextSnapKey++);
           const next = [snap].concat(snapshots).slice(0, MAX_SNAPSHOTS);
-          while (next.length > 0 && utf8Bytes(JSON.stringify(next)) > MAX_BYTES) next.pop();
+          const nextKeys = [newKey].concat(snapshotKeys).slice(0, MAX_SNAPSHOTS);
+          while (next.length > 0 && utf8Bytes(JSON.stringify(next)) > MAX_BYTES) {
+            next.pop();
+            nextKeys.pop();
+          }
           if (!next.length) { api.toast(t.limitErr, "error"); return false; }
           try {
             await api.storage.set(STORAGE_KEY, next);
@@ -284,6 +381,18 @@
             return false;
           }
           snapshots = next;
+          snapshotKeys = nextKeys;
+          // 既に選択していた旧世代が残っていればその選択を維持する。押し出された場合のみ最新世代へ移し前回差分を無効化。
+          if (!selectedOld || !snapshotKeys.includes(selectedOld)) {
+            selectedOld = snapshotKeys[0] || "";
+            invalidateDiff(true);
+          } else if (selectedNew !== "CURRENT" && !snapshotKeys.includes(selectedNew)) {
+            selectedNew = "CURRENT";
+            invalidateDiff(true);
+          } else if (hasComputedDiff) {
+            // 現在ライブラリ比較中だった場合は最新スナップショットに合わせて整合性を保つ（安全のため未比較化）
+            invalidateDiff(true);
+          }
           if (bannerKey === "saveErr") bannerKey = "";
           api.toast(t.saved + " (" + snapshots.length + ")", "ok");
           return true;
@@ -294,6 +403,10 @@
 
       function renderDiffBox(box, diff, t) {
         box.textContent = "";
+        if (!hasComputedDiff) {
+          box.appendChild(el("div", "oud-sub", diffTargetStale ? t.diffPending : t.noDiff));
+          return;
+        }
         if (!diff.added.length && !diff.removed.length && !diff.changed.length) {
           box.appendChild(el("div", "oud-sub", t.noDiff));
           return;
@@ -309,7 +422,7 @@
         const wrap = el("div", "oud-wrap");
         wrap.append(el("h3", "oud-title", t.title), el("p", "oud-sub", t.sub));
 
-        const activeBannerKey = historyError ? "loadHistoryErr" : (bannerKey || (assetsError ? "loadAssetsErr" : ""));
+        const activeBannerKey = historyError ? historyErrorKey : (bannerKey || (assetsError ? "loadAssetsErr" : ""));
         if (activeBannerKey && t[activeBannerKey]) {
           const banner = el("div", "oud-banner oud-error");
           banner.setAttribute && banner.setAttribute("role", "alert");
@@ -339,7 +452,9 @@
         bSave.disabled = !historyLoaded || historyError || busy;
         bSave.addEventListener("click", async () => { await saveSnapshot(t); draw(); });
         const bMd = el("button", "oud-btn", t.copyMd); bMd.type = "button";
+        bMd.disabled = !hasComputedDiff || historyError || busy;
         bMd.addEventListener("click", async () => {
+          if (!hasComputedDiff || historyError || busy) return;
           const md = [
             "# " + t.title,
             "## " + t.added + " (" + lastDiff.added.length + ")",
@@ -363,27 +478,41 @@
         const newSel = el("select", "oud-select");
         const curOpt = el("option", "", t.current); curOpt.value = "CURRENT"; newSel.appendChild(curOpt);
         snapshots.forEach((s, i) => {
+          const key = snapshotKeys[i];
           const lbl = s.at.replace("T", " ").slice(0, 19) + " (" + s.items.length + ")";
-          const o1 = el("option", "", lbl); o1.value = String(i); oldSel.appendChild(o1);
-          const o2 = el("option", "", lbl); o2.value = String(i); newSel.appendChild(o2);
+          const o1 = el("option", "", lbl); o1.value = key; oldSel.appendChild(o1);
+          const o2 = el("option", "", lbl); o2.value = key; newSel.appendChild(o2);
         });
         if (snapshots.length > 0) {
-          const maxIdx = snapshots.length - 1;
-          const oldIdx = Math.min(Math.max(Number(selectedOld) || 0, 0), maxIdx);
-          selectedOld = String(oldIdx);
+          if (!selectedOld || !snapshotKeys.includes(selectedOld)) {
+            selectedOld = snapshotKeys[0];
+          }
           oldSel.value = selectedOld;
-          if (selectedNew !== "CURRENT") {
-            const newIdx = Math.min(Math.max(Number(selectedNew) || 0, 0), maxIdx);
-            selectedNew = String(newIdx);
+          if (selectedNew !== "CURRENT" && !snapshotKeys.includes(selectedNew)) {
+            selectedNew = "CURRENT";
           }
           newSel.value = selectedNew;
         } else {
-          selectedOld = "0";
+          selectedOld = "";
           selectedNew = "CURRENT";
           newSel.value = "CURRENT";
         }
-        oldSel.addEventListener("change", () => { selectedOld = oldSel.value; });
-        newSel.addEventListener("change", () => { selectedNew = newSel.value; });
+        oldSel.disabled = !historyLoaded || historyError || busy;
+        newSel.disabled = !historyLoaded || historyError || busy;
+        oldSel.addEventListener("change", () => {
+          if (selectedOld !== oldSel.value) {
+            selectedOld = oldSel.value;
+            invalidateDiff(true);
+            draw();
+          }
+        });
+        newSel.addEventListener("change", () => {
+          if (selectedNew !== newSel.value) {
+            selectedNew = newSel.value;
+            invalidateDiff(true);
+            draw();
+          }
+        });
         const f1 = el("label", "oud-field"); f1.append(el("span", "", t.oldLabel), oldSel);
         const f2 = el("label", "oud-field"); f2.append(el("span", "", t.newLabel), newSel);
         grid.append(f1, f2);
@@ -391,17 +520,18 @@
 
         const diffBox = el("div", "oud-diff");
         const bCmp = el("button", "oud-btn", t.compare); bCmp.type = "button";
+        bCmp.disabled = !historyLoaded || historyError || busy;
         bCmp.addEventListener("click", async () => {
           if (busy) return;
           if (!historyLoaded || historyError) {
-            bannerKey = "loadHistoryErr";
-            api.toast(t.loadHistoryErr, "error");
+            bannerKey = historyErrorKey;
+            api.toast(t[historyErrorKey] || t.loadHistoryErr, "error");
             draw();
             return;
           }
           if (!snapshots.length) { api.toast(t.noSnap, "warn"); return; }
           const targetNew = newSel.value;
-          const oldSnap = snapshots[Number(oldSel.value) || 0];
+          const oldSnap = findSnapshotByKey(oldSel.value);
           if (!oldSnap) { api.toast(t.noSnap, "warn"); return; }
           let newItems;
           if (targetNew === "CURRENT") {
@@ -420,11 +550,13 @@
             }
             newItems = currentAssets;
           } else {
-            const newSnap = snapshots[Number(targetNew) || 0];
+            const newSnap = findSnapshotByKey(targetNew);
             if (!newSnap) { api.toast(t.noSnap, "warn"); return; }
             newItems = newSnap.items;
           }
           lastDiff = computeAssetDiff(oldSnap.items, newItems);
+          hasComputedDiff = true;
+          diffTargetStale = false;
           draw();
         });
         wrap.appendChild(bCmp);
@@ -441,7 +573,9 @@
         const bMCmp = el("button", "oud-btn", t.manualCmp); bMCmp.type = "button";
         bMCmp.addEventListener("click", () => {
           lastDiff = computeLineDiff(manualOldText, manualNewText);
-          renderDiffBox(diffBox, lastDiff, t);
+          hasComputedDiff = true;
+          diffTargetStale = false;
+          draw();
         });
         wrap.append(bMCmp, diffBox);
 

@@ -6,9 +6,34 @@ let activeModalAssetId = null;
 let activeModalCompatItems = [];
 let fileSearchCache = new Map();
 let fileSearchPending = new Set();
-let fileSearchSeq = 0;
+let fileSearchErrors = new Map();
 
-function syncSelectionControls() {
+function getActiveFileSearchState(rawQuery) {
+  const key = String(rawQuery || "").trim().toLowerCase();
+  const sq = typeof KapSearchQuery !== "undefined" ? KapSearchQuery : globalThis.KapSearchQuery;
+  if (!key || !sq || typeof sq.parseSearchQuery !== "function") {
+    return { active: false, key: "", pending: false, error: "" };
+  }
+  const parsed = sq.parseSearchQuery(key);
+  if (!parsed.fileQuery) {
+    return { active: false, key: "", pending: false, error: "" };
+  }
+  if (fileSearchCache.has(key)) {
+    return { active: true, key, pending: false, error: "" };
+  }
+  if (fileSearchErrors.has(key)) {
+    return { active: true, key, pending: false, error: fileSearchErrors.get(key) || "Search failed" };
+  }
+  return { active: true, key, pending: true, error: "" };
+}
+
+function isCurrentFileSearchBlocked() {
+  const q = document.getElementById("filter-query")?.value.trim().toLowerCase() || "";
+  const st = getActiveFileSearchState(q);
+  return st.active && (st.pending || Boolean(st.error));
+}
+
+function syncSelectionControls(blocked = isCurrentFileSearchBlocked()) {
   const checks = Array.from(document.querySelectorAll(".asset-check"));
   let checkedVisible = 0;
   for (const cb of checks) {
@@ -18,6 +43,7 @@ function syncSelectionControls() {
   }
   const checkAll = document.getElementById("check-all");
   if (checkAll) {
+    checkAll.disabled = Boolean(blocked);
     if (!checks.length) {
       checkAll.checked = false;
       checkAll.indeterminate = selectedAssetIds.size > 0;
@@ -31,6 +57,10 @@ function syncSelectionControls() {
       checkAll.checked = false;
       checkAll.indeterminate = true;
     }
+  }
+  for (const btnId of ["btn-bulk-dry", "btn-bulk-apply", "btn-lic-apply", "btn-toggle-bulk"]) {
+    const btn = document.getElementById(btnId);
+    if (btn) btn.disabled = Boolean(blocked);
   }
   updateBulkToggleLabel();
 }
@@ -231,24 +261,37 @@ function sortAssetsForDisplay(assets, sortMode, query, refAsset) {
   return decorated.map((d) => d.asset);
 }
 
-function requestFileSearch(rawQuery) {
+function requestFileSearch(rawQuery, force = false) {
   const key = String(rawQuery || "").trim().toLowerCase();
-  if (!key || fileSearchCache.has(key) || fileSearchPending.has(key)) return;
+  if (!key) return;
+  if (!force && (fileSearchCache.has(key) || fileSearchPending.has(key) || fileSearchErrors.has(key))) return;
+  if (force && fileSearchPending.has(key)) return;
   if (typeof api !== "function") return;
+  if (force) {
+    fileSearchCache.delete(key);
+    fileSearchErrors.delete(key);
+  }
   fileSearchPending.add(key);
-  const seq = ++fileSearchSeq;
   api(`/api/assets/search?q=${encodeURIComponent(rawQuery)}`)
     .then((res) => {
-      const items = Array.isArray(res?.items) ? res.items : [];
-      fileSearchCache.set(key, new Set(items.map((item) => item && item.id).filter(Boolean)));
+      if (!res || !Array.isArray(res.items)) {
+        throw new Error("Invalid search response");
+      }
+      fileSearchCache.set(key, new Set(res.items.map((item) => item && item.id).filter(Boolean)));
+      fileSearchErrors.delete(key);
       fileSearchPending.delete(key);
       const currentQ = document.getElementById("filter-query")?.value.trim().toLowerCase() || "";
-      if (seq === fileSearchSeq && currentQ === key) {
+      if (currentQ === key) {
         renderAssetsTable();
       }
     })
-    .catch(() => {
+    .catch((err) => {
       fileSearchPending.delete(key);
+      fileSearchErrors.set(key, String(err?.message || "Search failed"));
+      const currentQ = document.getElementById("filter-query")?.value.trim().toLowerCase() || "";
+      if (currentQ === key) {
+        renderAssetsTable();
+      }
     });
 }
 
@@ -283,12 +326,9 @@ function renderAssetsTable() {
   const compatAvatarId = document.getElementById("filter-avatar-compat")?.value || "";
   const includeManualFit = document.getElementById("filter-include-manual-fit")?.checked ?? true;
   const q = document.getElementById("filter-query").value.trim().toLowerCase();
-  const sq = typeof KapSearchQuery !== "undefined" ? KapSearchQuery : globalThis.KapSearchQuery;
-  if (q && sq && typeof sq.parseSearchQuery === "function") {
-    const parsed = sq.parseSearchQuery(q);
-    if (parsed.fileQuery && !fileSearchCache.has(q)) {
-      requestFileSearch(q);
-    }
+  const fileState = getActiveFileSearchState(q);
+  if (fileState.active && fileState.pending) {
+    requestFileSearch(q);
   }
   const sortMode = document.getElementById("sort-mode")?.value || "relevance";
   const refAvatarId = document.getElementById("sort-ref-avatar")?.value || compatAvatarId;
@@ -311,6 +351,42 @@ function renderAssetsTable() {
 
   updateViewToggleButtons();
 
+  const loadMoreWrap = document.getElementById("assets-load-more-wrap");
+  if (fileState.active && (fileState.pending || fileState.error)) {
+    // ファイル検索の応答待ち・エラー中は既存選択を保持し、確定まで一括操作を無効化する
+    if (loadMoreWrap) loadMoreWrap.classList.add("hidden");
+    if (fileState.pending) {
+      const rawSearching = _t("dash.assets.fileSearching");
+      const searchingText = rawSearching !== "dash.assets.fileSearching" ? rawSearching : "ファイル検索中...";
+      tbody.replaceChildren(createEmptyRow(6, searchingText));
+      if (tileContainer) tileContainer.replaceChildren(domEl("div", { className: "muted", text: searchingText }));
+    } else {
+      const rawErr = _t("dash.assets.fileSearchError");
+      const errText = rawErr !== "dash.assets.fileSearchError" ? rawErr : "ファイル検索の取得に失敗しました";
+      const rawRetry = _t("dash.assets.fileSearchRetry");
+      const retryText = rawRetry !== "dash.assets.fileSearchRetry" ? rawRetry : "再試行";
+      const buildRetryBox = () => {
+        const btn = domEl("button", { type: "button", className: "btn-secondary", text: retryText });
+        btn.style.marginLeft = "10px";
+        btn.addEventListener("click", () => {
+          requestFileSearch(q, true);
+          renderAssetsTable();
+        });
+        return domEl("div", { className: "muted", role: "alert" }, domEl("span", { text: errText }), btn);
+      };
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.style.textAlign = "center";
+      td.appendChild(buildRetryBox());
+      tr.appendChild(td);
+      tbody.replaceChildren(tr);
+      if (tileContainer) tileContainer.replaceChildren(buildRetryBox());
+    }
+    syncSelectionControls(true);
+    return;
+  }
+
   const filteredUnsorted = allAssetsCache.filter((a) => {
     const extra = a.extra || {};
     if (mode === "unclassified" && !(a.missingFields && a.missingFields.length)) return false;
@@ -332,7 +408,6 @@ function renderAssetsTable() {
   });
 
   const filtered = sortAssetsForDisplay(filteredUnsorted, sortMode, q, refAsset);
-  const loadMoreWrap = document.getElementById("assets-load-more-wrap");
 
   // 現在の絞り込み結果に含まれない選択 ID は誤編集防止のため除外し、表示と対象を一致させる
   const filteredIdSet = new Set(filtered.map((a) => a.id));
@@ -345,7 +420,7 @@ function renderAssetsTable() {
     tbody.replaceChildren(createEmptyRow(6, emptyText));
     if (tileContainer) tileContainer.replaceChildren(domEl("div", { className: "muted", text: emptyText }));
     if (loadMoreWrap) loadMoreWrap.classList.add("hidden");
-    syncSelectionControls();
+    syncSelectionControls(false);
     return;
   }
 
@@ -557,6 +632,7 @@ async function loadAssets() {
   allAssetsCache = data.items || [];
   fileSearchCache.clear();
   fileSearchPending.clear();
+  fileSearchErrors.clear();
 
   // アバター互換性フィルタ & 関連順基準アバターの選択肢を更新
   populateAvatarSelects();
@@ -581,6 +657,7 @@ async function loadAssets() {
 }
 
 async function runBulkUpdate(dryRun) {
+  if (isCurrentFileSearchBlocked()) return;
   const out = document.getElementById("organize-output");
   const ids = Array.from(selectedAssetIds);
   if (!ids.length) {
@@ -622,6 +699,7 @@ async function runBulkUpdate(dryRun) {
 }
 
 async function runBulkLicense() {
+  if (isCurrentFileSearchBlocked()) return;
   const out = document.getElementById("organize-output");
   const ids = Array.from(selectedAssetIds);
   if (!ids.length) {
@@ -680,7 +758,13 @@ document.querySelectorAll('input[name="sidebar-type"]').forEach((radio) => {
     resetFilterRender();
   });
 });
-document.getElementById("filter-query").addEventListener("input", resetFilterRender);
+document.getElementById("filter-query").addEventListener("input", () => {
+  const nextQ = document.getElementById("filter-query").value.trim().toLowerCase();
+  if (nextQ && fileSearchErrors.has(nextQ)) {
+    fileSearchErrors.delete(nextQ);
+  }
+  resetFilterRender();
+});
 document.getElementById("sort-mode")?.addEventListener("change", resetFilterRender);
 document.getElementById("sort-ref-avatar")?.addEventListener("change", resetFilterRender);
 

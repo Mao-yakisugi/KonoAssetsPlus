@@ -35,6 +35,9 @@
       badUrl: "有効な http/https URL を入力してください",
       badTpl: "IDとドメインを入力してください",
       limitErr: "容量上限(256KB)を超えるため保存できません",
+      loadErr: "カスタムテンプレートの読み込みに失敗しました。既存データを保護するため保存を停止しています。再読み込みしてください。",
+      saveErr: "カスタムテンプレートの保存に失敗しました。",
+      retry: "再読み込み",
       copied: "登録 JSON をコピーしました",
     },
     en: {
@@ -59,6 +62,9 @@
       badUrl: "Enter a valid http/https URL",
       badTpl: "Enter both site ID and host",
       limitErr: "Cannot save: exceeds 256KB limit",
+      loadErr: "Failed to load custom templates. Saving is disabled to protect existing data. Please reload.",
+      saveErr: "Failed to save custom templates.",
+      retry: "Reload",
       copied: "Copied JSON payload",
     },
     ko: {
@@ -83,6 +89,9 @@
       badUrl: "유효한 http/https URL을 입력하세요",
       badTpl: "ID와 도메인을 입력하세요",
       limitErr: "256KB 한도 초과",
+      loadErr: "사용자 템플릿을 불러오지 못했습니다. 기존 데이터를 보호하기 위해 저장이 중지되었습니다. 다시 불러와 주세요.",
+      saveErr: "사용자 템플릿 저장에 실패했습니다.",
+      retry: "다시 불러오기",
       copied: "JSON을 복사했습니다",
     },
     "zh-CN": {
@@ -107,6 +116,9 @@
       badUrl: "请输入有效的 http/https URL",
       badTpl: "请输入站点 ID 和域名",
       limitErr: "超过 256KB 上限",
+      loadErr: "加载自定义模板失败。为保护已有数据已禁用保存，请重新加载。",
+      saveErr: "保存自定义模板失败。",
+      retry: "重新加载",
       copied: "已复制 JSON",
     },
     "zh-TW": {
@@ -131,6 +143,9 @@
       badUrl: "請輸入有效的 http/https URL",
       badTpl: "請輸入站點 ID 與網域",
       limitErr: "超過 256KB 上限",
+      loadErr: "載入自訂範本失敗。為保護既有資料已停用儲存，請重新載入。",
+      saveErr: "儲存自訂範本失敗。",
+      retry: "重新載入",
       copied: "已複製 JSON",
     },
   };
@@ -171,12 +186,44 @@
     async render(container) {
       let lang = getLang();
       let customTemplates = [];
-      try {
-        const saved = await api.storage.get(STORAGE_KEY);
-        if (Array.isArray(saved)) customTemplates = saved.filter((x) => x && x.id && Array.isArray(x.hosts));
-      } catch {}
+      let templatesLoaded = false;
+      let templatesError = false;
+      let busy = false;
+
+      async function loadTemplates() {
+        try {
+          const saved = await api.storage.get(STORAGE_KEY);
+          if (saved === undefined || saved === null) {
+            customTemplates = [];
+          } else if (
+            Array.isArray(saved) &&
+            saved.every(
+              (x) =>
+                x &&
+                typeof x === "object" &&
+                !Array.isArray(x) &&
+                typeof x.id === "string" &&
+                x.id.trim() !== "" &&
+                Array.isArray(x.hosts) &&
+                x.hosts.every((h) => typeof h === "string")
+            )
+          ) {
+            customTemplates = saved.slice();
+          } else {
+            throw new Error("Invalid custom templates format");
+          }
+          templatesLoaded = true;
+          templatesError = false;
+          return true;
+        } catch {
+          templatesLoaded = false;
+          templatesError = true;
+          return false;
+        }
+      }
 
       const form = { url: "", source: "gumroad", name: "", creator: "", price: "", currency: "USD", category: "" };
+      const manualEdited = { currency: false, category: false };
 
       function allTemplates() {
         return BUILTIN.concat(customTemplates);
@@ -207,13 +254,26 @@
         };
       }
 
-      async function persistCustom(t) {
-        if (utf8Bytes(JSON.stringify(customTemplates)) > MAX_BYTES) {
+      async function persistCustom(t, nextTemplates) {
+        if (!templatesLoaded || templatesError) {
+          api.toast(t.loadErr, "error");
+          return false;
+        }
+        if (utf8Bytes(JSON.stringify(nextTemplates)) > MAX_BYTES) {
           api.toast(t.limitErr, "error");
           return false;
         }
-        await api.storage.set(STORAGE_KEY, customTemplates);
-        return true;
+        busy = true;
+        try {
+          await api.storage.set(STORAGE_KEY, nextTemplates);
+          customTemplates = nextTemplates.slice();
+          return true;
+        } catch {
+          api.toast(t.saveErr, "error");
+          return false;
+        } finally {
+          busy = false;
+        }
       }
 
       let outArea = null;
@@ -227,6 +287,28 @@
         const wrap = el("div", "ost-wrap");
         wrap.append(el("h3", "ost-title", t.title), el("p", "ost-sub", t.sub));
 
+        if (templatesError) {
+          const banner = el("div", "ost-banner ost-error");
+          banner.setAttribute && banner.setAttribute("role", "alert");
+          banner.appendChild(el("span", "ost-banner-text", t.loadErr));
+          const bRetry = el("button", "ost-btn", t.retry);
+          bRetry.type = "button";
+          bRetry.disabled = busy;
+          bRetry.addEventListener("click", async () => {
+            if (busy) return;
+            busy = true;
+            try {
+              await loadTemplates();
+            } finally {
+              busy = false;
+            }
+            draw();
+          });
+          banner.appendChild(bRetry);
+          wrap.appendChild(banner);
+        }
+
+        const canWrite = templatesLoaded && !templatesError && !busy;
         const chips = el("div", "ost-chips");
         BUILTIN.forEach((tpl) => chips.appendChild(el("span", "ost-chip", tpl.label + " (" + tpl.hosts[0] + ")")));
         customTemplates.forEach((tpl, idx) => {
@@ -234,9 +316,12 @@
           const del = el("button", "ost-btn danger", "×");
           del.type = "button";
           del.style.padding = "0 5px";
+          del.disabled = !canWrite;
           del.addEventListener("click", async () => {
-            customTemplates.splice(idx, 1);
-            if (await persistCustom(t)) { api.toast(t.deleted, "ok"); draw(); }
+            if (!templatesLoaded || templatesError || busy) { api.toast(t.loadErr, "error"); return; }
+            const next = customTemplates.slice();
+            next.splice(idx, 1);
+            if (await persistCustom(t, next)) { api.toast(t.deleted, "ok"); draw(); }
           });
           ch.appendChild(del);
           chips.appendChild(ch);
@@ -258,8 +343,8 @@
           const m = matchTemplate(u.hostname);
           if (m) {
             form.source = m.id;
-            if (!form.currency) form.currency = m.currency || "USD";
-            if (!form.category) form.category = m.category || "";
+            if (!manualEdited.currency) form.currency = m.currency || "USD";
+            if (!manualEdited.category) form.category = m.category || "";
             api.toast(t.detected + m.label, "ok");
           } else {
             form.source = "custom";
@@ -272,7 +357,13 @@
         const addF = (lbl, key) => {
           const f = el("label", "ost-field"); f.append(el("span", "", lbl));
           const i = el("input", "ost-input"); i.value = form[key];
-          i.addEventListener("input", () => { form[key] = i.value; refreshOut(); });
+          i.addEventListener("input", () => {
+            form[key] = i.value;
+            if (key === "currency" || key === "category") {
+              manualEdited[key] = i.value.trim() !== "";
+            }
+            refreshOut();
+          });
           f.appendChild(i); grid.appendChild(f);
         };
         addF(t.name, "name");
@@ -302,13 +393,15 @@
         const idIn = el("input", "ost-input"); idIn.placeholder = t.customId;
         const hIn = el("input", "ost-input"); hIn.placeholder = t.customHost;
         const bAdd = el("button", "ost-btn", t.addTpl); bAdd.type = "button";
+        bAdd.disabled = !canWrite;
         bAdd.addEventListener("click", async () => {
+          if (!templatesLoaded || templatesError || busy) { api.toast(t.loadErr, "error"); return; }
           const id = idIn.value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
           const host = hIn.value.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0];
           if (!id || !host) { api.toast(t.badTpl, "warn"); return; }
-          customTemplates = customTemplates.filter((x) => x.id !== id);
-          customTemplates.push({ id, label: id, hosts: [host], currency: "USD", category: "" });
-          if (await persistCustom(t)) { api.toast(t.saved, "ok"); draw(); }
+          const next = customTemplates.filter((x) => x.id !== id);
+          next.push({ id, label: id, hosts: [host], currency: "USD", category: "" });
+          if (await persistCustom(t, next)) { api.toast(t.saved, "ok"); draw(); }
         });
         cg.append(idIn, hIn, bAdd);
         wrap.appendChild(cg);
@@ -323,6 +416,7 @@
         draw();
       }) : null;
 
+      await loadTemplates();
       draw();
     },
   });

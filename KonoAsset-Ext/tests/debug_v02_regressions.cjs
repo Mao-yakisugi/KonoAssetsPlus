@@ -622,3 +622,184 @@ test("Bug 05: 401 triggers only one auto-pair attempt and 500 triggers zero auto
   assert.ok(res500.statusTexts[0].includes("500"), "500 displays server error instead of offline");
   assert.notEqual(res500.statusTexts[0], res500.dicts.ja["popup.disconnected"]);
 });
+
+test("Debug #4/#5/#6: dashboard file search handles out-of-order delayed responses, preserves selection while pending, and distinguishes HTTP 500 error with retry", async () => {
+  const html = fs.readFileSync(path.join(EXT_DIR, "dashboard.html"), "utf8");
+  const scripts = [...html.matchAll(/<script\s+src="([^"]+)"><\/script>/g)].map((m) => m[1]);
+  const byId = new Map();
+  const make = (id, tag = "div", attrs = {}) => {
+    const el = createFakeElement(id, tag, attrs);
+    if (id) byId.set(id, el);
+    return el;
+  };
+  make("app-sidebar", "aside");
+  make("sidebar-backdrop", "div");
+  make("bulk-drawer", "div", { className: "hidden" });
+  make("btn-toggle-bulk", "button");
+  make("btn-quick-import", "button");
+  make("btn-close-bulk", "button");
+  make("btn-bulk-dry", "button");
+  make("btn-bulk-apply", "button");
+  make("btn-lic-apply", "button");
+  make("check-all", "input");
+  make("topbar-page-title", "h2");
+  make("sidebar-asset-filters");
+  make("topbar-assets");
+  make("dash-lang-select", "select", { value: "ja" });
+  const filterQuery = make("filter-query", "input");
+  make("filter-mode", "select", { value: "all" });
+  make("filter-type", "select", { value: "" });
+  make("sort-mode", "select", { value: "relevance" });
+
+  const dicts = {
+    ja: JSON.parse(fs.readFileSync(path.join(EXT_DIR, "locales/ja.json"), "utf8")),
+  };
+  const doc = {
+    documentElement: createFakeElement("", "html"),
+    body: createFakeElement("", "body"),
+    activeElement: null,
+    getElementById(id) {
+      if (!byId.has(id)) byId.set(id, createFakeElement(id));
+      return byId.get(id);
+    },
+    createElement(tag) { return createFakeElement("", tag); },
+    createElementNS(_ns, tag) { return createFakeElement("", tag); },
+    createDocumentFragment() {
+      return { __isFragment: true, children: [], appendChild(n) { this.children.push(n); return n; } };
+    },
+    createTextNode(t) { return { textContent: String(t) }; },
+    querySelectorAll(sel) {
+      if (sel === ".asset-check" || sel === ".asset-check:checked") {
+        return byId.get("assets-tbody")?.querySelectorAll(sel) || [];
+      }
+      return [];
+    },
+    querySelector() { return null; },
+    addEventListener() {},
+  };
+
+  const deferredSearches = [];
+  let failBlueF = true;
+  const ctx = {
+    console,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame: (fn) => fn(),
+    MutationObserver: class { observe() {} disconnect() {} },
+    navigator: { language: "ja", userAgent: "Chrome" },
+    location: { search: "", pathname: "/dashboard.html", hash: "", origin: "http://127.0.0.1:18321" },
+    history: { replaceState() {} },
+    localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, String(v)); }, removeItem(k) { this._m.delete(k); } },
+    document: doc,
+    fetch: (url) => {
+      const s = String(url);
+      if (s.includes("locales/")) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => dicts.ja });
+      }
+      if (s.includes("/api/dashboard-session/status")) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, authenticated: true }) });
+      }
+      if (s.includes("/api/assets/search")) {
+        const q = new URL(s, "http://127.0.0.1:18321").searchParams.get("q") || "";
+        return new Promise((resolve) => {
+          deferredSearches.push({
+            q,
+            resolve: (status, body) => resolve({ ok: status >= 200 && status < 300, status, json: async () => body }),
+          });
+        });
+      }
+      if (s.includes("/api/assets")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            items: [
+              { id: "a-1", assetType: "AvatarWearable", category: "Tops", description: { name: "Blue One", creator: "A", tags: [] }, supportedAvatars: [] },
+              { id: "a-2", assetType: "AvatarWearable", category: "Tops", description: { name: "Blue Two", creator: "B", tags: [] }, supportedAvatars: [] },
+              { id: "a-3", assetType: "AvatarWearable", category: "Tops", description: { name: "Other", creator: "C", tags: [] }, supportedAvatars: [] },
+            ],
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, items: [], plugins: [], stats: {} }) });
+    },
+  };
+  ctx.window = ctx;
+  ctx.self = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  for (const script of scripts) {
+    vm.runInContext(fs.readFileSync(path.join(EXT_DIR, script), "utf8"), ctx, { filename: script });
+  }
+  const flush = () => new Promise((r) => setTimeout(r, 15));
+  await new Promise((r) => setTimeout(r, 40));
+
+  // #5: Select matching asset a-1, then type uncached file:.fbx -> selection must survive while pending & bulk buttons disabled
+  vm.runInContext('selectedAssetIds.add("a-1"); syncSelectionControls();', ctx);
+  filterQuery.value = "file:.fbx";
+  filterQuery.dispatchEvent("input");
+  await flush();
+  assert.equal(vm.runInContext("selectedAssetIds.size", ctx), 1, "selection must be preserved while file search is pending");
+  assert.equal(byId.get("btn-bulk-apply").disabled, true, "bulk actions must be disabled while file search is pending");
+  assert.equal(byId.get("assets-tbody").children[0].children[0].textContent, dicts.ja["dash.assets.fileSearching"]);
+  const reqFbx = deferredSearches.shift();
+  assert.equal(reqFbx.q, "file:.fbx");
+  reqFbx.resolve(200, { ok: true, items: [{ id: "a-1" }, { id: "a-2" }] });
+  await flush();
+  assert.equal(vm.runInContext("selectedAssetIds.size", ctx), 1, "matching selected ID remains selected after search resolves");
+  assert.equal(byId.get("btn-bulk-apply").disabled, false, "bulk actions re-enable after search resolves");
+
+  // #4: file:blue -> file:bluer -> file:blue while pending; completing both renders 2 rows without extra input
+  filterQuery.value = "file:blue";
+  filterQuery.dispatchEvent("input");
+  filterQuery.value = "file:bluer";
+  filterQuery.dispatchEvent("input");
+  filterQuery.value = "file:blue";
+  filterQuery.dispatchEvent("input");
+  await flush();
+  assert.equal(deferredSearches.length, 2);
+  const [reqBlue, reqBluer] = deferredSearches.splice(0, 2);
+  reqBluer.resolve(200, { ok: true, items: [] });
+  reqBlue.resolve(200, { ok: true, items: [{ id: "a-1" }, { id: "a-2" }] });
+  await flush();
+  assert.equal(byId.get("assets-tbody").querySelectorAll("tr.asset-row").length, 2, "returning to pending query renders 2 rows once response arrives");
+
+  // #6: HTTP 500 shows error state with Retry button (not empty message), and retry recovers to 2 rows
+  filterQuery.value = "file:blue.f";
+  filterQuery.dispatchEvent("input");
+  await flush();
+  const reqErr = deferredSearches.shift();
+  reqErr.resolve(500, { ok: false, error: "Internal Server Error" });
+  await flush();
+  const tbodyText = JSON.stringify(byId.get("assets-tbody"));
+  assert.ok(!tbodyText.includes(dicts.ja["dash.assets.empty"]), "HTTP 500 must NOT show 'no matching assets'");
+  assert.ok(tbodyText.includes(dicts.ja["dash.assets.fileSearchError"]), "HTTP 500 must show file search error text");
+  assert.equal(byId.get("btn-bulk-apply").disabled, true, "bulk actions stay disabled on search error");
+
+  // Click Retry button -> sends fresh request and resolves with 2 matches
+  const findButtons = (node, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (node.tagName === "BUTTON") out.push(node);
+    for (const c of node.children || []) findButtons(c, out);
+    return out;
+  };
+  const retryBtn = findButtons(byId.get("assets-tbody")).find((b) => b.textContent === dicts.ja["dash.assets.fileSearchRetry"]);
+  assert.ok(retryBtn, "HTTP 500 state must render a Retry button");
+  retryBtn.click();
+  await flush();
+  const reqRetry = deferredSearches.shift();
+  assert.equal(reqRetry.q, "file:blue.f");
+  reqRetry.resolve(200, { ok: true, items: [{ id: "a-1" }, { id: "a-2" }] });
+  await flush();
+  assert.equal(byId.get("assets-tbody").querySelectorAll("tr.asset-row").length, 2, "Retry recovers to 2 matching rows");
+  assert.equal(failBlueF, true);
+});

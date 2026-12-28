@@ -32,6 +32,9 @@
       saved: "設定を保存しました",
       limitErr: "容量上限(256KB)を超えるため保存できません",
       loadErr: "アセット読込に失敗しました",
+      loadPrefsErr: "設定の読み込みに失敗しました。既存の設定を保護するため保存を停止しています。再読み込みしてください。",
+      saveErr: "設定の保存に失敗しました。",
+      retry: "再読み込み",
       dlOk: "ダウンロードを開始しました",
       dHeader: "## Credits",
       dFooter: "制作者の皆様に感謝します。",
@@ -65,6 +68,9 @@
       saved: "Saved preferences",
       limitErr: "Cannot save: exceeds 256KB limit",
       loadErr: "Failed to load assets",
+      loadPrefsErr: "Failed to load saved preferences. Saving is disabled to protect existing settings. Please reload.",
+      saveErr: "Failed to save preferences.",
+      retry: "Reload",
       dlOk: "Download started",
       dHeader: "## Credits",
       dFooter: "Thanks to all creators!",
@@ -98,6 +104,9 @@
       saved: "설정을 저장했습니다",
       limitErr: "256KB 한도 초과로 저장할 수 없습니다",
       loadErr: "에셋 불러오기 실패",
+      loadPrefsErr: "설정을 불러오지 못했습니다. 기존 설정을 보호하기 위해 저장이 중지되었습니다. 다시 불러와 주세요.",
+      saveErr: "설정 저장에 실패했습니다.",
+      retry: "다시 불러오기",
       dlOk: "다운로드를 시작했습니다",
       dHeader: "## Credits",
       dFooter: "제작자분들께 감사드립니다.",
@@ -131,6 +140,9 @@
       saved: "已保存设置",
       limitErr: "超过 256KB 上限，无法保存",
       loadErr: "加载资源失败",
+      loadPrefsErr: "加载设置失败。为保护已有设置已禁用保存，请重新加载。",
+      saveErr: "保存设置失败。",
+      retry: "重新加载",
       dlOk: "已开始下载",
       dHeader: "## Credits",
       dFooter: "感谢所有创作者。",
@@ -164,6 +176,9 @@
       saved: "已儲存設定",
       limitErr: "超過 256KB 上限，無法儲存",
       loadErr: "載入資源失敗",
+      loadPrefsErr: "載入設定失敗。為保護既有設定已停用儲存，請重新載入。",
+      saveErr: "儲存設定失敗。",
+      retry: "重新載入",
       dlOk: "已開始下載",
       dHeader: "## Credits",
       dFooter: "感謝所有創作者。",
@@ -248,15 +263,42 @@
       let items = [];
       let prefs = { format: "markdown", header: I18N[lang].dHeader, footer: I18N[lang].dFooter };
       const filters = { q: "", type: "", tag: "", commercial: false, modify: false, redist: false, credit: false };
+      let prefsLoaded = false;
+      let prefsError = false;
+      let busy = false;
 
-      try {
-        const saved = await api.storage.get(STORAGE_KEY);
-        if (saved && typeof saved === "object") {
-          if (["markdown", "text", "vrc", "csv"].includes(saved.format)) prefs.format = saved.format;
-          if (typeof saved.header === "string") prefs.header = saved.header;
-          if (typeof saved.footer === "string") prefs.footer = saved.footer;
+      async function loadPrefs() {
+        try {
+          const saved = await api.storage.get(STORAGE_KEY);
+          if (saved === undefined || saved === null) {
+            prefs = { format: "markdown", header: I18N[lang].dHeader, footer: I18N[lang].dFooter };
+          } else if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+            const next = { format: "markdown", header: I18N[lang].dHeader, footer: I18N[lang].dFooter };
+            if (saved.format !== undefined) {
+              if (!["markdown", "text", "vrc", "csv"].includes(saved.format)) throw new Error("Invalid format");
+              next.format = saved.format;
+            }
+            if (saved.header !== undefined) {
+              if (typeof saved.header !== "string") throw new Error("Invalid header");
+              next.header = saved.header;
+            }
+            if (saved.footer !== undefined) {
+              if (typeof saved.footer !== "string") throw new Error("Invalid footer");
+              next.footer = saved.footer;
+            }
+            prefs = next;
+          } else {
+            throw new Error("Invalid prefs format");
+          }
+          prefsLoaded = true;
+          prefsError = false;
+          return true;
+        } catch {
+          prefsLoaded = false;
+          prefsError = true;
+          return false;
         }
-      } catch {}
+      }
 
       async function reloadAssets() {
         try {
@@ -330,6 +372,27 @@
         const wrap = el("div", "olc-wrap");
         wrap.append(el("h3", "olc-title", t.title), el("p", "olc-sub", t.sub));
 
+        if (prefsError) {
+          const banner = el("div", "olc-banner olc-error");
+          banner.setAttribute && banner.setAttribute("role", "alert");
+          banner.appendChild(el("span", "olc-banner-text", t.loadPrefsErr));
+          const bRetry = el("button", "olc-btn", t.retry);
+          bRetry.type = "button";
+          bRetry.disabled = busy;
+          bRetry.addEventListener("click", async () => {
+            if (busy) return;
+            busy = true;
+            try {
+              await loadPrefs();
+            } finally {
+              busy = false;
+            }
+            draw();
+          });
+          banner.appendChild(bRetry);
+          wrap.appendChild(banner);
+        }
+
         const grid = el("div", "olc-grid");
         const qIn = el("input", "olc-input");
         qIn.type = "search";
@@ -392,11 +455,20 @@
         bReload.addEventListener("click", async () => { await reloadAssets(); draw(); });
 
         const bSave = el("button", "olc-btn", t.save); bSave.type = "button";
+        bSave.disabled = !prefsLoaded || prefsError || busy;
         bSave.addEventListener("click", async () => {
+          if (!prefsLoaded || prefsError || busy) { api.toast(t.loadPrefsErr, "error"); return; }
           const raw = JSON.stringify(prefs);
           if (utf8Bytes(raw) > MAX_BYTES) { api.toast(t.limitErr, "error"); return; }
-          await api.storage.set(STORAGE_KEY, prefs);
-          api.toast(t.saved, "ok");
+          busy = true;
+          try {
+            await api.storage.set(STORAGE_KEY, prefs);
+            api.toast(t.saved, "ok");
+          } catch {
+            api.toast(t.saveErr, "error");
+          } finally {
+            busy = false;
+          }
         });
 
         const bCopy = el("button", "olc-btn primary", t.copy); bCopy.type = "button";
@@ -440,6 +512,7 @@
         draw();
       }) : null;
 
+      await loadPrefs();
       await reloadAssets();
       draw();
     },

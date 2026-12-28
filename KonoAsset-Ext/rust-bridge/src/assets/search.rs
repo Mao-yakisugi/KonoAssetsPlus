@@ -162,8 +162,10 @@ impl ParsedQuery {
     }
 }
 
+pub const MAX_FILE_SEARCH_DEPTH: usize = 6;
+
 fn dir_contains_filename(dir: &Path, needle_lower: &str, depth: usize) -> bool {
-    if depth > 6 {
+    if depth > MAX_FILE_SEARCH_DEPTH {
         return false;
     }
     let Ok(read) = fs::read_dir(dir) else {
@@ -176,12 +178,15 @@ fn dir_contains_filename(dir: &Path, needle_lower: &str, depth: usize) -> bool {
         if ft.is_symlink() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.contains(needle_lower) {
-            return true;
-        }
-        if ft.is_dir() && dir_contains_filename(&entry.path(), needle_lower, depth + 1) {
-            return true;
+        if ft.is_dir() {
+            if dir_contains_filename(&entry.path(), needle_lower, depth + 1) {
+                return true;
+            }
+        } else if ft.is_file() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.contains(needle_lower) {
+                return true;
+            }
         }
     }
     false
@@ -344,6 +349,7 @@ pub(crate) fn search_route(
         json!({
             "ok": true,
             "count": matched.len(),
+            "fileSearchMaxDepth": MAX_FILE_SEARCH_DEPTH,
             "items": matched
         }),
     ))
@@ -500,5 +506,66 @@ mod tests {
         assert_eq!(run("tag:blue Sky"), vec!["blue-sky"]);
         assert_eq!(run("C++"), vec!["green-cpp"]);
         assert_eq!(run("tag:blue -tag:red"), vec!["blue-sky", "blue-shirt"]);
+    }
+
+    #[test]
+    fn file_search_ignores_empty_directory_names_and_enforces_depth_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_root = tmp.path();
+
+        // 1) 空フォルダー folderonly.fbx には一致しない
+        fs::create_dir_all(data_root.join("dir-only").join("folderonly.fbx")).unwrap();
+
+        // 2) 深さ 6 の実ファイルには一致する（直下=深さ 0 → d1..d6 の 6 階層下にファイル）
+        let d6 = data_root
+            .join("depth-6")
+            .join("d1")
+            .join("d2")
+            .join("d3")
+            .join("d4")
+            .join("d5")
+            .join("d6");
+        fs::create_dir_all(&d6).unwrap();
+        fs::write(d6.join("target.fbx"), b"ok").unwrap();
+
+        // 3) 深さ 7 の実ファイルは上限超過のため一致しない
+        let d7 = data_root
+            .join("depth-7")
+            .join("d1")
+            .join("d2")
+            .join("d3")
+            .join("d4")
+            .join("d5")
+            .join("d6")
+            .join("d7");
+        fs::create_dir_all(&d7).unwrap();
+        fs::write(d7.join("target.fbx"), b"too deep").unwrap();
+
+        let mk = |id: &str| {
+            json!({
+                "id": id,
+                "assetType": "AvatarWearable",
+                "category": "Tops",
+                "description": { "name": id, "creator": "A", "tags": [] },
+                "supportedAvatars": [],
+                "extra": {}
+            })
+        };
+
+        let q_folder = ParsedQuery::from_json(&json!({"query": "file:folderonly.fbx"}));
+        assert!(
+            !matches_asset(&mk("dir-only"), &q_folder, data_root),
+            "empty directory name must not match file: query"
+        );
+
+        let q_target = ParsedQuery::from_json(&json!({"query": "file:target.fbx"}));
+        assert!(
+            matches_asset(&mk("depth-6"), &q_target, data_root),
+            "file at depth 6 must match file: query"
+        );
+        assert!(
+            !matches_asset(&mk("depth-7"), &q_target, data_root),
+            "file at depth 7 must not match beyond MAX_FILE_SEARCH_DEPTH"
+        );
     }
 }

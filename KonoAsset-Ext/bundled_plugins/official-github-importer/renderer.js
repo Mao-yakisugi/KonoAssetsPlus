@@ -29,6 +29,9 @@
       saved: "下書きを保存しました",
       copied: "共通登録 JSON をコピーしました",
       limitErr: "容量上限(256KB)を超えるため保存できません",
+      loadErr: "下書きの読み込みに失敗しました。既存の下書きを保護するため保存を停止しています。再読み込みしてください。",
+      saveErr: "下書きの保存に失敗しました。",
+      retry: "再読み込み",
       dlOk: "JSON をダウンロードしました",
     },
     en: {
@@ -55,6 +58,9 @@
       saved: "Draft saved",
       copied: "Copied payload JSON",
       limitErr: "Cannot save: exceeds 256KB limit",
+      loadErr: "Failed to load saved draft. Saving is disabled to protect existing data. Please reload.",
+      saveErr: "Failed to save draft.",
+      retry: "Reload",
       dlOk: "Exported JSON",
     },
     ko: {
@@ -81,6 +87,9 @@
       saved: "저장했습니다",
       copied: "JSON을 복사했습니다",
       limitErr: "256KB 한도 초과로 저장할 수 없습니다",
+      loadErr: "저장된 초안을 불러오지 못했습니다. 기존 데이터를 보호하기 위해 저장이 중지되었습니다. 다시 불러와 주세요.",
+      saveErr: "초안 저장에 실패했습니다.",
+      retry: "다시 불러오기",
       dlOk: "JSON을 다운로드했습니다",
     },
     "zh-CN": {
@@ -107,6 +116,9 @@
       saved: "草稿已保存",
       copied: "已复制 JSON",
       limitErr: "超过 256KB 上限，无法保存",
+      loadErr: "加载草稿失败。为保护已有草稿已禁用保存，请重新加载。",
+      saveErr: "保存草稿失败。",
+      retry: "重新加载",
       dlOk: "已导出 JSON",
     },
     "zh-TW": {
@@ -133,6 +145,9 @@
       saved: "草稿已儲存",
       copied: "已複製 JSON",
       limitErr: "超過 256KB 上限，無法儲存",
+      loadErr: "載入草稿失敗。為保護既有草稿已停用儲存，請重新載入。",
+      saveErr: "儲存草稿失敗。",
+      retry: "重新載入",
       dlOk: "已匯出 JSON",
     },
   };
@@ -223,12 +238,29 @@
     async render(container) {
       let lang = getLang();
       let state = defaultState();
-      try {
-        const saved = await api.storage.get(STORAGE_KEY);
-        if (saved && typeof saved === "object" && !Array.isArray(saved)) {
-          state = sanitizeSavedState(saved);
+      let draftLoaded = false;
+      let draftError = false;
+      let busy = false;
+
+      async function loadDraft() {
+        try {
+          const saved = await api.storage.get(STORAGE_KEY);
+          if (saved === undefined || saved === null) {
+            state = defaultState();
+          } else if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+            state = sanitizeSavedState(saved);
+          } else {
+            throw new Error("Invalid draft format");
+          }
+          draftLoaded = true;
+          draftError = false;
+          return true;
+        } catch {
+          draftLoaded = false;
+          draftError = true;
+          return false;
         }
-      } catch {}
+      }
 
       function buildPayload() {
         const tags = Array.from(new Set(
@@ -279,6 +311,27 @@
         container.textContent = "";
         const wrap = el("div", "ogi-wrap");
         wrap.append(el("h3", "ogi-title", t.title), el("p", "ogi-sub", t.sub));
+
+        if (draftError) {
+          const banner = el("div", "ogi-banner ogi-error");
+          banner.setAttribute && banner.setAttribute("role", "alert");
+          banner.appendChild(el("span", "ogi-banner-text", t.loadErr));
+          const bRetry = el("button", "ogi-btn", t.retry);
+          bRetry.type = "button";
+          bRetry.disabled = busy;
+          bRetry.addEventListener("click", async () => {
+            if (busy) return;
+            busy = true;
+            try {
+              await loadDraft();
+            } finally {
+              busy = false;
+            }
+            draw();
+          });
+          banner.appendChild(bRetry);
+          wrap.appendChild(banner);
+        }
 
         const urlField = el("label", "ogi-field"); urlField.append(el("span", "", t.urlLabel));
         const urlIn = el("input", "ogi-input"); urlIn.value = state.url;
@@ -358,11 +411,20 @@
         });
 
         const bSave = el("button", "ogi-btn", t.saveDraft); bSave.type = "button";
+        bSave.disabled = !draftLoaded || draftError || busy;
         bSave.addEventListener("click", async () => {
+          if (!draftLoaded || draftError || busy) { api.toast(t.loadErr, "error"); return; }
           const compact = Object.assign({}, state, { rawJson: "" });
           if (utf8Bytes(JSON.stringify(compact)) > MAX_BYTES) { api.toast(t.limitErr, "error"); return; }
-          await api.storage.set(STORAGE_KEY, compact);
-          api.toast(t.saved, "ok");
+          busy = true;
+          try {
+            await api.storage.set(STORAGE_KEY, compact);
+            api.toast(t.saved, "ok");
+          } catch {
+            api.toast(t.saveErr, "error");
+          } finally {
+            busy = false;
+          }
         });
 
         const bCopy = el("button", "ogi-btn primary", t.copyJson); bCopy.type = "button";
@@ -411,6 +473,7 @@
         draw();
       }) : null;
 
+      await loadDraft();
       draw();
     },
   });

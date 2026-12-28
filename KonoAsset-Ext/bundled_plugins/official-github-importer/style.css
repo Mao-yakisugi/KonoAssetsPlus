@@ -11,3 +11,7 @@
 .ogi-list { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow: auto; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 6px; padding: 6px; }
 .ogi-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 3px 4px; border-bottom: 1px solid rgba(148, 163, 184, 0.18); }
 .ogi-row:last-child { border-bottom: none; }
+.ogi-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 6px; font-size: 12px; line-height: 1.4; }
+.ogi-banner.ogi-error { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.4); color: #b91c1c; }
+.ogi-banner-text { flex: 1; }
+.ogi-btn:disabled { opacity: 0.5; cursor: not-allowed; }

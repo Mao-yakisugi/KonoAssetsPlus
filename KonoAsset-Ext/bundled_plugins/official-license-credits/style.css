@@ -11,3 +11,7 @@
 .olc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .olc-btn { padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.5); background: rgba(148, 163, 184, 0.12); color: inherit; cursor: pointer; font-size: 12px; font-weight: 600; }
 .olc-btn.primary { background: var(--kp-accent, #10b981); border-color: var(--kp-accent, #059669); color: #fff; }
+.olc-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 6px; font-size: 12px; line-height: 1.4; }
+.olc-banner.olc-error { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.4); color: #b91c1c; }
+.olc-banner-text { flex: 1; }
+.olc-btn:disabled { opacity: 0.5; cursor: not-allowed; }

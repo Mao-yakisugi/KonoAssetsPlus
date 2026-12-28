@@ -208,3 +208,50 @@ fn unitypackage_gzip_bomb_and_zero_size_header_flood_are_stopped_by_stream_limit
         "expected zip_bomb_risk for header flood in {header_report}"
     );
 }
+
+#[test]
+fn deep_directory_exceeding_walk_limit_reports_incomplete_scan_warning() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let lib = tmp.path();
+    fs::create_dir_all(lib.join("metadata"))?;
+    let mut deep = lib.join("data").join("deep-asset");
+    for i in 1..=17 {
+        deep = deep.join(format!("d{i:02}"));
+    }
+    fs::create_dir_all(&deep)?;
+    fs::write(deep.join("hidden.fbx"), b"deep")?;
+    fs::write(
+        lib.join("metadata").join("avatars.json"),
+        serde_json::to_vec(&json!({
+            "version": 3,
+            "data": [{
+                "id": "deep-asset",
+                "description": { "name": "Deep Asset", "creator": "Alice", "tags": [] }
+            }]
+        }))?,
+    )?;
+
+    let report = preview_path(&lib.join("data").join("deep-asset"));
+    assert_eq!(report["status"], "warning");
+    assert_eq!(report["healthy"], false);
+    assert_eq!(report["incompleteScan"], true);
+    assert_eq!(report["preview"]["truncated"], true);
+    assert_eq!(report["preview"]["scanTruncated"], true);
+    assert!(
+        report["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["code"] == "incomplete_scan" && i["severity"] == "warning"),
+        "expected incomplete_scan warning in {report}"
+    );
+
+    let (status, hc) = health_check_route(lib, "", None)?;
+    assert_eq!(status, 200);
+    assert_eq!(hc["summary"]["total"], 1);
+    assert_eq!(hc["summary"]["healthy"], 0);
+    assert_eq!(hc["summary"]["warning"], 1);
+    assert_eq!(hc["summary"]["incomplete"], 1);
+    assert_eq!(hc["items"][0]["incompleteScan"], true);
+    Ok(())
+}

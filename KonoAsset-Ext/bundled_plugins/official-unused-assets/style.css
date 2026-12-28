@@ -13,3 +13,7 @@
 .oua-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 12px; }
 .oua-reasons { opacity: 0.8; font-size: 11px; }
 .oua-score { font-weight: 700; color: #d97706; margin-right: 6px; }
+.oua-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 6px; font-size: 12px; line-height: 1.4; }
+.oua-banner.oua-error { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.4); color: #b91c1c; }
+.oua-banner-text { flex: 1; }
+.oua-btn:disabled, .oua-input:disabled { opacity: 0.5; cursor: not-allowed; }

@@ -193,11 +193,16 @@ struct DirWalkState {
     total_bytes: u64,
     max_depth: usize,
     truncated: bool,
+    scan_truncated: bool,
+    depth_limit_hit: bool,
+    entry_limit_hit: bool,
 }
 
 fn walk_dir_entries(base: &Path, dir: &Path, depth: usize, state: &mut DirWalkState) {
     if depth > MAX_DIR_WALK_DEPTH {
         state.truncated = true;
+        state.scan_truncated = true;
+        state.depth_limit_hit = true;
         return;
     }
     let Ok(read) = fs::read_dir(dir) else {
@@ -206,6 +211,8 @@ fn walk_dir_entries(base: &Path, dir: &Path, depth: usize, state: &mut DirWalkSt
     for item in read.flatten() {
         if state.total_files.saturating_add(state.total_dirs) >= MAX_ARCHIVE_ENTRIES as u64 {
             state.truncated = true;
+            state.scan_truncated = true;
+            state.entry_limit_hit = true;
             return;
         }
         let Ok(ft) = item.file_type() else {
@@ -258,6 +265,27 @@ fn analyze_dir(root: &Path) -> Value {
             "Directory is empty.",
         ));
     }
+    if state.scan_truncated {
+        let mut reasons = Vec::new();
+        if state.depth_limit_hit {
+            reasons.push(format!("depth exceeded limit ({MAX_DIR_WALK_DEPTH})"));
+        }
+        if state.entry_limit_hit {
+            reasons.push(format!("entries exceeded limit ({MAX_ARCHIVE_ENTRIES})"));
+        }
+        let detail = if reasons.is_empty() {
+            "Directory scan reached traversal limits; some nested items were not inspected."
+                .to_owned()
+        } else {
+            format!(
+                "Directory scan stopped early ({}); some nested items were not inspected.",
+                reasons.join(", ")
+            )
+        };
+        state
+            .issues
+            .push(issue("incomplete_scan", "warning", &label, detail));
+    }
     let status = status_from(&state.issues);
     json!({
         "ok": true,
@@ -265,6 +293,7 @@ fn analyze_dir(root: &Path) -> Value {
         "kind": "directory",
         "status": status,
         "healthy": status == "healthy",
+        "incompleteScan": state.scan_truncated,
         "issues": state.issues,
         "preview": {
             "totalFiles": state.total_files,
@@ -275,6 +304,7 @@ fn analyze_dir(root: &Path) -> Value {
             "extensionCounts": state.ext_counts,
             "entries": state.entries,
             "truncated": state.truncated,
+            "scanTruncated": state.scan_truncated,
             "unityPaths": [],
             "affectedTopFolders": []
         }
@@ -521,6 +551,7 @@ fn health_check_route(
     let mut healthy_count = 0u64;
     let mut warning_count = 0u64;
     let mut critical_count = 0u64;
+    let mut incomplete_count = 0u64;
 
     for asset in &assets {
         let id = string(&asset["id"]);
@@ -537,12 +568,18 @@ fn health_check_route(
                 "kind": "missing",
                 "status": "critical",
                 "healthy": false,
+                "incompleteScan": false,
                 "issues": [issue("path_traversal", "critical", id, "Asset ID resolves outside library data root.")],
                 "preview": null
             })
         } else {
             preview_path(&dir)
         };
+        let is_incomplete = report["incompleteScan"] == true
+            || report["preview"]["scanTruncated"] == true;
+        if is_incomplete {
+            incomplete_count += 1;
+        }
         match string(&report["status"]) {
             "healthy" => healthy_count += 1,
             "warning" => warning_count += 1,
@@ -553,6 +590,7 @@ fn health_check_route(
             "name": string(&asset["description"]["name"]),
             "assetType": string(&asset["assetType"]),
             "status": report["status"],
+            "incompleteScan": is_incomplete,
             "issues": report["issues"],
             "preview": report["preview"]
         }));
@@ -566,7 +604,8 @@ fn health_check_route(
                 "total": results.len(),
                 "healthy": healthy_count,
                 "warning": warning_count,
-                "critical": critical_count
+                "critical": critical_count,
+                "incomplete": incomplete_count
             },
             "items": results
         }),

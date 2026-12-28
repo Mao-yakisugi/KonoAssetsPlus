@@ -379,3 +379,351 @@ test("official-update-diff-view protects existing snapshots on storage/assets/sa
     );
   }
 });
+
+test("official plugins #2/#3/#7/#8/#9/#10 regressions: storage failure protection, malformed history, diff target consistency, site template auto-update, 1000 ignore limit, pipe tag diff", async () => {
+  // #2: 4 official plugins must NOT overwrite existing storage when api.storage.get throws
+  async function runPluginVm(relPath, api) {
+    const code = fs.readFileSync(path.join(BUNDLED_DIR, relPath), "utf8");
+    let panel = null;
+    const wrappedApi = {
+      ...api,
+      i18n: { getLang: () => "ja", onLangChange: () => () => {} },
+      dispose: () => {},
+      ui: {
+        ...(api.ui || {}),
+        registerSettingsPanel: (p) => { panel = p; },
+      },
+    };
+    vm.runInNewContext(code, {
+      api: wrappedApi,
+      document: { createElement: makeFakeElement, createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }) },
+      URL,
+      TextEncoder,
+      Object,
+      Array,
+      Set,
+      Map,
+      Number,
+      Math,
+      Date,
+      JSON,
+    });
+    const root = makeFakeElement("div");
+    await panel.render(root);
+    return root;
+  }
+
+  // #2-A & #9: official-unused-assets
+  {
+    let failGet = true;
+    let stored = { ignored: ["a-1", "a-2"], staleDays: 90 };
+    let setCalls = 0;
+    const toasts = [];
+    const root = await runPluginVm("official-unused-assets/renderer.js", {
+      id: "official-unused-assets",
+      toast: (msg, tone) => toasts.push({ msg, tone }),
+      storage: {
+        get: async () => {
+          if (failGet) throw new Error("storage down");
+          return JSON.parse(JSON.stringify(stored));
+        },
+        set: async (_k, v) => {
+          setCalls += 1;
+          stored = JSON.parse(JSON.stringify(v));
+        },
+      },
+      assets: {
+        list: async () => [
+          { id: "a-1", description: { name: "One", tags: [] } },
+          { id: "a-3", description: { name: "Three", tags: [] } },
+        ],
+      },
+    });
+    const daysInput = findAll(root, (n) => n.tagName === "INPUT" && n.type === "number")[0];
+    assert.equal(daysInput.disabled, true, "days input must be disabled when storage.get fails");
+    daysInput.value = "30";
+    await daysInput.listeners.change[0]();
+    assert.equal(setCalls, 0, "unused-assets must NOT write when storage.get failed");
+    assert.deepEqual(stored, { ignored: ["a-1", "a-2"], staleDays: 90 });
+
+    // Retry reload recovers settings and allows saving while preserving existing ignores
+    failGet = false;
+    const retryBtn = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "再読み込み")[0];
+    assert.ok(retryBtn, "unused-assets must show reload button on storage error");
+    await retryBtn.listeners.click[0]();
+    const daysAfter = findAll(root, (n) => n.tagName === "INPUT" && n.type === "number")[0];
+    assert.equal(daysAfter.disabled, false);
+    assert.equal(daysAfter.value, "90");
+    daysAfter.value = "30";
+    await daysAfter.listeners.change[0]();
+    assert.equal(setCalls, 1);
+    assert.deepEqual(stored, { ignored: ["a-1", "a-2"], staleDays: 30 });
+  }
+
+  // #9: 1,001st ignored asset must be blocked with notification and keep item visible
+  {
+    const initialIgnored = Array.from({ length: 1000 }, (_, i) => `old-${i}`);
+    let stored = { ignored: initialIgnored.slice(), staleDays: 180 };
+    let setCalls = 0;
+    const toasts = [];
+    const root = await runPluginVm("official-unused-assets/renderer.js", {
+      id: "official-unused-assets",
+      toast: (msg, tone) => toasts.push({ msg, tone }),
+      storage: {
+        get: async () => JSON.parse(JSON.stringify(stored)),
+        set: async (_k, v) => {
+          setCalls += 1;
+          stored = JSON.parse(JSON.stringify(v));
+        },
+      },
+      assets: {
+        list: async () => [{ id: "extra-1001", description: { name: "Extra Asset", tags: [] } }],
+      },
+    });
+    const ignBtn = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "整理済み(除外)")[0];
+    assert.ok(ignBtn);
+    await ignBtn.listeners.click[0]();
+    assert.equal(setCalls, 0, "1,001st ignore must not write truncated list");
+    assert.ok(toasts.some((t) => t.tone === "error"), "1,001st ignore must show error toast");
+    assert.equal(
+      findAll(root, (n) => n.className === "oua-item").length,
+      1,
+      "1,001st candidate must remain visible in UI when rejected",
+    );
+  }
+
+  // #2-B & #8: official-site-templates
+  {
+    let failGet = true;
+    let stored = [{ id: "existing", label: "existing", hosts: ["existing.example"], currency: "JPY", category: "衣装" }];
+    let setCalls = 0;
+    const toasts = [];
+    const root = await runPluginVm("official-site-templates/renderer.js", {
+      id: "official-site-templates",
+      toast: (msg, tone) => toasts.push({ msg, tone }),
+      storage: {
+        get: async () => {
+          if (failGet) throw new Error("storage down");
+          return JSON.parse(JSON.stringify(stored));
+        },
+        set: async (_k, v) => {
+          setCalls += 1;
+          stored = JSON.parse(JSON.stringify(v));
+        },
+      },
+    });
+    const addBtn = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "テンプレート追加")[0];
+    assert.equal(addBtn.disabled, true, "add template must be disabled when storage.get fails");
+    await addBtn.listeners.click[0]();
+    assert.equal(setCalls, 0, "site-templates must NOT overwrite existing custom templates on load failure");
+    assert.equal(stored.length, 1);
+
+    // Retry reload recovers existing template and appends new one without losing old
+    failGet = false;
+    const retryBtn = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "再読み込み")[0];
+    await retryBtn.listeners.click[0]();
+    const inputs = findAll(root, (n) => n.tagName === "INPUT");
+    const idIn = inputs[inputs.length - 2];
+    const hostIn = inputs[inputs.length - 1];
+    idIn.value = "newshop";
+    hostIn.value = "newshop.example";
+    const addBtn2 = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "テンプレート追加")[0];
+    await addBtn2.listeners.click[0]();
+    assert.equal(setCalls, 1);
+    assert.equal(stored.length, 2, "existing custom template must be preserved after reload + add");
+
+    // #8: auto-detect updates currency & category across fantia.jp -> sketchfab.com -> itch.io when untouched
+    const detectAndRead = (url) => {
+      const urlIn = findAll(root, (n) => n.tagName === "INPUT")[0];
+      urlIn.value = url;
+      urlIn.listeners.input[0]();
+      const bDetect = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "自動判別")[0];
+      bDetect.listeners.click[0]();
+      const outArea = findAll(root, (n) => n.tagName === "TEXTAREA")[0];
+      return JSON.parse(outArea.value);
+    };
+    const p1 = detectAndRead("https://fantia.jp/products/123");
+    assert.equal(p1.meta.currency, "JPY");
+    assert.equal(p1.category, "衣装");
+    const p2 = detectAndRead("https://sketchfab.com/3d-models/test");
+    assert.equal(p2.meta.currency, "USD");
+    assert.equal(p2.category, "ワールド");
+    const p3 = detectAndRead("https://creator.itch.io/tool");
+    assert.equal(p3.meta.currency, "USD");
+    assert.equal(p3.category, "ツール");
+
+    // Manual edit on currency must be preserved on next auto-detect
+    const allInputs = findAll(root, (n) => n.tagName === "INPUT");
+    const currencyIn = allInputs[4];
+    currencyIn.value = "EUR";
+    currencyIn.listeners.input[0]();
+    const p4 = detectAndRead("https://fantia.jp/products/456");
+    assert.equal(p4.meta.currency, "EUR", "manually edited currency must not be overwritten");
+    assert.equal(p4.category, "衣装", "untouched category still updates");
+  }
+
+  // #2-C: official-github-importer
+  {
+    let failGet = true;
+    let stored = { name: "SavedDraft", creator: "owner", version: "v1.0", license: "MIT", assetType: "OtherAsset", tags: "shop:github", url: "", rawJson: "", releaseAssets: [] };
+    let setCalls = 0;
+    const root = await runPluginVm("official-github-importer/renderer.js", {
+      id: "official-github-importer",
+      toast: () => {},
+      storage: {
+        get: async () => {
+          if (failGet) throw new Error("storage down");
+          return JSON.parse(JSON.stringify(stored));
+        },
+        set: async (_k, v) => {
+          setCalls += 1;
+          stored = JSON.parse(JSON.stringify(v));
+        },
+      },
+    });
+    const bSave = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "下書き保存")[0];
+    assert.equal(bSave.disabled, true);
+    await bSave.listeners.click[0]();
+    assert.equal(setCalls, 0, "github-importer must NOT overwrite draft on load failure");
+    assert.equal(stored.name, "SavedDraft");
+
+    failGet = false;
+    const retryBtn = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "再読み込み")[0];
+    await retryBtn.listeners.click[0]();
+    const bSave2 = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "下書き保存")[0];
+    assert.equal(bSave2.disabled, false);
+    await bSave2.listeners.click[0]();
+    assert.equal(setCalls, 1);
+    assert.equal(stored.name, "SavedDraft");
+  }
+
+  // #2-D: official-license-credits
+  {
+    let failGet = true;
+    let stored = { format: "csv", header: "CustomHeader", footer: "CustomFooter" };
+    let setCalls = 0;
+    const root = await runPluginVm("official-license-credits/renderer.js", {
+      id: "official-license-credits",
+      toast: () => {},
+      storage: {
+        get: async () => {
+          if (failGet) throw new Error("storage down");
+          return JSON.parse(JSON.stringify(stored));
+        },
+        set: async (_k, v) => {
+          setCalls += 1;
+          stored = JSON.parse(JSON.stringify(v));
+        },
+      },
+      assets: { list: async () => [] },
+    });
+    const bSave = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "設定保存")[0];
+    assert.equal(bSave.disabled, true);
+    await bSave.listeners.click[0]();
+    assert.equal(setCalls, 0, "license-credits must NOT overwrite prefs on load failure");
+    assert.equal(stored.format, "csv");
+
+    failGet = false;
+    const retryBtn = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "再読み込み")[0];
+    await retryBtn.listeners.click[0]();
+    const bSave2 = findAll(root, (n) => n.tagName === "BUTTON" && n.textContent === "設定保存")[0];
+    assert.equal(bSave2.disabled, false);
+    await bSave2.listeners.click[0]();
+    assert.equal(setCalls, 1);
+    assert.equal(stored.format, "csv");
+    assert.equal(stored.header, "CustomHeader");
+  }
+
+  // #3, #7, #10: official-update-diff-view
+  {
+    // #3-A: malformed generation ({at, items: null}) blocks save/compare without dropping it
+    let setCalls = 0;
+    const badGen = [
+      { at: "2026-12-01T00:00:00.000Z", items: [{ id: "1", name: "A", cat: "", tags: [], avatars: [], ver: "" }] },
+      { at: "2026-11-01", items: null },
+    ];
+    const rootBadGen = await runPluginVm("official-update-diff-view/renderer.js", {
+      id: "official-update-diff-view",
+      toast: () => {},
+      storage: {
+        get: async () => JSON.parse(JSON.stringify(badGen)),
+        set: async () => { setCalls += 1; },
+      },
+      assets: { list: async () => [{ id: "1", description: { name: "A", tags: [] }, supportedAvatars: [] }] },
+    });
+    const bSaveBad = findAll(rootBadGen, (n) => n.tagName === "BUTTON" && n.textContent === "現在をスナップショット保存")[0];
+    const bCmpBad = findAll(rootBadGen, (n) => n.tagName === "BUTTON" && n.textContent === "差分比較")[0];
+    assert.equal(bSaveBad.disabled, true);
+    assert.equal(bCmpBad.disabled, true);
+    await bSaveBad.listeners.click[0]();
+    assert.equal(setCalls, 0, "malformed generation must not be silently dropped on save");
+
+    // #3-B: item missing tags/avatars must not throw TypeError on compare; blocks safely
+    const badItem = [
+      { at: "2026-12-01T00:00:00.000Z", items: [{ id: "1", name: "A", cat: "", ver: "" }] },
+    ];
+    const rootBadItem = await runPluginVm("official-update-diff-view/renderer.js", {
+      id: "official-update-diff-view",
+      toast: () => {},
+      storage: {
+        get: async () => JSON.parse(JSON.stringify(badItem)),
+        set: async () => { setCalls += 1; },
+      },
+      assets: { list: async () => [{ id: "1", description: { name: "A", tags: ["x"] }, supportedAvatars: [] }] },
+    });
+    assert.equal(
+      findAll(rootBadItem, (n) => n.tagName === "BUTTON" && n.textContent === "差分比較")[0].disabled,
+      true,
+      "missing tags/avatars in snapshot item must block compare instead of throwing",
+    );
+
+    // #7 & #10: diff consistency across snapshot save + selector change, and pipe-containing tag diff
+    let snaps = [
+      {
+        at: "2026-12-01T00:00:00.000Z",
+        items: [{ id: "1", name: "Old", cat: "", tags: ["a|b"], avatars: [], ver: "" }],
+      },
+    ];
+    let copiedText = "";
+    const rootGood = await runPluginVm("official-update-diff-view/renderer.js", {
+      id: "official-update-diff-view",
+      toast: () => {},
+      ui: { copyText: async (txt) => { copiedText = txt; } },
+      storage: {
+        get: async () => JSON.parse(JSON.stringify(snaps)),
+        set: async (_k, v) => { snaps = JSON.parse(JSON.stringify(v)); },
+      },
+      assets: {
+        list: async () => [{ id: "1", description: { name: "New", tags: ["a", "b"] }, supportedAvatars: [] }],
+      },
+    });
+    const bCmp1 = findAll(rootGood, (n) => n.tagName === "BUTTON" && n.textContent === "差分比較")[0];
+    await bCmp1.listeners.click[0]();
+    const modRows1 = findAll(rootGood, (n) => typeof n.className === "string" && n.className.includes("oud-mod"));
+    assert.equal(modRows1.length, 1);
+    assert.ok(modRows1[0].textContent.includes("Old -> New"));
+    assert.ok(modRows1[0].textContent.includes("tags"), "pipe-containing tag ['a|b'] -> ['a','b'] must be detected");
+
+    // Save snapshot -> stale diff must be invalidated & copy disabled until re-compared
+    const bSaveGood = findAll(rootGood, (n) => n.tagName === "BUTTON" && n.textContent === "現在をスナップショット保存")[0];
+    await bSaveGood.listeners.click[0]();
+    const bCopyAfterSave = findAll(rootGood, (n) => n.tagName === "BUTTON" && n.textContent === "差分Markdownコピー")[0];
+    assert.equal(bCopyAfterSave.disabled, true, "copy must be disabled after snapshot save until re-compared");
+    assert.equal(
+      findAll(rootGood, (n) => typeof n.className === "string" && n.className.includes("oud-mod")).length,
+      0,
+      "stale Old->New row must not remain after snapshot save",
+    );
+
+    // Switch old selector to the newly saved snapshot and compare -> 0 changes
+    const oldSel = findAll(rootGood, (n) => n.tagName === "SELECT")[0];
+    oldSel.value = oldSel.children[0].value;
+    oldSel.listeners.change[0]();
+    const bCmp2 = findAll(rootGood, (n) => n.tagName === "BUTTON" && n.textContent === "差分比較")[0];
+    await bCmp2.listeners.click[0]();
+    const bCopyFinal = findAll(rootGood, (n) => n.tagName === "BUTTON" && n.textContent === "差分Markdownコピー")[0];
+    assert.equal(bCopyFinal.disabled, false);
+    await bCopyFinal.listeners.click[0]();
+    assert.ok(copiedText.includes("## 変更 (0)"), "copied markdown must match 0 changes for newly saved snapshot");
+  }
+});

@@ -120,6 +120,21 @@ pub(crate) fn initialize(ctx: &mut crate::Context, bundled: &Path) -> Result<()>
 }
 
 #[derive(Debug)]
+pub(super) struct CorruptedState(pub(super) String);
+
+impl std::fmt::Display for CorruptedState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CorruptedState {}
+
+fn is_corrupted_state(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<CorruptedState>().is_some()
+}
+
+#[derive(Debug)]
 struct LibraryChanged;
 
 impl std::fmt::Display for LibraryChanged {
@@ -276,6 +291,15 @@ pub(crate) fn handle(
 ) -> Result<Response> {
     match route(app, &snap, native, bundled, parts, payload) {
         Err(e) if is_missing(&e) => Ok(error(StatusCode::NOT_FOUND, e)),
+        Err(e) if is_corrupted_state(&e) => Ok(respond(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "ok": false,
+                "code": "plugins_state_corrupted",
+                "error": e.to_string(),
+                "recovery": "plugins_state.json をバックアップしたうえで JSON 構文を修復するか、別名に退避してから再読み込みしてください。"
+            }),
+        )),
         Err(e) if is_library_changed(&e) => Ok(respond(
             StatusCode::CONFLICT,
             json!({"code":"library_changed","error":e.to_string()}),
@@ -1325,6 +1349,88 @@ mod tests {
         )?;
         assert_eq!(res.status(), StatusCode::CONFLICT);
         assert_eq!(app.lock().unwrap().config["allow_native_plugins"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn corrupted_plugins_state_blocks_read_and_write_without_overwriting() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (app, dir) = test_app(tmp.path(), false)?;
+        let native = native::Manager::new(18322);
+
+        // 公式プラグイン相当の sandbox プラグインを 2 件配置
+        for pid in ["p-one", "p-two"] {
+            let pdir = dir.join(pid);
+            fs::create_dir_all(&pdir)?;
+            fs::write(
+                pdir.join("manifest.json"),
+                serde_json::to_vec(&json!({
+                    "id": pid,
+                    "name": pid,
+                    "version": "1.0.0",
+                    "runtime": "sandbox",
+                    "permissions": ["storage"]
+                }))?,
+            )?;
+        }
+
+        // 正常状態で有効化＋ストレージ保存
+        enable(&dir, "p-one", true, false)?;
+        enable(&dir, "p-two", true, false)?;
+        storage(
+            &dir,
+            "p-one",
+            Some(&json!({"key": "saved", "value": {"ignored": ["x", "y"]}})),
+        )?;
+
+        // plugins_state.json の末尾 `}` を欠損させて破損状態を作る
+        let state_path = dir.join("plugins_state.json");
+        let valid_bytes = fs::read(&state_path)?;
+        assert!(valid_bytes.len() > 2);
+        let mut corrupted = valid_bytes.clone();
+        while corrupted.last().is_some_and(|b| b.is_ascii_whitespace()) {
+            corrupted.pop();
+        }
+        assert_eq!(corrupted.pop(), Some(b'}'));
+        fs::write(&state_path, &corrupted)?;
+
+        // 1) GET /api/plugins は HTTP 200 ではなく 500 + code=plugins_state_corrupted を返し元ファイルを保持
+        let get_parts = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/plugins/")
+            .body(())?
+            .into_parts()
+            .0;
+        let snap1 = {
+            let ctx = app.lock().unwrap();
+            snapshot_context(&ctx, &native)?
+        };
+        let res_list = handle(&app, snap1, &native, tmp.path(), &get_parts, None)?;
+        assert_eq!(res_list.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(fs::read(&state_path)?, corrupted);
+
+        // 2) POST /api/plugins/p-one/toggle も 500 で拒否し、元ファイルの内容が 1 バイトも変わらない
+        let snap2 = {
+            let ctx = app.lock().unwrap();
+            snapshot_context(&ctx, &native)?
+        };
+        let toggle_body = serde_json::to_vec(&json!({"enabled": true}))?;
+        let res_toggle = handle(
+            &app,
+            snap2,
+            &native,
+            tmp.path(),
+            &post_parts("/api/plugins/p-one/toggle"),
+            Some(&toggle_body),
+        )?;
+        assert_eq!(res_toggle.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(fs::read(&state_path)?, corrupted);
+
+        // 3) 直接 catalog API を呼んでも破損エラーとなり上書きしない
+        assert!(list(&dir, false, None).is_err());
+        assert!(enable(&dir, "p-one", true, false).is_err());
+        assert!(storage(&dir, "p-one", Some(&json!({"key": "k", "value": 1}))).is_err());
+        assert_eq!(fs::read(&state_path)?, corrupted);
         Ok(())
     }
 }

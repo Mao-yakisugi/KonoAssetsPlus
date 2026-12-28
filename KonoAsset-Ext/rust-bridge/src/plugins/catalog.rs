@@ -26,25 +26,50 @@ pub(super) fn state_lock(dir: &Path) -> Result<Arc<Mutex<()>>> {
 }
 
 pub(super) fn state_locked(dir: &Path) -> Result<Value> {
-    check_path(dir, &dir.join(STATE))?;
+    let state_path = dir.join(STATE);
+    check_path(dir, &state_path)?;
     fs::create_dir_all(dir)?;
-    let mut data = match fs::read(dir.join(STATE)) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or_default(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+    let mut data = match fs::read(&state_path) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|e| {
+            CorruptedState(format!(
+                "プラグイン設定ファイル ({}) が破損しているため読み込みと変更を中止しました ({e})。ファイルをバックアップしたうえで JSON を修復するか、別名に退避して再読み込みしてください。",
+                state_path.display()
+            ))
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
         Err(e) => return Err(e.into()),
     };
     let Some(items) = data.as_object_mut() else {
-        return Ok(json!({}));
+        return Err(CorruptedState(format!(
+            "プラグイン設定ファイル ({}) の形式が不正（ルートが JSON オブジェクトではありません）なため読み込みと変更を中止しました。ファイルをバックアップしたうえで JSON を修復するか、別名に退避して再読み込みしてください。",
+            state_path.display()
+        ))
+        .into());
     };
-    items.retain(|_, item| item.is_object());
-    for item in items.values_mut() {
-        item["enabled"] = json!(item["enabled"] == true);
-        if !item["storage"].is_object() {
-            item["storage"] = json!({});
-        }
-        if !item["trust"].is_object()
-            && let Some(obj) = item.as_object_mut()
+    for (pid, item) in items.iter_mut() {
+        let Some(obj) = item.as_object_mut() else {
+            return Err(CorruptedState(format!(
+                "プラグイン設定ファイル ({}) 内の '{pid}' エントリが不正なため読み込みと変更を中止しました。ファイルをバックアップして修復してください。",
+                state_path.display()
+            ))
+            .into());
+        };
+        if let Some(storage) = obj.get("storage")
+            && !storage.is_null()
+            && !storage.is_object()
         {
+            return Err(CorruptedState(format!(
+                "プラグイン設定ファイル ({}) 内の '{pid}.storage' が不正なため読み込みと変更を中止しました。ファイルをバックアップして修復してください。",
+                state_path.display()
+            ))
+            .into());
+        }
+        let enabled = obj.get("enabled").is_some_and(|v| v == true);
+        obj.insert("enabled".into(), json!(enabled));
+        if !obj.get("storage").is_some_and(Value::is_object) {
+            obj.insert("storage".into(), json!({}));
+        }
+        if !obj.get("trust").is_some_and(Value::is_object) {
             obj.remove("trust");
         }
     }
