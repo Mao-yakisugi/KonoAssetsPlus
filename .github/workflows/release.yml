@@ -161,15 +161,15 @@ jobs:
           SIGNED_UPDATER: ${{ steps.signing.outputs.signed_updater }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $argsList = @(
-            '-Tag', $env:RELEASE_TAG,
-            '-BundleDir', 'KonoAsset-Plus/src-backend/target/release/bundle/nsis',
-            '-OutputDir', 'release-assets'
-          )
-          if ($env:SIGNED_UPDATER -eq 'true') {
-            $argsList += '-IncludeSignedArtifacts'
+          $packageParams = @{
+            Tag       = $env:RELEASE_TAG
+            BundleDir = 'KonoAsset-Plus/src-backend/target/release/bundle/nsis'
+            OutputDir = 'release-assets'
           }
-          & ./KonoAsset-Plus/scripts/package-release-assets.ps1 @argsList
+          if ($env:SIGNED_UPDATER -eq 'true') {
+            $packageParams['IncludeSignedArtifacts'] = $true
+          }
+          & ./KonoAsset-Plus/scripts/package-release-assets.ps1 @packageParams
 
       - name: Resolve release notes body
         id: release_notes

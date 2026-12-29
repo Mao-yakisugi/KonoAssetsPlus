@@ -91,12 +91,28 @@ fn check_project(ctx: &Context, path: &Path) -> Result<()> {
     );
     if config::is_test_port(&ctx.config) {
         let plugin = config::plugin(&ctx.config);
-        let base = if path.starts_with(&plugin) {
-            &plugin
-        } else {
-            &ctx.library_root
-        };
-        check_path(base, path)?;
+        // Canonicalized paths expand Windows 8.3 short names (e.g. `RUNNER~1` -> `runneradmin`),
+        // so match against both raw and resolved allowed test roots before running `check_path`.
+        let bases = [
+            Some(plugin.clone()),
+            crate::resolve(&plugin).ok(),
+            Some(ctx.library_root.clone()),
+            crate::resolve(&ctx.library_root).ok(),
+        ];
+        let matched = bases.into_iter().flatten().find(|base| {
+            #[cfg(windows)]
+            {
+                crate::safe_path::strip_prefix_case_insensitive(path, base).is_some()
+            }
+            #[cfg(not(windows))]
+            {
+                path.starts_with(base)
+            }
+        });
+        match matched {
+            Some(base) => check_path(&base, path)?,
+            None => check_path(&ctx.library_root, path)?,
+        }
     } else {
         check_path(
             path.ancestors()

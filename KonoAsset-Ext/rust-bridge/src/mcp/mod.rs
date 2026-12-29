@@ -588,28 +588,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn audit_jsonl_applies_protected_dacl_on_create_and_rotate() {
-        use crate::config::dacl_tests::{current_user_sid_string, read_dacl_sddl};
+        use crate::config::dacl_tests::assert_protected_dacl_for_current_user_and_system;
 
         let assert_restricted = |target: &Path, label: &str| {
-            let sddl = read_dacl_sddl(target);
-            let sid = current_user_sid_string().expect("current user SID");
-            assert!(
-                sddl.starts_with("D:P"),
-                "{label}: expected protected DACL (D:P), got: {sddl}"
-            );
-            assert!(
-                sddl.contains(&format!("(A;;FA;;;{sid})")),
-                "{label}: missing current user ACE: {sddl}"
-            );
-            assert!(
-                sddl.contains("(A;;FA;;;SY)"),
-                "{label}: missing SYSTEM ACE: {sddl}"
-            );
-            assert_eq!(
-                sddl.matches('(').count(),
-                2,
-                "{label}: unexpected extra ACEs in DACL: {sddl}"
-            );
+            assert_protected_dacl_for_current_user_and_system(target, label);
         };
 
         let dir = tempfile::tempdir().unwrap();
