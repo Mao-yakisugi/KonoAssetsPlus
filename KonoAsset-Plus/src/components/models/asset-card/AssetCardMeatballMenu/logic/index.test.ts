@@ -6,7 +6,6 @@ vi.mock('@/lib/bindings', () => {
   return {
     commands: {
       openBoothUrl: vi.fn(),
-      getBoothUrl: vi.fn(),
       requestAssetDeletion: vi.fn(),
     },
   }
@@ -35,5 +34,10 @@ describe('AssetCardMeatballMenu logic: openBoothUrl', () => {
 
     expect(commands.openBoothUrl).toHaveBeenCalledWith(0)
     expect(err).toBe('Invalid BOOTH item ID')
+  })
+
+  it('Tauri との通信例外も画面に表示できるエラーとして返す', async () => {
+    vi.mocked(commands.openBoothUrl).mockRejectedValueOnce(new Error('offline'))
+    await expect(openBoothUrl(6833178)).resolves.toBe('offline')
   })
 })

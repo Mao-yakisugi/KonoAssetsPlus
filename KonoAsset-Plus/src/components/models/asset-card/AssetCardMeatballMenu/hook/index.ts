@@ -1,8 +1,8 @@
 import { useLocalization } from '@/hooks/use-localization'
 import { useToast } from '@/hooks/use-toast'
 import { useAssetSummaryViewStore } from '@/stores/AssetSummaryViewStore'
-import { useCallback, useContext, useEffect, useState } from 'react'
-import { deleteAsset, fetchBoothUrl, openBoothUrl } from '../logic'
+import { useCallback, useContext } from 'react'
+import { deleteAsset, openBoothUrl } from '../logic'
 import { PreferenceContext } from '@/components/context/PreferenceContext'
 import { useDataManagementDialogStore } from '@/stores/dialogs/DataManagementDialogStore'
 
@@ -12,7 +12,6 @@ type Props = {
 }
 
 type ReturnProps = {
-  boothUrl: string | null
   openBoothPage: (() => Promise<void>) | undefined
   executeAssetDeletion: () => Promise<void>
   openDataManagementDialog: () => void
@@ -26,7 +25,10 @@ export const useAssetCardMeatballMenu = ({
   const { t } = useLocalization()
   const { toast } = useToast()
 
-  const [boothUrl, setBoothUrl] = useState<string | null>(null)
+  const hasBoothItem =
+    boothItemID !== undefined &&
+    Number.isSafeInteger(boothItemID) &&
+    boothItemID > 0
 
   const { preference } = useContext(PreferenceContext)
 
@@ -53,7 +55,7 @@ export const useAssetCardMeatballMenu = ({
   }, [id, deleteAssetSummaryFromFrontend, toast, t])
 
   const openBoothPage = useCallback(async () => {
-    if (boothItemID === undefined) return
+    if (!hasBoothItem) return
     const error = await openBoothUrl(boothItemID)
     if (error !== null) {
       toast({
@@ -62,20 +64,10 @@ export const useAssetCardMeatballMenu = ({
         variant: 'destructive',
       })
     }
-  }, [boothItemID, toast, t])
-
-  useEffect(() => {
-    if (boothItemID === undefined) {
-      setBoothUrl(null)
-      return
-    }
-
-    fetchBoothUrl(boothItemID).then(setBoothUrl)
-  }, [boothItemID])
+  }, [hasBoothItem, boothItemID, toast, t])
 
   return {
-    boothUrl,
-    openBoothPage: boothItemID !== undefined ? openBoothPage : undefined,
+    openBoothPage: hasBoothItem ? openBoothPage : undefined,
     executeAssetDeletion,
     openDataManagementDialog: () => openDataManagementDialog(id),
     useTrashBin: preference.useTrashBin,

@@ -11,7 +11,7 @@ const meta = {
   tags: [],
   argTypes: {
     className: { control: 'text' },
-    boothUrl: { control: 'text' },
+    onOpenBooth: { action: 'openBooth' },
     openEditAssetDialog: { action: 'openEditAssetDialog' },
     openDataManagementDialog: { action: 'openDataManagementDialog' },
     executeAssetDeletion: { action: 'executeAssetDeletion' },
@@ -19,7 +19,7 @@ const meta = {
   },
   args: {
     className: '',
-    boothUrl: 'https://booth.pm/ja/items/6641548',
+    onOpenBooth: fn(),
     openEditAssetDialog: fn(),
     openDataManagementDialog: fn(),
     executeAssetDeletion: fn(),
@@ -53,7 +53,7 @@ export const Default: Story = {
 export const WithoutBoothUrl: Story = {
   name: 'Without BOOTH URL',
   args: {
-    boothUrl: undefined,
+    onOpenBooth: undefined,
   },
   play: async ({ canvas, userEvent }) => {
     const button = canvas.getByRole('button')

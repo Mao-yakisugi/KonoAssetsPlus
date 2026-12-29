@@ -400,6 +400,11 @@
   function extractCardThumbnailUrl(card, options = {}) {
     if (!card) return "";
     const allowLowRes = Boolean(options.allowLowRes);
+    const scoreForItem = (url, el) => {
+      const imageId = url.match(THUMB_ITEM_ID_RE)?.[1];
+      if (options.itemId && imageId && Number(imageId) !== options.itemId) return -1;
+      return scoreThumbnailCandidate(url, el, allowLowRes);
+    };
     let bestUrl = "";
     let bestScore = -1;
 
@@ -415,7 +420,7 @@
       for (const raw of rawCandidates) {
         const url = normalizeThumbnailUrl(raw);
         if (!url) continue;
-        const score = scoreThumbnailCandidate(url, img, allowLowRes);
+        const score = scoreForItem(url, img);
         if (score > bestScore) {
           bestScore = score;
           bestUrl = url;
@@ -427,7 +432,7 @@
     for (const node of [card, ...card.querySelectorAll('[style*="background-image"]')]) {
       const url = extractUrlFromStyle(node.getAttribute?.("style") || "");
       if (!url) continue;
-      const score = scoreThumbnailCandidate(url, node, allowLowRes);
+      const score = scoreForItem(url, node);
       if (score > bestScore) {
         bestScore = score;
         bestUrl = url;
@@ -440,9 +445,9 @@
   const ORDER_URL_RE = /\/orders\/(\d{4,16})(?:[/?#]|$)/;
   const THUMB_ITEM_ID_RE = /\/i\/(\d{4,12})\//;
   const ORDER_CANCELLED_RE =
-    /キャンセル|返金済|返金完了|支払い待ち|支払待ち|未払い|決済待ち|cancelled|canceled|refunded|awaiting payment/i;
+    /キャンセル|返金済|返金完了|支払い待ち|支払待ち|未払い|決済待ち|\b(?:cancelled|canceled|refunded|awaiting payment|unpaid|not (?:yet )?paid|payment pending)\b/i;
   const ORDER_COMPLETED_RE =
-    /支払済|支払い済|支払完了|支払い完了|発送済|発送完了|取引完了|入金済|入金完了|購入完了|受け取り完了|受取完了|payment complete|paid|shipped|delivered|completed/i;
+    /支払済|支払い済|支払完了|支払い完了|発送済|発送完了|取引完了|入金済|入金完了|購入完了|受け取り完了|受取完了|(?<!\bnot\s+(?:yet\s+)?)\b(?:payment complete|paid|shipped|delivered|completed)\b/i;
   const PRICE_ONLY_RE =
     /^(?:[¥￥$€£]\s*\d[\d,]*(?:\s*(?:円|JPY|USD))?|\d[\d,]*\s*(?:円|JPY|USD))$/i;
   const UI_NOISE_TEXT_RE =
@@ -460,6 +465,17 @@
 
   function getNodeText(el) {
     if (!el) return "";
+    // DOMParser の文書はレイアウトがなく、隣り合う要素が "PaidOrder" のようにつながる。
+    const doc = el.ownerDocument;
+    if (doc && !doc.defaultView && doc.createTreeWalker) {
+      const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const parts = [];
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.parentElement?.closest("script, style, template")) parts.push(node.data);
+      }
+      return parts.join("\n");
+    }
     return String(el.innerText || el.textContent || "");
   }
 
@@ -520,25 +536,54 @@
     return p.includes("/orders") && !isOrderDetailPath(p);
   }
 
-  function countDistinctOrderLinks(container) {
+  function parseBoothLink(anchor, origin) {
+    try {
+      const url = new URL(anchor.getAttribute?.("href") || anchor.href, origin);
+      if (url.protocol !== "https:" || !/(^|\.)booth\.pm$/i.test(url.hostname)) return null;
+      return url;
+    } catch {
+      return null;
+    }
+  }
+
+  function parseOrderLink(anchor, origin) {
+    const url = parseBoothLink(anchor, origin);
+    if (url?.origin !== origin) return null;
+    const orderId = url.pathname.match(ORDER_URL_RE)?.[1];
+    return orderId ? { orderId, orderUrl: url.origin + url.pathname } : null;
+  }
+
+  function orderStatus(node) {
+    const text = getNodeText(node).replace(/\s+/g, " ");
+    if (ORDER_CANCELLED_RE.test(text)) return "excluded";
+    if (node?.querySelector?.('a[href*="/downloadables/"]') || ORDER_COMPLETED_RE.test(text)) {
+      return "completed";
+    }
+    return "unknown";
+  }
+
+  function detailStatus(root) {
+    return orderStatus(root.querySelector?.("main") || root.body || root);
+  }
+
+  function countDistinctOrderLinks(container, origin) {
     if (!container || typeof container.querySelectorAll !== "function") return 0;
     const ids = new Set();
     for (const a of Array.from(container.querySelectorAll('a[href*="/orders/"]'))) {
-      const raw = a.getAttribute?.("href") || a.href || "";
-      const m = raw.match(ORDER_URL_RE);
-      if (m) ids.add(m[1]);
+      const link = parseOrderLink(a, origin);
+      if (link) ids.add(link.orderId);
       if (ids.size > 1) return ids.size;
     }
     return ids.size;
   }
 
-  function resolveSingleOrderCard(anchor) {
+  function resolveSingleOrderCard(anchor, origin) {
     if (!anchor) return null;
     const closestCard = anchor.closest?.(CARD_ANCESTOR_SEL);
-    if (closestCard && countDistinctOrderLinks(closestCard) <= 1) {
+    if (closestCard && countDistinctOrderLinks(closestCard, origin) <= 1) {
       return closestCard;
     }
-    if (anchor.parentElement && countDistinctOrderLinks(anchor.parentElement) <= 1) {
+    if (anchor.parentElement && countDistinctOrderLinks(anchor.parentElement, origin) <= 1) {
       return anchor.parentElement;
     }
     return anchor;
@@ -581,32 +626,26 @@
       links = Array.from(root.querySelectorAll('a[href*="/items/"]'));
     }
 
-    const pageRoot = root.querySelector?.("main") || root.body || root;
-    const pageText = isDetailPage ? getNodeText(pageRoot) : "";
-    const pageCancelled = isDetailPage && ORDER_CANCELLED_RE.test(pageText);
-    const pageCompleted =
-      isDetailPage &&
-      !pageCancelled &&
-      (Boolean(root.querySelector?.('a[href*="/downloadables/"]')) ||
-        ORDER_COMPLETED_RE.test(pageText));
+    const pageStatus = isDetailPage
+      ? options.pageStatus ?? detailStatus(root)
+      : "unknown";
+    if (pageStatus === "excluded") return [];
 
     const map = new Map();
     const anchorTitleIds = new Set();
     links.forEach((a) => {
-      const href = a.href || a.getAttribute?.("href") || "";
-      const m = href.match(ITEM_URL_RE);
+      if (options.excludedCards?.some((card) => card.contains(a))) return;
+      const url = parseBoothLink(a, origin);
+      const m = url?.pathname.match(ITEM_URL_RE);
       if (!m) return;
       const bid = Number(m[1]);
 
       if (a.closest?.(EXCLUDED_ANCESTOR_SEL)) return;
       const card = a.closest?.(CARD_ANCESTOR_SEL) || a.parentElement;
-      const cardText = getNodeText(card);
-      if (!card || ORDER_CANCELLED_RE.test(cardText) || pageCancelled) return;
-      if (isOrdersPage) {
-        const hasDownload = Boolean(card.querySelector?.('a[href*="/downloadables/"]'));
-        const cardCompleted = hasDownload || ORDER_COMPLETED_RE.test(cardText);
-        if (!cardCompleted && !pageCompleted) return;
-      }
+      if (!card) return;
+      const status = orderStatus(card);
+      if (status === "excluded") return;
+      if (isOrdersPage && status !== "completed" && pageStatus !== "completed") return;
 
       const rawTitle = (a.textContent || "").replace(/\s+/g, " ").trim();
       const hasValidAnchorTitle = !isInvalidTitleText(rawTitle);
@@ -615,9 +654,9 @@
         : extractFallbackTitleFromCard(card);
 
       const creator = extractShopCreatorFromCard(card, origin);
-      const thumbnailUrl = extractCardThumbnailUrl(card);
-      const normalizedUrl = href.startsWith("http")
-        ? href.split("?")[0]
+      const thumbnailUrl = extractCardThumbnailUrl(card, { itemId: bid });
+      const normalizedUrl = url.hostname !== "accounts.booth.pm"
+        ? url.origin + url.pathname
         : `https://booth.pm/ja/items/${bid}`;
 
       const prev = map.get(bid);
@@ -649,9 +688,20 @@
     return Array.from(map.values());
   }
 
-  function scanLibraryOrOrdersPage(root = document, pathname = location.pathname) {
+  function scanLibraryOrOrdersPage(root = document, pathname = location.pathname, excludedOrders) {
+    // 詳細で除外した注文は、一覧に併記されている商品リンクからも取り込まない。
+    const excludedCards = [];
+    if (excludedOrders?.size) {
+      for (const anchor of root.querySelectorAll('a[href*="/orders/"]')) {
+        const link = parseOrderLink(anchor, location.origin);
+        if (link && excludedOrders.has(link.orderId)) {
+          excludedCards.push(resolveSingleOrderCard(anchor, location.origin));
+        }
+      }
+    }
     return extractItemsFromRoot(root, {
       pathname,
+      excludedCards,
       allowFallbackScope: true,
       source: "library_scan",
     });
@@ -665,26 +715,12 @@
     for (const a of links) {
       if (cards.length >= MAX_ORDERS_PER_SCAN) break;
       if (a.closest?.(EXCLUDED_ANCESTOR_SEL)) continue;
-      const rawHref = a.getAttribute?.("href") || a.href || "";
-      const m = rawHref.match(ORDER_URL_RE);
-      if (!m) continue;
-      const orderId = m[1];
-      if (seen.has(orderId)) continue;
+      const link = parseOrderLink(a, origin);
+      if (!link || seen.has(link.orderId)) continue;
+      const { orderId, orderUrl } = link;
 
-      let orderUrl;
-      try {
-        const parsed = new URL(rawHref, origin);
-        if (parsed.origin !== origin) continue;
-        orderUrl = `${parsed.origin}${parsed.pathname}`;
-      } catch {
-        continue;
-      }
-
-      const card = resolveSingleOrderCard(a);
-      const cardText = getNodeText(card);
-      if (ORDER_CANCELLED_RE.test(cardText)) continue;
-      const hasDownload = Boolean(card.querySelector?.('a[href*="/downloadables/"]'));
-      if (!hasDownload && !ORDER_COMPLETED_RE.test(cardText)) continue;
+      const card = resolveSingleOrderCard(a, origin);
+      if (orderStatus(card) !== "completed") continue;
 
       seen.add(orderId);
       const rawThumbnailUrl = extractCardThumbnailUrl(card, { allowLowRes: true });
@@ -777,7 +813,8 @@
     for (let i = 0; i < orderCards.length; i += 1) {
       const card = orderCards[i];
       const cached = cache[card.orderId];
-      if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
+      // 商品ごとの画像・URLを検証していなかった旧データは、次の表示時に取得し直す。
+      if (cached?.verifiedItems && Array.isArray(cached.items) && cached.items.length > 0) {
         resolvedLists.push(cached.items);
         if (onProgress) onProgress(i + 1, orderCards.length);
         continue;
@@ -789,19 +826,24 @@
       fetchedCount += 1;
 
       let extracted = [];
+      let pageStatus = "unknown";
       try {
         const res = await fetchImpl(card.orderUrl, { credentials: "same-origin" });
         if (res && res.ok) {
           const html = await res.text();
           const doc = parseHtml(html);
+          pageStatus = detailStatus(doc);
           extracted = extractItemsFromRoot(doc, {
+            pageStatus,
             pathname: `/orders/${card.orderId}`,
             allowFallbackScope: true,
             source: "orders_scan",
           });
           if (extracted.length > 0 && card.thumbnailUrl) {
             extracted = extracted.map((it) =>
-              it.thumbnailUrl ? it : { ...it, thumbnailUrl: card.thumbnailUrl }
+              !it.thumbnailUrl && it.boothItemId === card.fallbackItemId
+                ? { ...it, thumbnailUrl: card.thumbnailUrl }
+                : it
             );
           }
         }
@@ -809,8 +851,10 @@
         // 通信失敗時はサムネ由来のフォールバックへ進む
       }
 
-      if (extracted.length > 0) {
-        cache[card.orderId] = { items: extracted, cachedAt: Date.now() };
+      if (pageStatus === "excluded") {
+        options.onExcluded?.(card.orderId);
+      } else if (extracted.length > 0) {
+        cache[card.orderId] = { items: extracted, cachedAt: Date.now(), verifiedItems: true };
         cacheDirty = true;
         resolvedLists.push(extracted);
       } else if (card.fallbackItemId) {
@@ -841,13 +885,21 @@
     const autoSentIds = new Set();
     let currentItems = [];
     let scanInFlight = false;
+    let sending = false;
     let rescanQueued = false;
     let lastSignature = "";
     let dismissedForHref = "";
     let panel = null;
 
+    function clearPanel() {
+      panel?.remove();
+      panel = null;
+      currentItems = [];
+      lastSignature = "";
+    }
+
     function ensurePanel() {
-      if (panel && document.body.contains(panel)) return panel;
+      if (panel?.isConnected && panel.dataset.href === location.href) return panel;
       const existing = document.getElementById("konoasset-ext-lib-panel");
       if (existing) existing.remove();
 
@@ -856,6 +908,7 @@
 
       panel = document.createElement("div");
       panel.id = "konoasset-ext-lib-panel";
+      panel.dataset.href = location.href;
       panel.style.cssText = `
         position: fixed; right: 16px; bottom: 16px; z-index: 999999;
         background: ${pal.bg}; color: ${pal.text}; padding: 12px 14px;
@@ -906,11 +959,10 @@
 
       panel.querySelector("#ka-close").addEventListener("click", () => {
         dismissedForHref = location.href;
-        panel.remove();
-        panel = null;
+        clearPanel();
       });
-      panel.querySelector("#ka-send-list").addEventListener("click", () => sendBatch(false, currentItems));
-      panel.querySelector("#ka-send-reg").addEventListener("click", () => sendBatch(true, currentItems));
+      panel.querySelector("#ka-send-list").addEventListener("click", () => sendCurrent(false));
+      panel.querySelector("#ka-send-reg").addEventListener("click", () => sendCurrent(true));
       return panel;
     }
 
@@ -922,9 +974,17 @@
       if (sendRegBtn) sendRegBtn.disabled = busy;
     }
 
-    async function sendBatch(autoRegister, targetItems) {
-      const itemsToSend = Array.isArray(targetItems) ? targetItems : currentItems;
-      if (!itemsToSend.length || !panel) return;
+    function sendCurrent(autoRegister) {
+      if (sending || scanInFlight) return;
+      // 絞り込み直後の再スキャン待ちでも前の一覧を送信しない。
+      if (readScan().signature !== lastSignature) return runScan();
+      return sendBatch(autoRegister, currentItems);
+    }
+
+    async function sendBatch(autoRegister, itemsToSend) {
+      if (sending || !itemsToSend.length || !panel) return;
+      sending = true;
+      setPanelBusy(true);
       const msg = panel.querySelector("#ka-panel-msg");
       msg.textContent = t("content.booth.sending");
       try {
@@ -955,34 +1015,50 @@
         }
       } catch (e) {
         msg.textContent = t("err.generic", { error: e.message });
+      } finally {
+        sending = false;
+        setPanelBusy(false);
+        flushRescan();
       }
     }
 
-    function computeDomSignature(directItems, orderCards) {
-      const directSig = directItems.map((it) => it.boothItemId).join(",");
-      const orderSig = orderCards.map((c) => c.orderId).join(",");
-      return `${location.href}|d:${directSig}|o:${orderSig}`;
+    function readScan() {
+      const directItems = scanLibraryOrOrdersPage();
+      const orderCards = isOrdersListPath(location.pathname) ? scanOrderSummaryCards() : [];
+      const signature = JSON.stringify([location.href, directItems, orderCards]);
+      return { directItems, orderCards, signature };
+    }
+
+    function flushRescan() {
+      if (rescanQueued && !scanInFlight && !sending) {
+        rescanQueued = false;
+        setTimeout(runScan, 100);
+      }
     }
 
     async function runScan() {
-      if (dismissedForHref === location.href) return;
-      if (scanInFlight) {
+      if (dismissedForHref === location.href) {
+        clearPanel();
+        return;
+      }
+      if (scanInFlight || sending) {
         rescanQueued = true;
         return;
       }
 
-      const directItems = scanLibraryOrOrdersPage();
-      const orderCards = isOrdersListPath(location.pathname) ? scanOrderSummaryCards() : [];
-      if (!directItems.length && !orderCards.length) return;
-
-      const sig = computeDomSignature(directItems, orderCards);
-      if (sig === lastSignature && currentItems.length > 0) return;
+      const { directItems, orderCards, signature } = readScan();
+      if (!directItems.length && !orderCards.length) {
+        clearPanel();
+        return;
+      }
+      if (signature === lastSignature && panel?.isConnected) return;
 
       scanInFlight = true;
-      lastSignature = sig;
       try {
         const p = ensurePanel();
+        p.querySelector("#ka-panel-msg").textContent = "";
         let resolvedOrderItems = [];
+        const excludedOrders = new Set();
         if (orderCards.length > 0) {
           setPanelBusy(true);
           p.querySelector("#ka-lib-desc").textContent = t("content.booth.scanningOrders", {
@@ -990,6 +1066,7 @@
             total: orderCards.length,
           });
           resolvedOrderItems = await resolveOrderCards(orderCards, {
+            onExcluded: (orderId) => excludedOrders.add(orderId),
             onProgress: (done, total) => {
               if (!panel) return;
               panel.querySelector("#ka-lib-desc").textContent = t("content.booth.scanningOrders", {
@@ -998,11 +1075,20 @@
               });
             },
           });
+          if (panel !== p || !p.isConnected || signature !== readScan().signature) {
+            clearPanel();
+            rescanQueued = true;
+            return;
+          }
         }
 
-        currentItems = mergeItemsById([directItems, resolvedOrderItems]);
+        lastSignature = signature;
+        const eligibleItems = excludedOrders.size && directItems.length
+          ? scanLibraryOrOrdersPage(document, location.pathname, excludedOrders)
+          : directItems;
+        currentItems = mergeItemsById([eligibleItems, resolvedOrderItems]);
         if (!panel) return;
-        setPanelBusy(false);
+        setPanelBusy(!currentItems.length);
 
         if (!currentItems.length) {
           panel.querySelector("#ka-lib-desc").textContent = t("content.booth.scanEmpty");
@@ -1026,10 +1112,7 @@
         }
       } finally {
         scanInFlight = false;
-        if (rescanQueued) {
-          rescanQueued = false;
-          setTimeout(() => runScan(), 100);
-        }
+        flushRescan();
       }
     }
 

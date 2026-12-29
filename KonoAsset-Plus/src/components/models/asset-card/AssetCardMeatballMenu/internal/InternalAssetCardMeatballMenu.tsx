@@ -37,7 +37,6 @@ import { useInternalAssetCardMeatballMenu } from './hook'
 
 type Props = {
   className?: string
-  boothUrl?: string
   onOpenBooth?: () => Promise<void> | void
   openEditAssetDialog: () => void
   openDataManagementDialog: () => void
@@ -47,7 +46,6 @@ type Props = {
 
 export const InternalAssetCardMeatballMenu: FC<Props> = ({
   className,
-  boothUrl,
   onOpenBooth,
   openEditAssetDialog,
   openDataManagementDialog,
@@ -62,19 +60,6 @@ export const InternalAssetCardMeatballMenu: FC<Props> = ({
     deleteInProgress,
     onDeleteConfirmButtonClick,
   } = useInternalAssetCardMeatballMenu({ executeAssetDeletion })
-
-  const hasBoothUrl = boothUrl !== undefined || onOpenBooth !== undefined
-
-  const handleOpenBooth = () => {
-    if (!hasBoothUrl) return
-    if (onOpenBooth) {
-      void onOpenBooth()
-      return
-    }
-    if (boothUrl) {
-      window.open(boothUrl, '_blank', 'noopener,noreferrer')
-    }
-  }
 
   return (
     <DropdownMenu>
@@ -93,15 +78,15 @@ export const InternalAssetCardMeatballMenu: FC<Props> = ({
             <TooltipTrigger asChild>
               <span className="block w-full" data-testid="booth-url-tooltip">
                 <DropdownMenuItem
-                  disabled={!hasBoothUrl}
-                  onSelect={handleOpenBooth}
+                  disabled={!onOpenBooth}
+                  onSelect={() => void onOpenBooth?.()}
                 >
                   <ExternalLink className="text-card-foreground/40" />
                   {t('assetcard:more-button:open-booth')}
                 </DropdownMenuItem>
               </span>
             </TooltipTrigger>
-            <TooltipContent className={cn(hasBoothUrl && 'hidden')}>
+            <TooltipContent className={cn(!!onOpenBooth && 'hidden')}>
               <p>{t('assetcard:more-button:open-booth:error-text')}</p>
             </TooltipContent>
           </Tooltip>

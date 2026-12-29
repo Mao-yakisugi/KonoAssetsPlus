@@ -238,7 +238,7 @@ test("resolveOrderCards が注文詳細のまとめ買い複数商品を抽出�
     {
       orderId: "200001",
       orderUrl: "https://accounts.booth.pm/orders/200001",
-      thumbnailUrl: "https://booth.pximg.net/c/128x128/base/i/7000001/fallback.jpg",
+      thumbnailUrl: "https://booth.pximg.net/base/i/7000001/fallback.jpg",
       fallbackItemId: 7000001,
       fallbackTitle: "Fin Ears [ ルルネ+]",
     },
@@ -261,6 +261,8 @@ test("resolveOrderCards が注文詳細のまとめ買い複数商品を抽出�
   assert.equal(items1[1].boothItemId, 7000002);
   assert.equal(items1[1].title, "Clamel Maid Outfit");
   assert.equal(items1[1].creator, "Shop B");
+  assert.equal(items1[0].thumbnailUrl, orderCards[0].thumbnailUrl);
+  assert.equal(items1[1].thumbnailUrl, "");
 
   // 2回目はキャッシュから即解決され、再fetch 0回
   const items2 = await exports.resolveOrderCards(orderCards, {
@@ -270,6 +272,72 @@ test("resolveOrderCards が注文詳細のまとめ買い複数商品を抽出�
   });
   assert.equal(fetchCount, 1);
   assert.equal(items2.length, 2);
+  assert.equal(items2[1].thumbnailUrl, "");
+});
+
+test("古いキャッシュを再取得し、同じ枠の画像を商品番号で選ぶ", async () => {
+  const { exports } = loadContentBoothExports();
+  const cache = { "200003": { cachedAt: 1, items: [{ boothItemId: 999999 }] } };
+  const ids = [7000001, 7000002];
+  const images = ids.map((id) => "https://booth.pximg.net/base/i/" + id + "/original.jpg");
+  const detail = makeNode("article", { text: "発送完了" }, ids.map((id, i) =>
+    makeNode("a", { href: "https://booth.pm/ja/items/" + id, text: "商品 " + i }, [
+      makeNode("img", { src: images[i] }),
+    ])
+  ));
+  const items = await exports.resolveOrderCards([
+    { orderId: "200003", orderUrl: "https://accounts.booth.pm/orders/200003" },
+  ], {
+    cache,
+    fetchImpl: async () => ({ ok: true, text: async () => "" }),
+    parseHtml: () => detail,
+  });
+  assert.deepEqual(Array.from(items, (it) => it.boothItemId), ids);
+  assert.deepEqual(Array.from(items, (it) => it.thumbnailUrl), images);
+  assert.deepEqual(Array.from(cache["200003"].items, (it) => it.thumbnailUrl), images);
+});
+
+test("注文詳細でキャンセル・未払いが判明したら一覧画像から購入済みに戻さない", async () => {
+  const { exports } = loadContentBoothExports();
+  const card = {
+    orderId: "200002",
+    orderUrl: "https://accounts.booth.pm/orders/200002",
+    fallbackItemId: 7000001,
+  };
+  for (const status of ["キャンセル", "返金済", "支払い待ち", "Unpaid", "Not paid"]) {
+    const cache = {};
+    const items = await exports.resolveOrderCards([card], {
+      cache,
+      fetchImpl: async () => ({ ok: true, text: async () => status }),
+      parseHtml: (text) => makeNode("main", { text }, [
+        makeNode("a", { href: "https://booth.pm/ja/items/7000001", text: "商品名" }),
+      ]),
+    });
+    assert.equal(items.length, 0, status);
+    assert.deepEqual(cache, {});
+  }
+});
+
+test("英語の未払い・未発送・未完了を完了扱いせず、支払済みなら未発送でも対象にする", () => {
+  const { exports } = loadContentBoothExports();
+  const doc = makeNode("main", {}, [
+    "Unpaid", "Not paid", "Unshipped", "Not completed", "Paid / Unshipped", "Completed",
+  ].map((text, i) => makeNode("a", { className: "sheet", href: "/orders/" + (300001 + i), text })));
+  assert.deepEqual(Array.from(exports.scanOrderSummaryCards(doc), (c) => c.orderId), ["300005", "300006"]);
+});
+
+test("商品や注文へのリンクを含むだけの共有・案内URLは取り込まない", () => {
+  const { exports } = loadContentBoothExports();
+  const doc = makeNode("main", { text: "発送完了" }, [
+    makeNode("a", { href: "/help?back=/orders/999999", className: "sheet", text: "発送完了" }),
+    makeNode("a", { href: "https://example.com/share?url=https://booth.pm/items/123456", text: "共有" }),
+    makeNode("a", { href: "https://other.example/items/567890", text: "関連商品" }),
+    makeNode("a", { href: "/ja/items/765432?ref=test", text: "購入商品" }),
+  ]);
+  assert.equal(exports.scanOrderSummaryCards(doc).length, 0);
+  const items = exports.scanLibraryOrOrdersPage(doc, "/orders/111111");
+  assert.deepEqual(Array.from(items, (it) => it.boothItemId), [765432]);
+  assert.equal(items[0].url, "https://booth.pm/ja/items/765432");
 });
 
 test("resolveOrderCards は詳細フェッチ失敗時もサムネイルURL由来IDでフォールバック救済する", async () => {

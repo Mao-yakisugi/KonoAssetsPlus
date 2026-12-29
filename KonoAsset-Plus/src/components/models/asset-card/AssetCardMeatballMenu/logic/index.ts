@@ -23,24 +23,11 @@ export const deleteAsset = async ({
   }
 }
 
-export const fetchBoothUrl = async (id: number): Promise<string | null> => {
-  const result = await commands.getBoothUrl(id)
-
-  if (result.status === 'error') {
-    console.error(`Failed to fetch BOOTH URL for item ${id}: ${result.error}`)
-    return null
-  }
-
-  return result.data
-}
-
 export const openBoothUrl = async (id: number): Promise<string | null> => {
-  const result = await commands.openBoothUrl(id)
-
-  if (result.status === 'error') {
-    console.error(`Failed to open BOOTH URL for item ${id}: ${result.error}`)
-    return result.error
+  try {
+    const result = await commands.openBoothUrl(id)
+    return result.status === 'error' ? result.error : null
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
   }
-
-  return null
 }
