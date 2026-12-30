@@ -50,19 +50,100 @@ fn multiple_links(_: &Path, meta: &std::fs::Metadata) -> std::io::Result<bool> {
     Ok(meta.nlink() > 1)
 }
 
+#[cfg(windows)]
+fn has_windows_short_name_marker(path: &Path) -> bool {
+    path.to_string_lossy().contains('~')
+}
+
+#[cfg(windows)]
+fn win32_get_long_path_name(path: &Path) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLongPathNameW(
+            lpsz_short_path: *const u16,
+            lpsz_long_path: *mut u16,
+            cch_buffer: u32,
+        ) -> u32;
+    }
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
+        return None;
+    }
+    wide.push(0);
+
+    // SAFETY: `wide` は NUL 終端 UTF-16 パス。サイズ照会呼び出しでは出力ポインタ null・長 0 が仕様。
+    let needed = unsafe { GetLongPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize];
+    // SAFETY: `buf` は `needed` 要素を確保済みであり、戻り値は NUL を除く書き出し要素数。
+    let written = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+    if written == 0 || written >= needed {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_wide(&buf[..written as usize])))
+}
+
+/// Windows の 8.3 短縮名（例: `RUNNER~1`）をリパースポイント非解決のまま長いパス名へ展開する。
+/// `..` や `.` を含むパスは一切展開せず `None` を返し、未作成の末尾コンポーネントはそのまま保持する。
+#[cfg(windows)]
+fn expand_short_path_preserving_tail(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+
+    let norm = crate::safe_path::normalize_os_local_path(path.to_path_buf());
+    if norm
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return None;
+    }
+
+    let mut existing = norm.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while existing.symlink_metadata().is_err() {
+        let name = existing.file_name()?.to_os_string();
+        tail.push(name);
+        existing = existing.parent()?;
+    }
+
+    let mut expanded = win32_get_long_path_name(existing)?;
+    for part in tail.into_iter().rev() {
+        expanded.push(part);
+    }
+    Some(expanded)
+}
+
 /// 基点は設定・承認済みのディレクトリ。未作成の末尾も親参照なしで検証する。
 pub(crate) fn check_path(base: &Path, path: &Path) -> Result<()> {
     use std::{io::ErrorKind, path::Component};
     const INVALID: &str = "許可された保存先の範囲外です";
     #[cfg(windows)]
-    let suffix = crate::safe_path::strip_prefix_case_insensitive(path, base)
-        .ok_or_else(|| anyhow::anyhow!(INVALID))?;
+    let (mut current, suffix) =
+        if let Some(suffix) = crate::safe_path::strip_prefix_case_insensitive(path, base) {
+            (base.to_path_buf(), suffix)
+        } else if has_windows_short_name_marker(base) || has_windows_short_name_marker(path) {
+            let long_base = expand_short_path_preserving_tail(base)
+                .ok_or_else(|| anyhow::anyhow!(INVALID))?;
+            let long_path = expand_short_path_preserving_tail(path)
+                .ok_or_else(|| anyhow::anyhow!(INVALID))?;
+            let suffix = crate::safe_path::strip_prefix_case_insensitive(&long_path, &long_base)
+                .ok_or_else(|| anyhow::anyhow!(INVALID))?;
+            (long_base, suffix)
+        } else {
+            anyhow::bail!(INVALID);
+        };
     #[cfg(not(windows))]
-    let suffix = path
-        .strip_prefix(base)
-        .map_err(|_| anyhow::anyhow!(INVALID))?
-        .to_path_buf();
-    let mut current = base.to_path_buf();
+    let (mut current, suffix) = (
+        base.to_path_buf(),
+        path.strip_prefix(base)
+            .map_err(|_| anyhow::anyhow!(INVALID))?
+            .to_path_buf(),
+    );
     for part in std::iter::once(None).chain(suffix.components().map(Some)) {
         if let Some(component) = part {
             let Component::Normal(name) = component else {
@@ -180,6 +261,59 @@ mod tests {
         std::fs::hard_link(&file, base.join("link"))?;
         assert!(super::check_path(base, &file).is_err());
         assert!(super::check_path(base, &base.join("none/../outside")).is_err());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_short_and_long_paths_match_without_allowing_traversal() -> anyhow::Result<()> {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetShortPathNameW(
+                lpsz_long_path: *const u16,
+                lpsz_short_path: *mut u16,
+                cch_buffer: u32,
+            ) -> u32;
+        }
+
+        fn to_short(path: &Path) -> Option<PathBuf> {
+            let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+            wide.push(0);
+            let needed = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+            if needed == 0 {
+                return None;
+            }
+            let mut buf = vec![0u16; needed as usize];
+            let written = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+            if written == 0 || written >= needed {
+                return None;
+            }
+            Some(PathBuf::from(OsString::from_wide(&buf[..written as usize])))
+        }
+
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().join("Long Library Directory Name");
+        let outside = tmp.path().join("Outside Directory Name");
+        std::fs::create_dir_all(&base)?;
+        std::fs::create_dir_all(&outside)?;
+        let long_base = dunce::canonicalize(&base)?;
+        let file = long_base.join("avatar.fbx");
+        std::fs::write(&file, b"fbx")?;
+        let outside_file = dunce::canonicalize(&outside)?.join("secret.txt");
+        std::fs::write(&outside_file, b"secret")?;
+
+        let short_base = to_short(&long_base).unwrap_or_else(|| long_base.clone());
+        let short_file = to_short(&file).unwrap_or_else(|| file.clone());
+        let short_outside = to_short(&outside_file).unwrap_or_else(|| outside_file.clone());
+
+        super::check_path(&long_base, &short_file)?;
+        super::check_path(&short_base, &file)?;
+        super::check_path(&long_base, &short_base.join("future").join("item.txt"))?;
+        assert!(super::check_path(&long_base, &short_base.join("none/../outside")).is_err());
+        assert!(super::check_path(&long_base, &short_outside).is_err());
         Ok(())
     }
 
