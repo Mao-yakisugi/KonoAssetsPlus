@@ -385,6 +385,31 @@ fn parent_stdin_handshake_writes_single_line_and_rejects_invalid_secret() {
     assert!(bad_buf.is_empty());
 }
 
+fn expected_current_user_sddl_trustees(sid: &str) -> Vec<String> {
+    let mut trustees = vec![sid.to_string()];
+    // Windows SDDL serializes the built-in local Administrator (RID 500, e.g. GitHub Actions
+    // `runneradmin`) as the well-known alias `LA` instead of the full SID string.
+    if sid.starts_with("S-1-5-21-") && sid.ends_with("-500") {
+        trustees.push("LA".to_string());
+    }
+    trustees
+}
+
+#[test]
+fn expected_current_user_sddl_trustees_includes_la_only_for_builtin_admin_sid() {
+    assert_eq!(
+        expected_current_user_sddl_trustees("S-1-5-21-123456-7890-1111-500"),
+        vec![
+            "S-1-5-21-123456-7890-1111-500".to_string(),
+            "LA".to_string()
+        ]
+    );
+    assert_eq!(
+        expected_current_user_sddl_trustees("S-1-5-21-123456-7890-1111-1001"),
+        vec!["S-1-5-21-123456-7890-1111-1001".to_string()]
+    );
+}
+
 fn assert_file_dacl_restricted_to_current_user(path: &Path) {
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -451,13 +476,17 @@ fn assert_file_dacl_restricted_to_current_user(path: &Path) {
         unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(str_ptr, str_len as usize)) };
 
     let sid = current_user_sid_string().expect("current user SID");
+    let user_aces: Vec<String> = expected_current_user_sddl_trustees(&sid)
+        .into_iter()
+        .map(|trustee| format!("(A;;FA;;;{trustee})"))
+        .collect();
     assert!(
         sddl.starts_with("D:P"),
         "expected protected DACL (D:P), got: {sddl}"
     );
     assert!(
-        sddl.contains(&format!("(A;;FA;;;{sid})")),
-        "missing current user ACE: {sddl}"
+        user_aces.iter().any(|ace| sddl.contains(ace)),
+        "missing current user ACE (expected one of {user_aces:?}): {sddl}"
     );
     assert!(sddl.contains("(A;;FA;;;SY)"), "missing SYSTEM ACE: {sddl}");
     assert_eq!(
