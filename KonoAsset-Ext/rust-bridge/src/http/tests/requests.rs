@@ -49,8 +49,7 @@ fn h01_config_post_rejects_security_keys_from_extension_and_allowed_origins() {
         json!({"allowed_extension_ids": ["evil"]}),
         json!({"allow_native_plugins": true}),
         json!({"require_auth_token": false}),
-        json!({"allow_write_while_running": true}),
-        json!({"booth_auto_mode": true, "allow_write_while_running": true}),
+        json!({"share_original": true}),
     ];
 
     for denied_origin in [concat!("chrome-extension", "://abcdef"), extra_origin] {
@@ -74,7 +73,7 @@ fn h01_config_post_rejects_security_keys_from_extension_and_allowed_origins() {
             );
         }
 
-        // 非特権キー（BOOTH 自動取得設定・言語）は拡張オリジンから更新可能
+        // 非特権キー（BOOTH 自動取得・起動中強制自動登録・言語）は拡張オリジンから更新可能
         let ok_req = Request::builder()
             .method(Method::POST)
             .uri("/api/config")
@@ -85,13 +84,15 @@ fn h01_config_post_rejects_security_keys_from_extension_and_allowed_origins() {
             .unwrap()
             .into_parts()
             .0;
-        let ok_bytes =
-            serde_json::to_vec(&json!({"booth_auto_mode": true, "ui_lang": "en"})).unwrap();
+        let ok_bytes = serde_json::to_vec(
+            &json!({"booth_auto_mode": true, "allow_write_while_running": true, "ui_lang": "en"}),
+        )
+        .unwrap();
         let ok_resp = handle(&server, ok_req, "/api/config", Some(&ok_bytes), None).unwrap();
         assert_eq!(ok_resp.status(), StatusCode::OK);
     }
 
-    // Tauri 本体オリジンからは allow_write_while_running 更新が可能
+    // Tauri 本体オリジンからは特権設定（allowed_extension_ids 等）の更新が可能
     let tauri_req = Request::builder()
         .method(Method::POST)
         .uri("/api/config")
@@ -102,7 +103,10 @@ fn h01_config_post_rejects_security_keys_from_extension_and_allowed_origins() {
         .unwrap()
         .into_parts()
         .0;
-    let tauri_bytes = serde_json::to_vec(&json!({"allow_write_while_running": true})).unwrap();
+    let tauri_bytes = serde_json::to_vec(
+        &json!({"allowed_extension_ids": ["mkbmfgiodgebomknolkageifhimohlak"]}),
+    )
+    .unwrap();
     let tauri_resp = handle(&server, tauri_req, "/api/config", Some(&tauri_bytes), None).unwrap();
     assert_eq!(tauri_resp.status(), StatusCode::OK);
 }

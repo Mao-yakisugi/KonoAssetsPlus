@@ -1179,7 +1179,7 @@ const bridgeSettingsFixture = require("../../shared/bridge_security/fixtures/use
 
 const excludedBridgeSettings = {
   api_token: "private", plugin_data_dir: "private", watch_dirs: ["private"],
-  share_original: true, allow_write_while_running: true,
+  share_original: true,
   unity_hotkey_enabled: true, unity_hotkey: "Alt+U",
   unity_toggle_hotkey_enabled: true, unity_toggle_hotkey: "Alt+U",
 };

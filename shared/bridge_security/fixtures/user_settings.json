@@ -7,5 +7,6 @@
   "booth_auto_mode": true,
   "booth_auto_register_purchased": false,
   "booth_capture_unpurchased": false,
-  "auto_flush_on_exit": true
+  "auto_flush_on_exit": true,
+  "allow_write_while_running": false
 }

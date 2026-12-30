@@ -9,6 +9,7 @@ pub(crate) const USER_CONFIG_KEYS: &[&str] = &[
     "booth_auto_register_purchased",
     "booth_capture_unpurchased",
     "auto_flush_on_exit",
+    "allow_write_while_running",
 ];
 
 // 公式ブラウザ拡張（manifest.json の公開鍵 "key" から一意に決まる固定拡張 ID）。

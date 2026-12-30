@@ -407,6 +407,7 @@ async function saveAutoModeSettings(event) {
         booth_auto_register_purchased: document.getElementById("opt-auto-reg").checked,
         booth_capture_unpurchased: document.getElementById("opt-capture-unpurchased").checked,
         auto_flush_on_exit: document.getElementById("opt-auto-flush").checked,
+        allow_write_while_running: document.getElementById("opt-allow-running").checked,
       }),
     });
     if (res.ok) msg.textContent = t("popup.savedSettings");
@@ -454,6 +455,7 @@ document.getElementById("opt-auto-mode").addEventListener("change", saveAutoMode
 document.getElementById("opt-auto-reg").addEventListener("change", saveAutoModeSettings);
 document.getElementById("opt-capture-unpurchased").addEventListener("change", saveAutoModeSettings);
 document.getElementById("opt-auto-flush").addEventListener("change", saveAutoModeSettings);
+document.getElementById("opt-allow-running").addEventListener("change", saveAutoModeSettings);
 
 async function detectActiveBoothTab() {
   if (!chrome?.tabs?.query) return;

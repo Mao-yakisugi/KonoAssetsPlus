@@ -64,6 +64,7 @@
       padding: 10px 12px;
       margin-bottom: 10px;
     }
+    #status-card { min-height: 114px; }
     .status-ok { color: var(--ok); font-weight: 600; }
     .status-ng { color: var(--ng); font-weight: 600; }
     .row { display: flex; justify-content: space-between; align-items: center; margin: 5px 0; gap: 8px; }
@@ -142,9 +143,9 @@
       <span data-i18n="popup.optAutoFlush">KonoAsset終了時に自動で一括登録（安全）</span>
       <label class="switch"><input type="checkbox" id="opt-auto-flush" /><span class="slider"></span></label>
     </div>
-    <div class="toggle-row" style="margin-bottom:2px;opacity:0.65;">
+    <div class="toggle-row" style="margin-bottom:2px;">
       <span data-i18n="popup.optAllowRunning">起動中でも強制自動登録（要Ctrl+R）</span>
-      <label class="switch"><input type="checkbox" id="opt-allow-running" disabled /><span class="slider"></span></label>
+      <label class="switch"><input type="checkbox" id="opt-allow-running" /><span class="slider"></span></label>
     </div>
   </div>
   <button class="booth hidden" id="btn-add-booth-tab" data-i18n="popup.addBoothTab">この BOOTH 商品を巡回リストに追加</button>

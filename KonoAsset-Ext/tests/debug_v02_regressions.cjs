@@ -1071,3 +1071,129 @@ test("Auth regression: background.js fetchBridgeWithResync and performAutoPairEx
     assert.equal(rec.credentials, "omit", `background fetch(${rec.method} ${rec.url}) must set credentials: "omit"`);
   }
 });
+
+test("Popup regression: opt-allow-running is enabled like other switches and saves allow_write_while_running", async () => {
+  const html = fs.readFileSync(path.join(EXT_DIR, "popup.html"), "utf8");
+  const inputTag = html.match(/<input[^>]*id="opt-allow-running"[^>]*>/);
+  assert.ok(inputTag, "opt-allow-running input must exist in popup.html");
+  assert.equal(/\bdisabled\b/i.test(inputTag[0]), false, "opt-allow-running must not be disabled");
+
+  const postedConfigs = [];
+  const elems = new Map();
+  const make = (id, tag = "div") => {
+    const listeners = {};
+    const el = {
+      id,
+      tagName: tag.toUpperCase(),
+      value: "",
+      checked: false,
+      disabled: false,
+      textContent: "",
+      dataset: {},
+      className: "",
+      classList: {
+        _set: new Set(),
+        add(c) { this._set.add(c); },
+        remove(c) { this._set.delete(c); },
+        toggle(c, f) { if (f === undefined ? !this._set.has(c) : f) this._set.add(c); else this._set.delete(c); },
+        contains(c) { return this._set.has(c); },
+      },
+      append() {},
+      replaceChildren() {},
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      dispatchEvent(type, ev = {}) { for (const fn of listeners[type] || []) fn(ev); },
+    };
+    elems.set(id, el);
+    return el;
+  };
+  for (const id of [
+    "status-card", "kap-pair-guide-card", "kap-pair-guide-title", "kap-pair-guide-text",
+    "kap-auto-pair-retry", "msg", "opt-lang", "opt-auto-mode", "opt-auto-reg",
+    "opt-capture-unpurchased", "opt-auto-flush", "opt-allow-running",
+    "btn-add-booth-tab", "open-dashboard", "btn-backup", "btn-scan", "btn-backfill-thumbnails",
+    "kap-dl-mode-toggle", "kap-dl-mode-label", "kap-ext-id-display", "kap-ext-id-copy",
+    "kap-bridge-token", "kap-bridge-token-save", "kap-bridge-port", "kap-bridge-port-save",
+    "kap-bridge-port-reset",
+  ]) {
+    make(id, id.startsWith("opt-") || id.startsWith("kap-") ? "input" : "div");
+  }
+
+  const ctx = {
+    console, URL, Promise, Date, Map, Set, setTimeout, clearTimeout, setInterval, clearInterval,
+    navigator: { language: "ja", userAgent: "Chrome/130" },
+    localStorage: { getItem: () => "", setItem() {} },
+    document: {
+      documentElement: { lang: "ja", dataset: {} },
+      body: { prepend() {} },
+      activeElement: null,
+      getElementById: (id) => elems.get(id) || null,
+      querySelectorAll: () => [],
+      createElement: () => make("dyn"),
+    },
+    chrome: {
+      runtime: {
+        id: "mkbmfgiodgebomknolkageifhimohlak",
+        getManifest: () => ({ version: "0.2.0" }),
+        sendMessage: async () => ({ ok: true, port: 18321, switched: false }),
+      },
+      storage: {
+        local: {
+          get(defaults, cb) {
+            const out = { ...defaults, bridge_port: 18321, api_token: "test-token", ui_lang: "ja" };
+            if (typeof cb === "function") cb(out);
+            return Promise.resolve(out);
+          },
+          set(_obj, cb) { if (typeof cb === "function") cb(); return Promise.resolve(); },
+          remove(_k, cb) { if (typeof cb === "function") cb(); return Promise.resolve(); },
+        },
+        onChanged: { addListener() {} },
+      },
+      tabs: { query: async () => [] },
+    },
+    KapPortSync: {
+      ensureAuthenticatedPort: async () => true,
+      resolveBridgePort: async () => ({ port: 18321, healthy: true }),
+      clearAuthenticatedPorts() {},
+    },
+    fetch: async (url, opts = {}) => {
+      const s = String(url);
+      if (s.endsWith("/api/stats")) {
+        return { ok: true, status: 200, json: async () => ({ counts: {}, konoassetRunning: true }) };
+      }
+      if (s.endsWith("/api/config")) {
+        if ((opts.method || "GET") === "POST") {
+          postedConfigs.push(JSON.parse(opts.body));
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ui_lang: "ja",
+            booth_auto_mode: true,
+            booth_auto_register_purchased: true,
+            booth_capture_unpurchased: false,
+            auto_flush_on_exit: true,
+            allow_write_while_running: false,
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  const vmCtx = vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(EXT_DIR, "i18n.js"), "utf8"), vmCtx, { filename: "i18n.js" });
+  vm.runInContext(fs.readFileSync(path.join(EXT_DIR, "popup.js"), "utf8"), vmCtx, { filename: "popup.js" });
+
+  await new Promise((r) => setTimeout(r, 80));
+  const optAllow = elems.get("opt-allow-running");
+  assert.equal(optAllow.checked, false, "initial allow_write_while_running reflects config");
+
+  optAllow.checked = true;
+  optAllow.dispatchEvent("change", { target: optAllow });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(postedConfigs.length, 1, "toggling opt-allow-running posts to /api/config");
+  assert.equal(postedConfigs[0].allow_write_while_running, true, "POST body includes allow_write_while_running: true");
+});

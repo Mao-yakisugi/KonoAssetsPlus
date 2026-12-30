@@ -399,7 +399,6 @@ fn security_and_unknown_keys_require_local_master() {
         "allowed_extension_ids",
         "allow_native_plugins",
         "require_auth_token",
-        "allow_write_while_running",
         "api_token",
         "mcp_enabled",
         "rest_api_enabled",
@@ -436,7 +435,7 @@ fn security_and_unknown_keys_require_local_master() {
                 policy
                     .check_config(
                         &req.headers,
-                        &json!({"libraryId": "example", "ui_lang":"ja"})
+                        &json!({"libraryId": "example", "ui_lang":"ja", "allow_write_while_running": true})
                     )
                     .is_ok()
             );

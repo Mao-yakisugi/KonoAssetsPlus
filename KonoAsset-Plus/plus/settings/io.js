@@ -7,6 +7,7 @@
       "booth_auto_register_purchased",
       "booth_capture_unpurchased",
       "auto_flush_on_exit",
+      "allow_write_while_running",
       "ui_lang_auto",
     ];
     const BRIDGE_STR_KEYS = ["ui_theme", "ui_lang"];
